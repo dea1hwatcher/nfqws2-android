@@ -86,8 +86,10 @@ jobs:
           set -eu
           out="nfqws2-android-$TAG.zip"
           zip -q -r -9 -X "$out" \
-            module.prop icon.png customize.sh service.sh action.sh boot-completed.sh uninstall.sh README.md README_EN.md LICENSE changelog.md \
-            bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot
+            module.prop icon.png customize.sh post-fs-data.sh service.sh action.sh boot-completed.sh uninstall.sh README.md README_EN.md LICENSE changelog.md \
+            META-INF bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot
+          unzip -l "$out" | grep -Eq '[[:space:]]META-INF/com/google/android/update-binary$'
+          unzip -l "$out" | grep -Eq '[[:space:]]post-fs-data\.sh$'
           unzip -l "$out" | grep -Eq '[[:space:]]boot-completed\.sh$'
           unzip -l "$out" | grep -Eq '[[:space:]]system/bin/nfqws2-ctl$'
           unzip -l "$out" | tail -n 1

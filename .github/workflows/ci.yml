@@ -45,13 +45,15 @@ jobs:
       - name: Package main module
         run: |
           zip -q -r -9 -X nfqws2-android.zip \
-            module.prop icon.png customize.sh service.sh action.sh boot-completed.sh uninstall.sh README.md README_EN.md LICENSE changelog.md \
-            bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot
+            module.prop icon.png customize.sh post-fs-data.sh service.sh action.sh boot-completed.sh uninstall.sh README.md README_EN.md LICENSE changelog.md \
+            META-INF bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot
 
       - name: Verify module packages
         run: |
           set -eu
           unzip -p nfqws2-android.zip module.prop | grep -Fx 'id=nfqws2-android'
+          unzip -l nfqws2-android.zip | grep -Eq '[[:space:]]META-INF/com/google/android/update-binary$'
+          unzip -l nfqws2-android.zip | grep -Eq '[[:space:]]post-fs-data\.sh$'
           unzip -l nfqws2-android.zip | grep -Eq '[[:space:]]boot-completed\.sh$'
 
       - name: Upload module package

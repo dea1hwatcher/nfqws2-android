@@ -1,7 +1,7 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-11-27",
-  "module": "nfqws2-android v3.1.4",
+  "updated": "2026-11-28",
+  "module": "nfqws2-android v3.1.5",
   "projects": [
     {
       "id": "zapret2",
@@ -23,7 +23,7 @@
       "ref": "4bdf1a7cf2424acf3125984243264697078355bd",
       "label": "v2.4.4 (19.11)",
       "date": "2026-11-19T14:00:32Z",
-      "use": "Обход Telegram WebSocket через Cloudflare (lists/telegram_ws.list, slot tls_tg, key=telegram-ws, ctl tgws-update, автообновление в service.sh), окно r.recent для обнаружения обрыва параллельных соединений на 16 КБ, SMART_CONF_VER=26"
+      "use": "Обход Telegram WebSocket через Cloudflare (lists/telegram_ws.list, slot tls_tg, key=telegram-ws, ctl tgws-update, автообновление в service.sh), окно r.recent для обнаружения обрыва параллельных соединений на 16 КБ, SMART_CONF_VER=29"
     },
     {
       "id": "nfqws-menu",
