@@ -242,6 +242,7 @@ smart_conf_sync() {
   local want have tmp="$STATE_DIR/smart_sync.$$"
   [ "$(head -n 1 "$ACTIVE_FILE" 2>/dev/null | tr -d '\r\n')" = smart ] || return 0
   [ -f "$USER_STRATEGIES_DIR/smart.conf" ] && return 0
+  sh -n "$CONFFILE" >/dev/null 2>&1 || return 0
   want=$(SMART_CONF_VER=; . "$STRATEGIES_DIR/smart.conf" >/dev/null 2>&1; echo "$SMART_CONF_VER")
   have=$(SMART_CONF_VER=; . "$CONFFILE" >/dev/null 2>&1; echo "$SMART_CONF_VER")
   if [ -z "$want" ] || [ "$want" = "$have" ]; then return 0; fi
@@ -259,7 +260,6 @@ load_conf() {
   if [ ! -f "$CONFFILE" ]; then
     cp -f "$MODDIR/defaults/nfqws2.conf" "$CONFFILE" 2>/dev/null
   fi
-  smart_conf_sync
   local err
   err=$(validate_conf "$CONFFILE" 2>&1) || {
     log_msg "Config $CONFFILE contains errors: $err"
@@ -267,6 +267,7 @@ load_conf() {
     set_defaults
     return 1
   }
+  smart_conf_sync
   . "$CONFFILE"
   set_defaults
   return 0
@@ -396,31 +397,31 @@ $f:"}"; c="${c%%[!0-9]*}" ;; esac
 # Specific paths must be substituted before the generic /opt/etc/nfqws2.
 # arg "refs": keep $LUA_DIR/... references (for stored config); no arg: expand.
 rewrite_keenetic_paths() {
-  if [ "$1" = "refs" ]; then
-    sed -e 's#/opt/zapret2/lua#$LUA_DIR#g' \
-        -e 's#/opt/zapret2/files/fake#$BLOBS_DIR#g' \
-        -e 's#/opt/zapret2/blobs#$BLOBS_DIR#g' \
-        -e 's#/opt/zapret2/lists#$LISTS_DIR#g' \
-        -e 's#/opt/zapret2#$CONFDIR#g' \
-        -e 's#/opt/var/log/zapret2.log#$LOG_DIR/nfqws2.log#g' \
-        -e 's#/opt/etc/nfqws2/lua#$LUA_DIR#g' \
-        -e 's#/opt/etc/nfqws2/blobs#$BLOBS_DIR#g' \
-        -e 's#/opt/etc/nfqws2/lists#$LISTS_DIR#g' \
-        -e 's#/opt/etc/nfqws2#$CONFDIR#g' \
-        -e 's#/opt/var/log#$LOG_DIR#g'
-  else
-    sed -e "s#/opt/zapret2/lua#$LUA_DIR#g" \
-        -e "s#/opt/zapret2/files/fake#$BLOBS_DIR#g" \
-        -e "s#/opt/zapret2/blobs#$BLOBS_DIR#g" \
-        -e "s#/opt/zapret2/lists#$LISTS_DIR#g" \
-        -e "s#/opt/zapret2#$CONFDIR#g" \
-        -e "s#/opt/var/log/zapret2.log#$LOG_DIR/nfqws2.log#g" \
-        -e "s#/opt/etc/nfqws2/lua#$LUA_DIR#g" \
-        -e "s#/opt/etc/nfqws2/blobs#$BLOBS_DIR#g" \
-        -e "s#/opt/etc/nfqws2/lists#$LISTS_DIR#g" \
-        -e "s#/opt/etc/nfqws2#$CONFDIR#g" \
-        -e "s#/opt/var/log#$LOG_DIR#g"
+  local mode="${1:-}"
+  local t_lua='$LUA_DIR'
+  local t_blobs='$BLOBS_DIR'
+  local t_lists='$LISTS_DIR'
+  local t_conf='$CONFDIR'
+  local t_log='$LOG_DIR'
+  if [ "$mode" != "refs" ]; then
+    t_lua="$LUA_DIR"
+    t_blobs="$BLOBS_DIR"
+    t_lists="$LISTS_DIR"
+    t_conf="$CONFDIR"
+    t_log="$LOG_DIR"
   fi
+  sed \
+    -e 's#/opt/zapret2/lua#'"$t_lua"'#g' \
+    -e 's#/opt/zapret2/files/fake#'"$t_blobs"'#g' \
+    -e 's#/opt/zapret2/blobs#'"$t_blobs"'#g' \
+    -e 's#/opt/zapret2/lists#'"$t_lists"'#g' \
+    -e 's#/opt/zapret2#'"$t_conf"'#g' \
+    -e 's#/opt/var/log/zapret2.log#'"$t_log"'/nfqws2.log#g' \
+    -e 's#/opt/etc/nfqws2/lua#'"$t_lua"'#g' \
+    -e 's#/opt/etc/nfqws2/blobs#'"$t_blobs"'#g' \
+    -e 's#/opt/etc/nfqws2/lists#'"$t_lists"'#g' \
+    -e 's#/opt/etc/nfqws2#'"$t_conf"'#g' \
+    -e 's#/opt/var/log#'"$t_log"'#g'
 }
 
 norm_args() {
@@ -494,6 +495,7 @@ app_rules() {
   local CMD="$1" REAL_CMD="${FW_PROBE_CMD:-$1}" uids n chunk chunks mark
   if ! app_mode_active; then
     if [ "$CMD" != "_fw_batch_cmd" ]; then
+      while $CMD -w -t mangle -D $IPT_GROUP_POST -j $IPT_GROUP_APP 2>/dev/null; do :; done
       $CMD -w -t mangle -F $IPT_GROUP_APP 2>/dev/null
       $CMD -w -t mangle -X $IPT_GROUP_APP 2>/dev/null
     fi
@@ -726,7 +728,8 @@ net_kbytes() {
 
 stat_inject() {
   local name
-  name=$(head -n 1 "$ACTIVE_FILE" 2>/dev/null | tr -d '\r\n')
+  name="${STAT_NAME:-$(head -n 1 "$ACTIVE_FILE" 2>/dev/null | tr -d '\r\n')}"
+  name=$(printf '%s' "${name:-default}" | sed 's/[^A-Za-z0-9_.-]/_/g')
   awk -v name="${name:-default}" -v home="$CONFDIR" -v lua="$LUA_DIR" '
     function flush(   i, tcp, lua_any, at, is_smart) {
       tcp = 0; lua_any = 0; at = 0; is_smart = 0
@@ -769,7 +772,7 @@ lists_dedup() {
     out = ""
     for (i = 1; i <= NF; i++) {
       t = $i
-      if (t == "--new") { for (k in seen) delete seen[k] }
+      if (t == "--new") { split("", seen) }
       else if (t ~ /^--(hostlist|hostlist-exclude|hostlist-auto|ipset|ipset-exclude)=/) {
         if (t in seen) continue
         seen[t] = 1
@@ -997,32 +1000,15 @@ heal_blob() { # <blob_path> -> 0 if healed/exists, 1 if not healable
   return 1
 }
 
-_expand_path_refs() { # <path_string>
-  printf '%s\n' "$1" | sed \
-      -e "s#\\\$LUA_DIR#$LUA_DIR#g" \
-      -e "s#\\\${LUA_DIR}#$LUA_DIR#g" \
-      -e "s#\\\$BLOBS_DIR#$BLOBS_DIR#g" \
-      -e "s#\\\${BLOBS_DIR}#$BLOBS_DIR#g" \
-      -e "s#\\\$CONFDIR#$CONFDIR#g" \
-      -e "s#\\\${CONFDIR}#$CONFDIR#g" \
-      -e "s#\\\$MODDIR#$MODDIR#g" \
-      -e "s#\\\${MODDIR}#$MODDIR#g"
-}
-
-validate_strategy_blob_references() { # <args_or_conffile>
-  local content="$1" f missing=0 refs old_ifs
-  if [ -f "$content" ]; then
-    content=$(cat "$content" 2>/dev/null)
-  fi
-
-  refs=$(printf '%s\n' "$content" | awk -v lua="$LUA_DIR" -v blobs="$BLOBS_DIR" -v conf="$CONFDIR" -v mod="$MODDIR" '
+_extract_at_paths() { # [skip_comments=1] -> expanded unique @file paths on stdout
+  awk -v skip_comments="${1:-1}" -v lua="$LUA_DIR" -v blobs="$BLOBS_DIR" -v conf="$CONFDIR" -v mod="$MODDIR" '
     function sub_tok(s, k, v,   i) {
       while ((i = index(s, k)) > 0) s = substr(s, 1, i - 1) v substr(s, i + length(k))
       return s
     }
     {
       s = $0
-      if (s ~ /^[[:space:]]*#/) next
+      if (skip_comments && s ~ /^[[:space:]]*#/) next
       while (match(s, /@[-A-Za-z0-9_.\/${}]+/)) {
         p = substr(s, RSTART + 1, RLENGTH - 1)
         s = substr(s, RSTART + RLENGTH)
@@ -1038,7 +1024,16 @@ validate_strategy_blob_references() { # <args_or_conffile>
         if (p ~ /\/(nfqws2-debug\.log|nfqws2\.log|auto\.log)$/) continue
         if (!seen[p]++) print p
       }
-    }')
+    }'
+}
+
+validate_strategy_blob_references() { # <args_or_conffile>
+  local content="$1" f missing=0 refs old_ifs
+  if [ -f "$content" ]; then
+    content=$(cat "$content" 2>/dev/null)
+  fi
+
+  refs=$(printf '%s\n' "$content" | _extract_at_paths 1)
   old_ifs="$IFS"
   IFS='
 '
@@ -1061,28 +1056,7 @@ generate_strategy_receipt() { # [conffile]
   local conf="${1:-$CONFFILE}" f refs file_list old_ifs
   [ -f "$conf" ] || return 1
   file_list="$conf"
-  refs=$(awk -v lua="$LUA_DIR" -v blobs="$BLOBS_DIR" -v conf="$CONFDIR" -v mod="$MODDIR" '
-    function sub_tok(s, k, v,   i) {
-      while ((i = index(s, k)) > 0) s = substr(s, 1, i - 1) v substr(s, i + length(k))
-      return s
-    }
-    {
-      s = $0
-      while (match(s, /@[-A-Za-z0-9_.\/${}]+/)) {
-        p = substr(s, RSTART + 1, RLENGTH - 1)
-        s = substr(s, RSTART + RLENGTH)
-        p = sub_tok(p, "${LUA_DIR}", lua)
-        p = sub_tok(p, "$LUA_DIR", lua)
-        p = sub_tok(p, "${BLOBS_DIR}", blobs)
-        p = sub_tok(p, "$BLOBS_DIR", blobs)
-        p = sub_tok(p, "${CONFDIR}", conf)
-        p = sub_tok(p, "$CONFDIR", conf)
-        p = sub_tok(p, "${MODDIR}", mod)
-        p = sub_tok(p, "$MODDIR", mod)
-        if (p ~ /\/(nfqws2-debug\.log|nfqws2\.log|auto\.log)$/) continue
-        if (!seen[p]++) print p
-      }
-    }' "$conf" 2>/dev/null)
+  refs=$(_extract_at_paths 0 < "$conf" 2>/dev/null)
   old_ifs="$IFS"
   IFS='
 '
@@ -1179,7 +1153,7 @@ record_tcp16_detection() { # <provider> <ip> <detected_size>
 
   # 1. ASN list: $STATE_DIR/tcp16_asn.txt
   if [ -f "$STATE_DIR/tcp16_asn.txt" ]; then
-    grep -qx "$asn" "$STATE_DIR/tcp16_asn.txt" 2>/dev/null || echo "$asn" >> "$STATE_DIR/tcp16_asn.txt"
+    grep -Fxq "$asn" "$STATE_DIR/tcp16_asn.txt" 2>/dev/null || echo "$asn" >> "$STATE_DIR/tcp16_asn.txt"
   else
     echo "$asn" > "$STATE_DIR/tcp16_asn.txt"
   fi
@@ -1187,7 +1161,7 @@ record_tcp16_detection() { # <provider> <ip> <detected_size>
   # 2. Nets list: $STATE_DIR/tcp16_nets.txt
   local netline="$asn	$prefix"
   if [ -f "$STATE_DIR/tcp16_nets.txt" ]; then
-    grep -qx "$netline" "$STATE_DIR/tcp16_nets.txt" 2>/dev/null || printf '%s\n' "$netline" >> "$STATE_DIR/tcp16_nets.txt"
+    grep -Fxq "$netline" "$STATE_DIR/tcp16_nets.txt" 2>/dev/null || printf '%s\n' "$netline" >> "$STATE_DIR/tcp16_nets.txt"
   else
     printf '%s\n' "$netline" > "$STATE_DIR/tcp16_nets.txt"
   fi
@@ -1195,7 +1169,7 @@ record_tcp16_detection() { # <provider> <ip> <detected_size>
   # 3. SNI list: $STATE_DIR/tcp16_sni.txt
   local sniline="$asn	$sni"
   if [ -f "$STATE_DIR/tcp16_sni.txt" ]; then
-    grep -qx "$sniline" "$STATE_DIR/tcp16_sni.txt" 2>/dev/null || printf '%s\n' "$sniline" >> "$STATE_DIR/tcp16_sni.txt"
+    grep -Fxq "$sniline" "$STATE_DIR/tcp16_sni.txt" 2>/dev/null || printf '%s\n' "$sniline" >> "$STATE_DIR/tcp16_sni.txt"
   else
     printf '%s\n' "$sniline" > "$STATE_DIR/tcp16_sni.txt"
   fi
@@ -1511,26 +1485,17 @@ ipt_wait_flag() { # <cmd>
   printf '%s' "$IPT_WAIT_FLAG"
 }
 
-ipt_exec() { # <cmd> <args...>
-  local cmd="$1"; shift
-  if [ "$cmd" = "_fw_batch_cmd" ]; then
-    _fw_batch_cmd "$@"
-    return $?
-  fi
-  case "$1" in
-    -w) shift ;;
-  esac
-  _ipt_set_wait_flag "$cmd"
-  local wflag="$IPT_WAIT_FLAG"
+_ipt_lock_retry() { # <stdin_file_or_empty> <cmd> [args...]
+  local stdin_f="$1"; shift
   local attempt=1 max_attempts=5 delay=0.1
   local err rc
 
   while [ "$attempt" -le "$max_attempts" ]; do
-    if [ -n "$wflag" ]; then
-      err=$("$cmd" "$wflag" "$@" 2>&1)
+    if [ -n "$stdin_f" ]; then
+      err=$("$@" < "$stdin_f" 2>&1)
       rc=$?
     else
-      err=$("$cmd" "$@" 2>&1)
+      err=$("$@" 2>&1)
       rc=$?
     fi
 
@@ -1559,6 +1524,23 @@ ipt_exec() { # <cmd> <args...>
     printf '%s\n' "$err" >&2
   fi
   return "$rc"
+}
+
+ipt_exec() { # <cmd> <args...>
+  local cmd="$1"; shift
+  if [ "$cmd" = "_fw_batch_cmd" ]; then
+    _fw_batch_cmd "$@"
+    return $?
+  fi
+  case "$1" in
+    -w) shift ;;
+  esac
+  _ipt_set_wait_flag "$cmd"
+  if [ -n "$IPT_WAIT_FLAG" ]; then
+    _ipt_lock_retry "" "$cmd" "$IPT_WAIT_FLAG" "$@"
+  else
+    _ipt_lock_retry "" "$cmd" "$@"
+  fi
 }
 
 ipt_restore_exec() { # <cmd: iptables|ip6tables> <rules_file>
@@ -1591,43 +1573,11 @@ ipt_restore_exec() { # <cmd: iptables|ip6tables> <rules_file>
     wait_arg="$IPT_RESTORE_WAIT_v4"
   fi
 
-  local attempt=1 max_attempts=5 delay=0.1
-  local err rc
-
-  while [ "$attempt" -le "$max_attempts" ]; do
-    if [ -n "$wait_arg" ]; then
-      err=$("$restore_bin" $wait_arg --noflush < "$rules" 2>&1)
-      rc=$?
-    else
-      err=$("$restore_bin" --noflush < "$rules" 2>&1)
-      rc=$?
-    fi
-
-    if [ "$rc" -eq 0 ]; then
-      return 0
-    fi
-
-    case "$err" in
-      *xtables*|*lock*|*temporarily\ unavailable*)
-        sleep "$delay"
-        case "$attempt" in
-          1) delay=0.15 ;;
-          2) delay=0.20 ;;
-          3) delay=0.25 ;;
-          4) delay=0.30 ;;
-        esac
-        attempt=$((attempt + 1))
-        continue
-        ;;
-    esac
-
-    break
-  done
-
-  if [ -n "$err" ]; then
-    printf '%s\n' "$err" >&2
+  if [ -n "$wait_arg" ]; then
+    _ipt_lock_retry "$rules" "$restore_bin" $wait_arg --noflush
+  else
+    _ipt_lock_retry "$rules" "$restore_bin" --noflush
   fi
-  return "$rc"
 }
 
 detect_limiter() {
@@ -1773,26 +1723,49 @@ _firewall_start_restore() {
   rc=$?
   rm -f "$rules"
 
-  if [ "$rc" -eq 0 ]; then
-    ipt_exec "$CMD" -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null || \
-      ipt_exec "$CMD" -t mangle -I POSTROUTING 1 -j "$IPT_GROUP_POST"
-    ipt_exec "$CMD" -t mangle -C PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null || \
-      ipt_exec "$CMD" -t mangle -I PREROUTING 1 -j "$IPT_GROUP_PRE"
+_fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
+  local CMD="$1" use_exec="${2:-0}" post_pos=1 pre_pos=1
+  if "$CMD" -w -t mangle -C POSTROUTING -j "$BENCH_CHAIN_OUT" 2>/dev/null; then
+    post_pos=2
+  fi
+  if "$CMD" -w -t mangle -C PREROUTING -j "$BENCH_CHAIN_IN" 2>/dev/null; then
+    pre_pos=2
+  fi
+  while "$CMD" -w -t mangle -D POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
+
+  if [ "$use_exec" = "1" ]; then
+    ipt_exec "$CMD" -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
+    ipt_exec "$CMD" -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
     if [ "$ENABLE_HOTSPOT" = "1" ]; then
       ipt_exec "$CMD" -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null || \
         ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD"
     fi
     if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
-      ipt_exec "$CMD" -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null || \
-        ipt_exec "$CMD" -t mangle -I POSTROUTING 2 -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null
-      ipt_exec "$CMD" -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || \
-        ipt_exec "$CMD" -t mangle -I POSTROUTING 3 -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null
+      ipt_exec "$CMD" -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null || true
+      ipt_exec "$CMD" -t mangle -I POSTROUTING $((post_pos + 2)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
       ipt_exec "$CMD" -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null || \
         ipt_exec "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
     else
-      ipt_exec "$CMD" -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || \
-        ipt_exec "$CMD" -t mangle -I POSTROUTING 2 -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null
+      ipt_exec "$CMD" -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
     fi
+  else
+    "$CMD" -w -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
+    "$CMD" -w -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
+    if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
+      "$CMD" -w -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null || true
+      "$CMD" -w -t mangle -I POSTROUTING $((post_pos + 2)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
+      "$CMD" -w -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
+    else
+      "$CMD" -w -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
+    fi
+  fi
+}
+
+  if [ "$rc" -eq 0 ]; then
+    _fw_hook_main_chains "$CMD" 1
   fi
   return "$rc"
 }
@@ -1957,6 +1930,7 @@ _firewall_start() {
   app_rules "$CMD" || app_rc=$?
   if [ "$app_rc" -eq 1 ] && [ "$CMD" = "_fw_batch_cmd" ]; then
     if "$REAL_CMD" -w -t mangle -S $IPT_GROUP_APP >/dev/null 2>&1; then
+      while "$REAL_CMD" -w -t mangle -D $IPT_GROUP_POST -j $IPT_GROUP_APP 2>/dev/null; do :; done
       "$REAL_CMD" -w -t mangle -F $IPT_GROUP_APP 2>/dev/null
       "$REAL_CMD" -w -t mangle -X $IPT_GROUP_APP 2>/dev/null
     fi
@@ -1980,21 +1954,8 @@ _firewall_start() {
     _fw_iface_rules "$CMD" "" ""
   fi
 
-  # Drain existing NAT fix rules before inserting to prevent duplicates on
-  # reload without stop (network change, home_check, net_recheck).
-  while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_RENAT 2>/dev/null; do :; done
-  while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
-
-  $CMD -w -t mangle -I POSTROUTING 1 -j $IPT_GROUP_POST
-  $CMD -w -t mangle -I PREROUTING 1 -j $IPT_GROUP_PRE
-  if [ "$REAL_CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
-    # save the desync mark for the whole connection before the packet mark is
-    # cleared: nat POSTROUTING runs after mangle, so MASQUERADE needs connmark
-    $CMD -w -t mangle -I POSTROUTING 2 -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_RENAT 2>/dev/null || true
-    $CMD -w -t mangle -I POSTROUTING 3 -m mark --mark $MARK_PROCESSED -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
-    $CMD -w -t nat -I POSTROUTING 1 -j $IPT_GROUP_NAT
-  else
-    $CMD -w -t mangle -I POSTROUTING 2 -m mark --mark $MARK_PROCESSED -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
+  if [ "$CMD" != "_fw_batch_cmd" ]; then
+    _fw_hook_main_chains "$REAL_CMD" 0
   fi
 
   if [ "$ENABLE_HOTSPOT" = "1" ]; then
@@ -2101,15 +2062,42 @@ _firewall_stop() {
 # forcing apps (Instagram, Facebook) to fall back to TCP immediately. Filter
 # table is used because mangle does not support REJECT targets.
 _meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
-  local C="$1" n
+  local C="$1" n ex uids chunk
   command -v "$C" >/dev/null 2>&1 || return 0
   $C -w -t filter -N $IPT_GROUP_MQ 2>/dev/null || return 0
+  if [ -z "$ISP_INTERFACE" ]; then
+    for ex in $IFACE_EXCLUDE; do
+      $C -w -t filter -A $IPT_GROUP_MQ -o "$ex" -j RETURN 2>/dev/null || true
+    done
+  fi
   n=$(printf '%s' "$2" | tr -s ' ' ',')
-  $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" 2>/dev/null || {
-    log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
-    $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
-    return 0
-  }
+  if app_mode_active && [ -s "$APP_UIDS_FILE" ] && has_ipt_feature "$C" -m owner --uid-owner 0 -j RETURN; then
+    uids=$(cat "$APP_UIDS_FILE" 2>/dev/null | tr ',' '\n' | grep -E '^[0-9]+$' | sort -n -u)
+    if [ "$APP_MODE" = "exclude" ]; then
+      for chunk in $uids; do
+        $C -w -t filter -A $IPT_GROUP_MQ -m owner --uid-owner "$chunk" -j RETURN 2>/dev/null || true
+      done
+      $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" 2>/dev/null || {
+        log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
+        $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
+        return 0
+      }
+    else
+      for chunk in $uids; do
+        $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -m owner --uid-owner "$chunk" -j REJECT --reject-with "$3" 2>/dev/null || {
+          log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
+          $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
+          return 0
+        }
+      done
+    fi
+  else
+    $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" 2>/dev/null || {
+      log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
+      $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
+      return 0
+    }
+  fi
   $C -w -t filter -I OUTPUT 1 -j $IPT_GROUP_MQ
   if [ "$ENABLE_HOTSPOT" = "1" ]; then
     $C -w -t filter -I FORWARD 1 -j $IPT_GROUP_MQ 2>/dev/null
@@ -2127,9 +2115,7 @@ meta_quic_stop() {
   return 0
 }
 meta_quic_start() {
-  if [ "${SVC_PREVALIDATED:-0}" != "1" ]; then
-    meta_quic_stop
-  fi
+  meta_quic_stop
   [ "$META_QUIC_REJECT" = "1" ] || return 0
   _meta_quic_chain iptables "$META_NET4" icmp-port-unreachable
   if [ "$IPV6_ENABLED" != "0" ]; then
@@ -2227,6 +2213,15 @@ restore_tether_offload() {
     done < "$TETHER_OFFLOAD_STATE"
     rm -f "$TETHER_OFFLOAD_STATE" 2>/dev/null || true
   fi
+  if [ -f "$STATE_DIR/tether_dun_orig" ] && command -v settings >/dev/null 2>&1; then
+    local dun_val
+    dun_val=$(cat "$STATE_DIR/tether_dun_orig" 2>/dev/null | tr -d '\r\n')
+    case "$dun_val" in
+      ""|null) settings delete global tether_dun_required 2>/dev/null || true ;;
+      *)       settings put global tether_dun_required "$dun_val" 2>/dev/null || true ;;
+    esac
+    rm -f "$STATE_DIR/tether_dun_orig" 2>/dev/null || true
+  fi
 }
 
 # check both rc: firewall_ip6tables returns 0 when IPv6 is off, masking an iptables failure
@@ -2308,6 +2303,8 @@ firewall_any_active() {
     "$c" -w -t filter -C OUTPUT -j "$IPT_GROUP_MQ" 2>/dev/null && return 0
     "$c" -w -t filter -C FORWARD -j "$IPT_GROUP_MQ" 2>/dev/null && return 0
     "$c" -w -t filter -S "$IPT_GROUP_MQ" >/dev/null 2>&1 && return 0
+    "$c" -w -t filter -C OUTPUT -j nfqws_smartkill 2>/dev/null && return 0
+    "$c" -w -t filter -S nfqws_smartkill >/dev/null 2>&1 && return 0
   done
   return 1
 }
@@ -2373,9 +2370,12 @@ bench_purge() { # Purge leftover slot instances and iptables chains
 
 # Return 0 if benchmark left chains or pidfiles behind
 bench_leftovers() {
-  local i=0
-  iptables -w -t mangle -S "$BENCH_CHAIN_OUT" >/dev/null 2>&1 && return 0
-  iptables -w -t mangle -S "$BENCH_CHAIN_IN" >/dev/null 2>&1 && return 0
+  local i=0 c
+  for c in iptables ip6tables; do
+    command -v "$c" >/dev/null 2>&1 || continue
+    "$c" -w -t mangle -S "$BENCH_CHAIN_OUT" >/dev/null 2>&1 && return 0
+    "$c" -w -t mangle -S "$BENCH_CHAIN_IN" >/dev/null 2>&1 && return 0
+  done
   while [ "$i" -lt "$BENCH_SLOTS_MAX" ]; do
     [ -f "$STATE_DIR/bench_slot.$i.pid" ] && return 0
     i=$((i + 1))
@@ -2551,17 +2551,48 @@ health_hosts() {
 # the gate must never block a restart it cannot judge.
 # Probe up to 2 hosts concurrently with short timeouts so one stalled host does
 # not add sequential 6s waits on top of the restart path.
+_health_uid0_rule() { # <action: add|del>
+  local rule="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
+  if [ "$1" = "add" ]; then
+    HEALTH_UID0_V4=0
+    HEALTH_UID0_V6=0
+    if is_running && [ "$APP_MODE" = "include" ] && iptables -w -t mangle -S "$IPT_GROUP_APP" >/dev/null 2>&1; then
+      if ! iptables -w -t mangle -C "$IPT_GROUP_APP" $rule 2>/dev/null; then
+        iptables -w -t mangle -I "$IPT_GROUP_APP" 1 $rule 2>/dev/null && HEALTH_UID0_V4=1
+      fi
+      if [ "$IPV6_ENABLED" != "0" ] && command -v ip6tables >/dev/null 2>&1 && ip6tables -w -t mangle -S "$IPT_GROUP_APP" >/dev/null 2>&1; then
+        if ! ip6tables -w -t mangle -C "$IPT_GROUP_APP" $rule 2>/dev/null; then
+          ip6tables -w -t mangle -I "$IPT_GROUP_APP" 1 $rule 2>/dev/null && HEALTH_UID0_V6=1
+        fi
+      fi
+    fi
+  else
+    if [ "${HEALTH_UID0_V4:-0}" = "1" ]; then
+      iptables -w -t mangle -D "$IPT_GROUP_APP" $rule 2>/dev/null || true
+    fi
+    if [ "${HEALTH_UID0_V6:-0}" = "1" ]; then
+      ip6tables -w -t mangle -D "$IPT_GROUP_APP" $rule 2>/dev/null || true
+    fi
+    HEALTH_UID0_V4=0
+    HEALTH_UID0_V6=0
+  fi
+}
+
 health_probe() {
-  local hosts h1="" h2="" d p1="" p2="" ticks=0 rc=1
   command -v curl >/dev/null 2>&1 || return 0
+  local hosts h1 h2 d ticks=0 rc=1 p1="" p2=""
+  local HEALTH_UID0_V4=0 HEALTH_UID0_V6=0
   hosts=$(health_hosts)
   [ -n "$hosts" ] || return 0
   set -- $hosts
   h1="$1"
   h2="${2:-}"
+  _health_uid0_rule add
   if [ -z "$h2" ]; then
     curl -s -k -o /dev/null -m 3 --connect-timeout 2 "https://$h1/" >/dev/null 2>&1
-    return $?
+    rc=$?
+    _health_uid0_rule del
+    return "$rc"
   fi
   d=$(mktemp -d "${STATE_DIR:-/tmp}/hp.XXXXXX" 2>/dev/null)
   if [ -z "$d" ]; then
@@ -2569,11 +2600,14 @@ health_probe() {
     rm -rf "$d" 2>/dev/null
     if ! mkdir -p "$d" 2>/dev/null; then
       if curl -s -k -o /dev/null -m 3 --connect-timeout 2 "https://$h1/" >/dev/null 2>&1; then
+        _health_uid0_rule del
         return 0
       fi
       if curl -s -k -o /dev/null -m 3 --connect-timeout 2 "https://$h2/" >/dev/null 2>&1; then
+        _health_uid0_rule del
         return 0
       fi
+      _health_uid0_rule del
       return 1
     fi
   fi
@@ -2615,6 +2649,7 @@ health_probe() {
   wait "$p1" "$p2" 2>/dev/null
   if [ -f "$d/ok" ]; then rc=0; fi
   rm -rf "$d" 2>/dev/null
+  _health_uid0_rule del
   return "$rc"
 }
 
@@ -3142,21 +3177,32 @@ WL_FOREIGN="github.com www.microsoft.com www.apple.com www.wikipedia.org www.clo
 WL_ALLOWED="ya.ru vk.com www.gosuslugi.ru mail.ru"
 wl_probe() {
   local d="$STATE_DIR/wlprobe.$$" h f=0 w=0
-  local fetcher=""
-  
-  if command -v curl >/dev/null 2>&1; then
-    fetcher="curl"
-  elif command -v wget >/dev/null 2>&1; then
-    fetcher="wget"
-  elif command -v busybox >/dev/null 2>&1 && busybox --list | grep -q "wget"; then
-    fetcher="busybox wget"
-  elif command -v openssl >/dev/null 2>&1; then
-    fetcher="openssl"
-  else
-    log_msg "wl_probe: No suitable tool (curl/wget/openssl) found, carrier whitelist detection disabled"
-    echo unknown
-    return 0
-  fi
+  local pt="" fetcher="" fetch_bin=""
+  pt=$(probe_tool 2>/dev/null)
+  case "$pt" in
+    curl\ *)
+      fetcher="curl"
+      fetch_bin="${pt#curl }"
+      ;;
+    wget\ *)
+      fetcher="busybox wget"
+      fetch_bin="${pt#wget }"
+      ;;
+    *)
+      if command -v wget >/dev/null 2>&1; then
+        fetcher="wget"
+      elif command -v busybox >/dev/null 2>&1 && busybox --list | grep -q "wget"; then
+        fetcher="busybox wget"
+        fetch_bin="busybox"
+      elif command -v openssl >/dev/null 2>&1; then
+        fetcher="openssl"
+      else
+        log_msg "wl_probe: No suitable tool (curl/wget/openssl) found, carrier whitelist detection disabled"
+        echo unknown
+        return 0
+      fi
+      ;;
+  esac
 
   rm -rf "$d"; mkdir -p "$d" || { echo unknown; return 0; }
   
@@ -3165,8 +3211,9 @@ wl_probe() {
     case "$fetcher" in
       # TLS handshake, not TCP connect: some carriers let TCP through to any
       # host and cut only TLS, so time_connect called a whitelist "normal".
-      curl) curl -s -k -o /dev/null -m 8 --connect-timeout 5 -w '%{time_appconnect}' "https://$host/" > "$outfile" 2>/dev/null ;;
-      wget|*wget) wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
+      curl) "${fetch_bin:-curl}" -s -k -o /dev/null -m 8 --connect-timeout 5 -w '%{time_appconnect}' "https://$host/" > "$outfile" 2>/dev/null ;;
+      "busybox wget") "${fetch_bin:-busybox}" wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
+      wget) wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
       openssl) (printf 'QUIT\n' | timeout 5 openssl s_client -connect "$host:443" -quiet 2>/dev/null >/dev/null) && echo "0.1" > "$outfile" ;;
     esac
   }
@@ -3226,6 +3273,9 @@ smart_active() { case "$NFQWS_BASE_ARGS" in *zapret-smart.lua*) return 0 ;; esac
 smart_net_id() {
   local dev ssid op name
   dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  fi
   if [ -z "$dev" ]; then printf 'offline\t'; return 0; fi
   if on_wifi && ssid=$(active_ssid) && [ -n "$ssid" ]; then
     printf 'wifi-%s\t%s' "$(printf '%s' "$ssid" | cksum | cut -d' ' -f1)" "$ssid"
@@ -3299,7 +3349,9 @@ vpn_active() {
     [ -d "$dev" ] || continue
     flags=$(cat "$dev/flags" 2>/dev/null)
     case "$flags" in
+      ''|*[!0-9a-fA-FxX]*) continue ;;
       0x*) [ $(( flags & 1 )) -eq 1 ] || continue ;;
+      *[!0-9]*) continue ;;
       *)   [ $(( flags & 1 )) -eq 1 ] 2>/dev/null || continue ;;
     esac
     i=${dev##*/}

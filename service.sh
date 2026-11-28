@@ -37,6 +37,7 @@ start_failed() {
   tail -n 8 "$NFQWS_LOG" 2>/dev/null | while IFS= read -r l; do log_msg "  $l"; done
   update_description failed "$1"
   firewall_stop
+  sysctl_restore
 }
 
 # watchdog/netwatch: auto-restart, home Wi-Fi pause, VPN pause, whitelist pause, per-network strategies
@@ -55,9 +56,8 @@ watchers_wanted() {
 # for up to 15 s: a watchdog auto-restart holds the lock for seconds on a slow
 # device, and failing the user's command meanwhile would be wrong.
 svc_lock_dir() { printf '%s/service.lock' "$STATE_DIR"; }
-svc_lock_acquire() { # [max ticks of 0.2s]
-  local lock i=0 max="${1:-75}"
-  lock=$(svc_lock_dir)
+dir_lock_acquire() { # <lock_dir> [max ticks of 0.2s]
+  local lock="$1" i=0 max="${2:-75}"
   [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
   while :; do
     mkdir "$lock" 2>/dev/null && return 0
@@ -66,7 +66,9 @@ svc_lock_acquire() { # [max ticks of 0.2s]
     sleep 0.2
   done
 }
-svc_lock_release() { rmdir "$(svc_lock_dir)" 2>/dev/null; }
+dir_lock_release() { rmdir "$1" 2>/dev/null; }
+svc_lock_acquire() { dir_lock_acquire "$(svc_lock_dir)" "${1:-75}"; }
+svc_lock_release() { dir_lock_release "$(svc_lock_dir)"; }
 
 start() {
   if is_running; then
@@ -143,7 +145,7 @@ start() {
     done
     export Z2K_ORCHESTRA_FILE="$ORCHESTRA_MEMORY_FILE"
     export Z2K_TCP16_ASN="$STATE_DIR/tcp16_asn.txt"
-    export Z2K_TCP16_NETS="$LISTS_DIR/tcp16_nets.txt"
+    export Z2K_TCP16_NETS="$STATE_DIR/tcp16_nets.txt"
     export Z2K_TCP16_SNI="$STATE_DIR/tcp16_sni.txt"
     export Z2K_SNI_PIN="$LISTS_DIR/sni_wl_pin.txt"
     export Z2K_STATE_DIR_OVERRIDE="$STATE_DIR/autocircular"
@@ -187,6 +189,7 @@ start() {
       log_msg "Error: iptables rules failed to apply — traffic is not intercepted"
       # a daemon without rules is useless and a stale pidfile would claim it runs
       kill -TERM "$pid" 2>/dev/null
+      wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
       rm -f "$PIDFILE"
       start_failed "Error: iptables rules failed to apply."
       return 1
@@ -221,6 +224,7 @@ start() {
 # (under an existing svc_lock) and rollback() (standalone or 5s Watchdog Gate).
 _snapshot_restore_apply() { # [lock_held=0|1]
   local lock_held="${1:-0}" own_lock=0 res=0 prev_preval="${SVC_PREVALIDATED:-0}"
+  local prev_lock_held="${SVC_LOCK_HELD:-0}"
   if [ ! -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
     log_msg "Rollback: no saved snapshot for rollback"
     return 1
@@ -239,18 +243,18 @@ _snapshot_restore_apply() { # [lock_held=0|1]
     fi
     return 1
   fi
+  SVC_LOCK_HELD=1
   if is_running; then
     SVC_REPLACING=1
     stop >/dev/null 2>&1 || true
     SVC_REPLACING=0
   fi
-  SVC_LOCK_HELD=1
   SVC_DEFER_SNAPSHOT=1
   SVC_PREVALIDATED=0
   start || res=$?
   SVC_PREVALIDATED="$prev_preval"
   SVC_DEFER_SNAPSHOT=0
-  SVC_LOCK_HELD=0
+  SVC_LOCK_HELD="$prev_lock_held"
   if [ "$own_lock" = "1" ]; then
     svc_lock_release
   fi
@@ -323,11 +327,11 @@ replace_daemon() {
     # always failed and logged a startup error on every restart.
     log_msg "Restarting nfqws2 (NFQUEUE $NFQUEUE_NUM is exclusive, stopping first)"
     rotate_logs start
+    SVC_LOCK_HELD=1
     SVC_REPLACING=1
     stop >/dev/null 2>&1 || log_msg "replace: stop reported leftover rules — start will rebuild them"
     SVC_REPLACING=0
 
-    SVC_LOCK_HELD=1
     SVC_DEFER_SNAPSHOT=1
     SVC_PREVALIDATED=1
     start
@@ -365,10 +369,11 @@ replace_daemon() {
       # seed an initial snapshot only if none exists yet.
       [ -f "$SNAPSHOT_DIR/nfqws2.conf" ] || save_working_snapshot
 
-      touch "$STATE_DIR/rollback_armed"
+      local gate_tok="$$.$(date +%s 2>/dev/null || echo 0).$(awk '{print $1}' /proc/uptime 2>/dev/null)"
+      printf '%s\n' "$gate_tok" > "$STATE_DIR/rollback_armed"
       (
         sleep 5
-        if [ -f "$STATE_DIR/rollback_armed" ] && [ -f "$DESIRED_FILE" ]; then
+        if [ -f "$STATE_DIR/rollback_armed" ] && [ "$(cat "$STATE_DIR/rollback_armed" 2>/dev/null)" = "$gate_tok" ] && [ -f "$DESIRED_FILE" ]; then
           if is_running; then
             rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
             save_working_snapshot
@@ -378,8 +383,6 @@ replace_daemon() {
             rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
             rollback
           fi
-        else
-          rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
         fi
       ) >/dev/null 2>&1 &
     fi
@@ -404,54 +407,75 @@ rollback() {
 }
 
 stop() {
-  if [ "${SVC_REPLACING:-0}" = "1" ]; then
-    rm -f "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
-  else
-    rm -f "$DESIRED_FILE" "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
-  fi
-  release_wakelock
-  if [ -f "$SK_PIDFILE" ]; then
-    local skpid
-    skpid=$(cat "$SK_PIDFILE" 2>/dev/null)
-    if [ -n "$skpid" ] && kill -0 "$skpid" 2>/dev/null; then
-      kill -TERM "$skpid" 2>/dev/null
-      wait_for_process "$skpid" down 20 || kill -KILL "$skpid" 2>/dev/null
-    fi
-    rm -f "$SK_PIDFILE"
-    smartkill_chain del
-  fi
-  firewall_stop
-  # Clean up benchmark chains: interrupted bench may leave rules behind,
-  # but "stopped" must guarantee clean iptables.
-  if bench_leftovers; then bench_purge; fi
-  # kernel settings we tuned for the bypass go back to what they were
-  sysctl_restore
-  if [ -f "$PIDFILE" ]; then
-    local pid
-    pid=$(cat "$PIDFILE" 2>/dev/null)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && pid_is_ours "$pid"; then
-      kill -TERM "$pid" 2>/dev/null
-      wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
-    fi
-    rm -f "$PIDFILE"
-  fi
-  # a leftover copy of our daemon still holds the queue: kill ours, not anyone
-  # else's nfqws2 process
-  local leftover p
-  leftover=$(our_pids)
-  for p in $leftover; do kill -9 "$p" 2>/dev/null; done
-  sleep 0.1
-
-  # Any leftover chain/jump (IPv4 or IPv6, mangle/nat/filter) still routes traffic
-  # without a listener: stopped must guarantee zero active module rules.
-  if firewall_any_active; then
-    log_msg "Error: iptables rules remained active — traffic queued to NFQUEUE without listener"
+  local own_lock=1
+  if [ "${SVC_LOCK_HELD:-0}" = "1" ]; then
+    own_lock=0
+  elif ! svc_lock_acquire 25; then
+    log_msg "stop: another start/replace holds $(svc_lock_dir) — aborting"
     return 1
   fi
+  if [ "$own_lock" = "1" ]; then
+    trap 'svc_lock_release; exit 130' INT TERM
+  fi
 
-  log_msg "nfqws2 stopped"
-  update_description stopped
-  return 0
+  _stop_internal() {
+    if [ "${SVC_REPLACING:-0}" = "1" ]; then
+      rm -f "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
+    else
+      rm -f "$DESIRED_FILE" "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
+    fi
+    release_wakelock
+    if [ -f "$SK_PIDFILE" ]; then
+      local skpid
+      skpid=$(cat "$SK_PIDFILE" 2>/dev/null)
+      if [ -n "$skpid" ] && kill -0 "$skpid" 2>/dev/null; then
+        kill -TERM "$skpid" 2>/dev/null
+        wait_for_process "$skpid" down 20 || kill -KILL "$skpid" 2>/dev/null
+      fi
+      rm -f "$SK_PIDFILE"
+    fi
+    smartkill_chain del
+    firewall_stop
+    # Clean up benchmark chains: interrupted bench may leave rules behind,
+    # but "stopped" must guarantee clean iptables.
+    if bench_leftovers; then bench_purge; fi
+    # kernel settings we tuned for the bypass go back to what they were
+    sysctl_restore
+    if [ -f "$PIDFILE" ]; then
+      local pid
+      pid=$(cat "$PIDFILE" 2>/dev/null)
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && pid_is_ours "$pid"; then
+        kill -TERM "$pid" 2>/dev/null
+        wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
+      fi
+      rm -f "$PIDFILE"
+    fi
+    # a leftover copy of our daemon still holds the queue: kill ours, not anyone
+    # else's nfqws2 process
+    local leftover p
+    leftover=$(our_pids)
+    for p in $leftover; do kill -9 "$p" 2>/dev/null; done
+    sleep 0.1
+
+    # Any leftover chain/jump (IPv4 or IPv6, mangle/nat/filter) still routes traffic
+    # without a listener: stopped must guarantee zero active module rules.
+    if firewall_any_active; then
+      log_msg "Error: iptables rules remained active — traffic queued to NFQUEUE without listener"
+      return 1
+    fi
+
+    log_msg "nfqws2 stopped"
+    update_description stopped
+    return 0
+  }
+
+  local ret=0
+  _stop_internal || ret=$?
+  if [ "$own_lock" = "1" ]; then
+    trap - INT TERM
+    svc_lock_release
+  fi
+  return "$ret"
 }
 
 
@@ -466,11 +490,23 @@ reload_lists() {
 ensure_helper() {
   local pf="$1"
   local sub="$2"
+  local hp=""
+  local hl="$STATE_DIR/helper_${2}.lock"
   shift 2
   # bare "$@" is a no-op with no args in dash, but be explicit about it
   [ $# -eq 0 ] || { "$@" || return 1; }
-  if [ -f "$pf" ] && kill -0 "$(cat "$pf" 2>/dev/null)" 2>/dev/null; then
-    return 1
+  dir_lock_acquire "$hl" 10 || return 1
+  if [ -f "$pf" ]; then
+    hp=$(cat "$pf" 2>/dev/null)
+    case "$hp" in
+      ''|0|*[!0-9]*) ;;
+      *)
+        if kill -0 "$hp" 2>/dev/null && { [ ! -r "/proc/$hp/cmdline" ] || tr '\0' ' ' < "/proc/$hp/cmdline" 2>/dev/null | grep -qF "service.sh"; }; then
+          dir_lock_release "$hl"
+          return 1
+        fi
+        ;;
+    esac
   fi
   (
     exec 0</dev/null
@@ -481,6 +517,14 @@ ensure_helper() {
       exec sh "$MODDIR/service.sh" "$sub"
     fi
   ) &
+  # Wait briefly for helper to write its PID before releasing lock so concurrent callers don't double-spawn
+  local _hw=0
+  while [ "$_hw" -lt 10 ]; do
+    if [ -s "$pf" ] && [ "$(cat "$pf" 2>/dev/null)" != "$hp" ]; then break; fi
+    sleep 0.05
+    _hw=$((_hw + 1))
+  done
+  dir_lock_release "$hl"
   return 0
 }
 
@@ -662,6 +706,9 @@ watcher_revive() { # <netwatch|watchdog>
 net_signature() {
   local dev
   dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  fi
   printf '%s|%s|%s' "$dev" "$(vpn_active && echo vpn)" "$(on_wifi && echo wifi)"
 }
 
@@ -833,7 +880,7 @@ watchdog() {
       per=60
       : > "$IDLE_FILE"
       slept=$act
-      sm=$(( ($(mod_now) - (up - act) / 60 + 1440) % 1440 ))
+      sm=$(( ($(mod_now) - ((up - act) / 60) % 1440 + 1440) % 1440 ))
       log_msg "спячка: $((IDLE_AFTER / 60)) мин почти без трафика — фоновые проверки реже, обучение — по пробуждении"
     elif [ "$per" = 60 ]; then
       if [ "$act" = "$up" ] || [ ! -f "$IDLE_FILE" ]; then
@@ -882,13 +929,22 @@ watchdog() {
       firewall_stop
       start
       # first attempts are quick (crashes are usually transient), later ones back
-      # off so a broken configuration cannot spin forever
+      # off so a broken configuration cannot spin forever (interruptible by stop/disable)
+      local _wait_sec=0 _sw=0
       case "$fails" in
         1|2|3) sleep 2 ;;
-        4) log_msg "watchdog: $fails restarts in a row — waiting a minute"; sleep 60 ;;
-        5) log_msg "watchdog: $fails restarts in a row — waiting five minutes"; sleep 300 ;;
-        *) log_msg "watchdog: $fails restarts in a row — waiting fifteen minutes" ; sleep 900 ;;
+        4) log_msg "watchdog: $fails restarts in a row — waiting a minute"; _wait_sec=60 ;;
+        5) log_msg "watchdog: $fails restarts in a row — waiting five minutes"; _wait_sec=300 ;;
+        *) log_msg "watchdog: $fails restarts in a row — waiting fifteen minutes"; _wait_sec=900 ;;
       esac
+      while [ "$_sw" -lt "$_wait_sec" ]; do
+        conf_refresh
+        watchers_wanted || break
+        [ -f "$DESIRED_FILE" ] || break
+        is_running && break
+        sleep 5
+        _sw=$((_sw + 5))
+      done
       continue
     fi
 
@@ -929,9 +985,8 @@ watchdog() {
 # home Wi-Fi, VPN, and whitelist pause: home Wi-Fi, active VPN, or carrier whitelisting pause the service.
 # A manual start there is remembered in home_override while that condition stays (@vpn, @wl or SSID).
 home_check() {
-  [ -n "$(find "$STATE_DIR/home.lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$STATE_DIR/home.lock" 2>/dev/null
-  mkdir "$STATE_DIR/home.lock" 2>/dev/null || return 0
-  trap 'rmdir "$STATE_DIR/home.lock" 2>/dev/null; exit 130' INT TERM
+  dir_lock_acquire "$STATE_DIR/home.lock" 25 || return 0
+  trap 'dir_lock_release "$STATE_DIR/home.lock"; exit 130' INT TERM
 
   local ssid=""
   local vpn=0
@@ -981,7 +1036,7 @@ home_check() {
     start >/dev/null 2>&1 || log_msg "Failed to resume bypass after pause"
   fi
   trap - INT TERM
-  rmdir "$STATE_DIR/home.lock" 2>/dev/null
+  dir_lock_release "$STATE_DIR/home.lock"
   return 0
 }
 
@@ -991,15 +1046,14 @@ network_strategy_check() {
   is_running || return 0
   [ -f "$HOME_PAUSED_FILE" ] && return 0 # keep the strategy during a home, VPN, or whitelist pause
 
-  [ -n "$(find "$STATE_DIR/netcheck.lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$STATE_DIR/netcheck.lock" 2>/dev/null
-  mkdir "$STATE_DIR/netcheck.lock" 2>/dev/null || return 0
-  trap 'rmdir "$STATE_DIR/netcheck.lock" 2>/dev/null; exit 130' INT TERM
+  dir_lock_acquire "$STATE_DIR/netcheck.lock" 25 || return 0
+  trap 'dir_lock_release "$STATE_DIR/netcheck.lock"; exit 130' INT TERM
 
   local cur_net last_net saved cur_strat
   cur_net=$(current_network_key 2>/dev/null)
   if [ -z "$cur_net" ]; then
     trap - INT TERM
-    rmdir "$STATE_DIR/netcheck.lock" 2>/dev/null
+    dir_lock_release "$STATE_DIR/netcheck.lock"
     return 0
   fi
   last_net=$(cat "$STATE_DIR/last_network" 2>/dev/null)
@@ -1012,12 +1066,17 @@ network_strategy_check() {
       log_msg "Network changed to $(current_network_title 2>/dev/null || echo "$cur_net") — switching to saved strategy «$saved»"
       if sh "$MODDIR/bin/nfqws2-ctl" set-strategy "$saved" >/dev/null 2>&1; then
         load_conf >/dev/null 2>&1 || true
-        SVC_PREVALIDATED=1 replace_daemon >/dev/null 2>&1 || { stop >/dev/null 2>&1; start >/dev/null 2>&1; }
+        if ! SVC_PREVALIDATED=1 replace_daemon >/dev/null 2>&1; then
+          # If replace_daemon rolled back to working snapshot, keep the healthy daemon alive
+          if ! is_running; then
+            stop >/dev/null 2>&1; start >/dev/null 2>&1
+          fi
+        fi
       fi
     fi
   fi
   trap - INT TERM
-  rmdir "$STATE_DIR/netcheck.lock" 2>/dev/null
+  dir_lock_release "$STATE_DIR/netcheck.lock"
   return 0
 }
 
@@ -1071,6 +1130,20 @@ status_service() {
   fi
 }
 
+firewall_apply_locked() {
+  if [ "${SVC_LOCK_HELD:-0}" = "1" ]; then
+    firewall_start
+    return $?
+  fi
+  svc_lock_acquire 25 || { log_msg "firewall_apply: service lock busy"; return 1; }
+  trap 'svc_lock_release; exit 130' INT TERM
+  local rc=0
+  firewall_start || rc=$?
+  trap - INT TERM
+  svc_lock_release
+  return "$rc"
+}
+
 case "$1" in
   start)              manual_start ;;
   autostart)          autostart_service ;;
@@ -1079,7 +1152,12 @@ case "$1" in
   net_check)          network_strategy_check ;;
   restart)
     if is_running; then
-      replace_daemon || { stop; start; }
+      if ! replace_daemon; then
+        # Preserve healthy daemon if replace_daemon rolled back to working snapshot
+        if ! is_running; then
+          stop; start
+        fi
+      fi
     else
       start
     fi
@@ -1093,7 +1171,7 @@ case "$1" in
   netwatch)           netwatch ;;
   smartkill)          smartkill ;;
   wlwatch)            wlwatch ;;
-  firewall_apply)     firewall_start ;;
+  firewall_apply)     firewall_apply_locked ;;
   firewall_stop)      firewall_stop ;;
   *)
     # Soft reboot (system_server crash, LSPosed soft restart): kernel is same,

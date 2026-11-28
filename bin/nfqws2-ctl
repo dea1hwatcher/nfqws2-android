@@ -172,9 +172,17 @@ cmd_json_status() {
     # Monotonic boot clock (/proc/uptime): immune to clock steps/timezone changes.
     # Fallback to date on older service runs.
     st=$(cat "$STATE_DIR/started_cs" 2>/dev/null); cs=$(uptime_cs)
-    case "$st$cs" in
+    case "$st" in
       ''|*[!0-9]*) ;;
-      *) [ "$cs" -ge "$st" ] && { upms=$(( (cs - st) * 10 )); uptime=$(( upms / 1000 )); } ;;
+      *)
+        case "$cs" in
+          ''|*[!0-9]*) ;;
+          *)
+            set -- $(awk -v cs="$cs" -v st="$st" 'BEGIN { d = cs - st; if (d < 0) d = 0; printf "%.0f %.0f", d * 10, int(d / 100) }')
+            upms="${1:-0}"; uptime="${2:-0}"
+            ;;
+        esac
+        ;;
     esac
     if [ "$upms" = 0 ] && [ -f "$STATE_DIR/started_at" ]; then
       local now
@@ -182,11 +190,17 @@ cmd_json_status() {
       now=$(date +%s)
       st=$(cat "$STATE_DIR/started_at" 2>/dev/null)
       case "$st" in
-        ''|*[!0-9]*) uptime=0 ;;
-        *)           uptime=$((now - st)) ;;
+        ''|*[!0-9]*) uptime=0; upms=0 ;;
+        *)
+          case "$now" in
+            ''|*[!0-9]*) uptime=0; upms=0 ;;
+            *)
+              set -- $(awk -v n="$now" -v s="$st" 'BEGIN { d = n - s; if (d < 0) d = 0; printf "%.0f %.0f", d * 1000, d }')
+              upms="${1:-0}"; uptime="${2:-0}"
+              ;;
+          esac
+          ;;
       esac
-      [ "$uptime" -ge 0 ] 2>/dev/null || uptime=0
-      upms=$(( uptime * 1000 ))
     fi
   fi
   # Return only fields read by WebUI; strategy diagnostics handled via separate endpoints.
@@ -306,8 +320,15 @@ lint_config() { # <conffile>
   printf '%s\n' "$args" | tr ' ' '\n' | sed -n 's/^--blob=\([^:]*\):.*/\1/p' | grep -v '^$' > "$d/blobs"
   : > "$d/funcs"; : > "$d/used"
   if [ -s "$d/lua" ]; then
-    grep -h -o '^function [A-Za-z0-9_]*' $(cat "$d/lua") 2>/dev/null | sed 's/^function //' | sort -u > "$d/funcs"
-    cat $(cat "$d/lua") 2>/dev/null | awk '
+    local lf
+    while IFS= read -r lf; do
+      [ -f "$lf" ] || continue
+      grep -h -o '^function [A-Za-z0-9_]*' "$lf" 2>/dev/null
+    done < "$d/lua" | sed 's/^function //' | sort -u > "$d/funcs"
+    while IFS= read -r lf; do
+      [ -f "$lf" ] || continue
+      cat "$lf" 2>/dev/null
+    done < "$d/lua" | awk '
       /^function [A-Za-z0-9_]+\(/ { fn = $2; sub(/\(.*/, "", fn); next }
       /^end[ \t]*$/ { fn = ""; next }
       fn != "" {
@@ -370,7 +391,7 @@ lint_config() { # <conffile>
         for (fi in seen) nu++
         for (fi = 1; fi <= nu; fi++) if (!(fi in seen)) { bad = bad " " fi }
         if (bad != "") err("профиль " pidx, "номера strategy должны идти подряд с 1, нет:" bad)
-        delete seen; bad = ""
+        split("", seen); bad = ""
       }
       pdesync = 0; pfilter = 0; pstrats = 0; porch = 0
     }
@@ -1155,7 +1176,7 @@ _apply_restored_backup() { # <tmp dir>
   local tmp="$1"
   local f
   if [ -f "$tmp/nfqws2.conf" ]; then
-    if ! validate_conf "$tmp/nfqws2.conf" >/dev/null 2>&1; then
+    if ! sh -n "$tmp/nfqws2.conf" >/dev/null 2>&1 || ! validate_conf "$tmp/nfqws2.conf" >/dev/null 2>&1; then
       rm -rf "$tmp"; echo "Конфиг в архиве не прошёл проверку" >&2; return 1
     fi
     cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null
@@ -1167,8 +1188,8 @@ _apply_restored_backup() { # <tmp dir>
   [ -f "$tmp/apps.list" ] && cp -f "$tmp/apps.list" "$CONFDIR/apps.list"
   [ -f "$tmp/home_wifi.list" ] && cp -f "$tmp/home_wifi.list" "$HOME_FILE"
   [ -f "$tmp/active_strategy" ] && cp -f "$tmp/active_strategy" "$ACTIVE_FILE"
-  for f in "$tmp"/strategies/*.conf; do [ -f "$f" ] && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$USER_STRATEGIES_DIR/"; done
-  for f in "$tmp"/imports/*.conf; do [ -f "$f" ] && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$IMPORTS_DIR/"; done
+  for f in "$tmp"/strategies/*.conf; do [ -f "$f" ] && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$USER_STRATEGIES_DIR/"; done
+  for f in "$tmp"/imports/*.conf; do [ -f "$f" ] && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$IMPORTS_DIR/"; done
   [ -s "$tmp/ui.json" ] && b64e < "$tmp/ui.json" | tr -d '\n'
   echo
   rm -rf "$tmp"
@@ -1203,18 +1224,25 @@ cmd_backup_restore_b64() { # <base64 tar data> -> stdout: ui.json in base64 (if 
 # probe_tool() lives in lib/common.sh; executed on-device so each check opens a fresh TLS connection.
 PROBE_APP_RULE=""
 setup_probe_app_rule() {
-  # Avoid duplicate iptables rule insertion during benchmark rounds
-  [ -n "$PROBE_APP_RULE" ] && return 0
   if is_running && [ "$APP_MODE" = "include" ] && iptables -w -t mangle -L $IPT_GROUP_APP -n >/dev/null 2>&1; then
-    PROBE_APP_RULE="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
-    iptables -w -t mangle -I $IPT_GROUP_APP 1 $PROBE_APP_RULE 2>/dev/null
-    [ "$IPV6_ENABLED" != "0" ] && ip6tables -w -t mangle -I $IPT_GROUP_APP 1 $PROBE_APP_RULE 2>/dev/null
+    local rule="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
+    PROBE_APP_RULE="$rule"
+    if ! iptables -w -t mangle -C $IPT_GROUP_APP $rule 2>/dev/null; then
+      iptables -w -t mangle -I $IPT_GROUP_APP 1 $rule 2>/dev/null
+    fi
+    if [ "$IPV6_ENABLED" != "0" ] && command -v ip6tables >/dev/null 2>&1 && ip6tables -w -t mangle -L $IPT_GROUP_APP -n >/dev/null 2>&1; then
+      if ! ip6tables -w -t mangle -C $IPT_GROUP_APP $rule 2>/dev/null; then
+        ip6tables -w -t mangle -I $IPT_GROUP_APP 1 $rule 2>/dev/null
+      fi
+    fi
   fi
 }
 cleanup_probe_app_rule() {
   if [ -n "$PROBE_APP_RULE" ]; then
-    iptables -w -t mangle -D $IPT_GROUP_APP $PROBE_APP_RULE 2>/dev/null
-    [ "$IPV6_ENABLED" != "0" ] && ip6tables -w -t mangle -D $IPT_GROUP_APP $PROBE_APP_RULE 2>/dev/null
+    while iptables -w -t mangle -D $IPT_GROUP_APP $PROBE_APP_RULE 2>/dev/null; do :; done
+    if [ "$IPV6_ENABLED" != "0" ] && command -v ip6tables >/dev/null 2>&1; then
+      while ip6tables -w -t mangle -D $IPT_GROUP_APP $PROBE_APP_RULE 2>/dev/null; do :; done
+    fi
     PROBE_APP_RULE=""
   fi
 }
@@ -1240,7 +1268,21 @@ is_block_notice() { # <body_file> -> return 0 if block page/stub, 1 otherwise
   local f="$1"
   if [ ! -f "$f" ] || [ ! -s "$f" ]; then return 1; fi
   local title
-  title=$(head -c 8192 "$f" 2>/dev/null | tr '\n\r' '  ' | sed -n 's/.*<title[^>]*>\(.*\)<\/title>.*/\1/ip' 2>/dev/null)
+  title=$(head -c 8192 "$f" 2>/dev/null | tr '\n\r' '  ' | awk '{
+    low = tolower($0)
+    s = index(low, "<title")
+    if (!s) exit
+    rest = substr($0, s)
+    lowr = substr(low, s)
+    gt = index(lowr, ">")
+    if (!gt) exit
+    after = substr(rest, gt + 1)
+    low_a = substr(lowr, gt + 1)
+    et = index(low_a, "</title>")
+    if (!et) exit
+    print substr(after, 1, et - 1)
+    exit
+  }' 2>/dev/null)
   if [ -n "$title" ]; then
     if printf '%s\n' "$title" | grep -Eqi 'blocked|заблокирован|доступ ограничен|страница заблокирована'; then
       return 0
@@ -1281,12 +1323,19 @@ detect_pq_curve() {
     for g in "X25519Kyber768Draft00:X25519" "X25519MLKEM768:X25519"; do
       if "$bin" --curves "$g" --version >/dev/null 2>&1; then
         PROBE_PQ_CURVE="$g"
-        echo "$g" > "$STATE_DIR/probe_pq_curve" 2>/dev/null || true
+        local pq_tmp="$STATE_DIR/probe_pq_curve.tmp.$$"
+        if printf '%s\n' "$g" > "$pq_tmp" 2>/dev/null; then
+          mv -f "$pq_tmp" "$STATE_DIR/probe_pq_curve" 2>/dev/null || rm -f "$pq_tmp"
+        fi
         break
       fi
     done
   fi
   return 0
+}
+
+uptime_diff_ms() {
+  awk -v t0="${1:-0}" -v t1="${2:-0}" 'BEGIN { d = t1 - t0; if (d < 0) d = 0; printf "%.0f", d * 10 }'
 }
 
 probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=tls1.3, 4=quic] -> "ok <ms>" | "fail <reason>" | "skip <reason>"
@@ -1415,7 +1464,7 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
   if [ "$host" = "gateway.discord.gg" ] && [ "$kind" = "curl" ] && [ "$rc" = 0 ]; then
     rm -f "$tmp_body" "$jar"
     if [ "$http_code" = "101" ]; then
-      echo "ok $(( (t1 - t0) * 10 ))"
+      echo "ok $(uptime_diff_ms "$t0" "$t1")"
     else
       echo "fail ws_blocked"
     fi
@@ -1430,16 +1479,16 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
     esac
   fi
   rm -f "$tmp_body" "$jar"
-  if [ "$rc" = 0 ]; then echo "ok $(( (t1 - t0) * 10 ))"; return; fi
+  if [ "$rc" = 0 ]; then echo "ok $(uptime_diff_ms "$t0" "$t1")"; return; fi
   # Followed maximum redirects (bot cookie protection loop, e.g. Cloudflare / mi.com)
   # Server answered repeatedly over HTTP/TLS, so DPI did not block it: site is reachable
   if [ "$kind:$rc" = "curl:47" ]; then
-    echo "ok $(( (t1 - t0) * 10 ))"
+    echo "ok $(uptime_diff_ms "$t0" "$t1")"
     return
   fi
   case "$kind:$rc:$out" in
     wget:*"server returned error"*|curl:22:*)
-      echo "ok $(( (t1 - t0) * 10 ))"
+      echo "ok $(uptime_diff_ms "$t0" "$t1")"
       return
       ;;
   esac
@@ -1579,6 +1628,7 @@ cmd_probe_all_inner() {
     printf 'H\t%s\t%s\n' "$i" "$h"
     i=$((i + 1))
   done < "$probe_hosts_file"
+  [ "$kind" = "curl" ] && detect_pq_curve "$bin"
   i=0
   while IFS= read -r h; do
     [ -z "$h" ] && continue
@@ -1818,9 +1868,8 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query"
       fi
     elif [ -z "$doh" ] && [ "$kind" = "curl" ]; then
 # DoT probe (TLS port 853)
-      local dot_out
       local rc_dot
-      dot_out=$($to "$bin" -s -k -m 4 --connect-timeout 3 -o /dev/null "https://$ip:853/" 2>&1); rc_dot=$?
+      $to "$bin" -s -k -m 4 --connect-timeout 3 -o /dev/null "https://$ip:853/" >/dev/null 2>&1; rc_dot=$?
       if [ "$rc_dot" = 0 ] || [ "$rc_dot" = 35 ] || [ "$rc_dot" = 52 ] || [ "$rc_dot" = 56 ]; then
         doh_status="ok"
       fi
@@ -1878,7 +1927,7 @@ DC5|91.108.56.130|443"
       out=$($to "$bin" wget -q -T 4 -O /dev/null --no-check-certificate "https://$ip:$port/" 2>&1); rc=$?
       t1=$(uptime_cs)
       if [ "$rc" = 0 ] || printf '%s' "$out" | grep -q 'server returned error'; then
-        t_ms=$(( (t1 - t0) * 10 ))
+        t_ms=$(uptime_diff_ms "$t0" "$t1")
         status="ok"
       fi
     fi
@@ -2293,6 +2342,11 @@ cmd_page_hosts() { # <url_or_domain> — extract external page resources and tes
 }
 
 # ---------------------------------------------------------------- smart mode
+# Shared smart.conf name prefix stream for cmd_smart_status / cmd_smart_sites
+smart_conf_names_tsv() {
+  sed -n 's/^#@\([a-z0-9_]*\) \([0-9]*\) \(.*\)$/N\t\1\t\2\t\3/p' "$STRATEGIES_DIR/smart.conf" 2>/dev/null
+}
+
 # Learned states: $SMART_DIR/<network>.tsv, signatures: nets.tsv, strategy labels: smart.conf (#@slot N name)
 smart_valid_net() { case "$1" in ''|*[!a-z0-9-]*) return 1 ;; esac; return 0; }
 # Network file format (v4): slot host cur ok err cool seen flags; ok/err are variant:weight
@@ -2342,8 +2396,7 @@ cmd_smart_status() { # [network — whose stats to display; defaults to active n
 # Exclude false-positive non-DPI flags from legacy formats
     local v3=0
     head -n 1 "$f" | grep -q '^#v4' && v3=1
-    sed -n 's/^#@\([a-z0-9_]*\) \([0-9]*\) \(.*\)$/N\t\1\t\2\t\3/p' "$STRATEGIES_DIR/smart.conf" 2>/dev/null |
-      cat - "$f" | awk -F'\t' -v now="$(date +%s)" -v v3="$v3" '
+    smart_conf_names_tsv | cat - "$f" | awk -F'\t' -v now="$(date +%s)" -v v3="$v3" '
         function get(s, v,   a, k, i, p) { k = split(s, a, ","); for (i = 1; i <= k; i++) { split(a[i], p, ":"); if (p[1] == v) return p[2] } return 0 }
         function add(s, arr, slot,   a, k, i, p) { k = split(s, a, ","); for (i = 1; i <= k; i++) { split(a[i], p, ":"); arr[slot "|" p[1]] += p[2]; seen[slot "|" p[1]] = 1 } }
         function q(s) { gsub(/["\\]/, "", s); return s }
@@ -2402,7 +2455,13 @@ cmd_smart_reset() {
     all) rm -f "$SMART_DIR"/*.tsv ;;
     *) smart_valid_net "$1" || { echo "Неверная сеть" >&2; exit 1; }
        rm -f "$SMART_DIR/$1.tsv"
-       [ -f "$SMART_DIR/nets.tsv" ] && { grep -v "^$1	" "$SMART_DIR/nets.tsv" > "$SMART_DIR/nets.tsv.tmp.$$" && mv -f "$SMART_DIR/nets.tsv.tmp.$$" "$SMART_DIR/nets.tsv" || rm -f "$SMART_DIR/nets.tsv.tmp.$$"; } ;;
+       if [ -f "$SMART_DIR/nets.tsv" ]; then
+         if awk -F'\t' -v id="$1" '$1 != id' "$SMART_DIR/nets.tsv" > "$SMART_DIR/nets.tsv.tmp.$$"; then
+           mv -f "$SMART_DIR/nets.tsv.tmp.$$" "$SMART_DIR/nets.tsv"
+         else
+           rm -f "$SMART_DIR/nets.tsv.tmp.$$"
+         fi
+       fi ;;
   esac
   if is_running && smart_active; then sh "$SERVICE" restart >/dev/null 2>&1; fi
   smart_net_update
@@ -2415,8 +2474,7 @@ cmd_smart_sites() {
   smart_valid_net "$1" || { echo "Неверная сеть" >&2; return 1; }
   case "$grp" in tls|google|quic|problems|nodpi|all) ;; *) echo "tls|google|quic|problems|nodpi|all" >&2; return 1 ;; esac
   if ! { [ -f "$f" ] && head -n 1 "$f" | grep -q '^#v4'; }; then echo '[]'; return 0; fi
-  sed -n 's/^#@\([a-z0-9_]*\) \([0-9]*\) \(.*\)$/N\t\1\t\2\t\3/p' "$STRATEGIES_DIR/smart.conf" 2>/dev/null |
-    cat - "$f" | awk -F'\t' -v now="$(date +%s)" -v grp="$grp" '
+  smart_conf_names_tsv | cat - "$f" | awk -F'\t' -v now="$(date +%s)" -v grp="$grp" '
       function get(s, v,   a, k, i, p) { k = split(s, a, ","); for (i = 1; i <= k; i++) { split(a[i], p, ":"); if (p[1] == v) return p[2] } return 0 }
       function q(s) { gsub(/["\\]/, "", s); return s }
       function bname(slot, v,   b) { if ((slot "|" v) in name) return name[slot "|" v]; b = slot; sub(/_.*/, "", b); return name[b "|" v] }
@@ -2610,10 +2668,23 @@ cmd_smart_apply_variant() {
   local now_ts; now_ts=$(date +%s)
   local tmp="$f.tmp.$$"
 
+  local targets=""
   if [ -n "$host" ]; then
-    local h_clean; h_clean=$(smart_site_key "$(domain_norm "$host")")
+    local h_clean
+    h_clean=$(smart_site_key "$(domain_norm "$host")")
     [ -n "$h_clean" ] || h_clean="$host"
-    awk -F'\t' -v OFS='\t' -v s="$slot" -v h="$h_clean" -v v="$v" -v t="$now_ts" '
+    targets="$h_clean"
+  else
+    case "$slot" in
+      google) targets="youtube.com googlevideo.com" ;;
+      quic)   targets="youtube.com" ;;
+      *)      targets="x.com instagram.com rutracker.org" ;;
+    esac
+  fi
+
+  local ah
+  for ah in $targets; do
+    awk -F'\t' -v OFS='\t' -v s="$slot" -v h="$ah" -v v="$v" -v t="$now_ts" '
       BEGIN { found = 0 }
       $1 == s && $2 == h {
         found = 1
@@ -2631,34 +2702,7 @@ cmd_smart_apply_variant() {
         }
       }
     ' "$f" > "$tmp" && mv -f "$tmp" "$f"
-  else
-    local anchor_hosts=""
-    case "$slot" in
-      google) anchor_hosts="youtube.com googlevideo.com" ;;
-      quic) anchor_hosts="youtube.com" ;;
-      *) anchor_hosts="x.com instagram.com rutracker.org" ;;
-    esac
-    for ah in $anchor_hosts; do
-      awk -F'\t' -v OFS='\t' -v s="$slot" -v h="$ah" -v v="$v" -v t="$now_ts" '
-        BEGIN { found = 0 }
-        $1 == s && $2 == h {
-          found = 1
-          $3 = v
-          if ($4 == "") $4 = v ":3.0"
-          else if ($4 !~ "(^|,)" v ":") $4 = $4 "," v ":3.0"
-          $7 = t
-          $8 = "e"
-          print; next
-        }
-        { print }
-        END {
-          if (!found) {
-            print s, h, v, v ":3.0", "", "", t, "e"
-          }
-        }
-      ' "$f" > "$tmp" && mv -f "$tmp" "$f"
-    done
-  fi
+  done
 
   if is_running && smart_active; then sh "$SERVICE" restart >/dev/null 2>&1; fi
   log_msg "smart mode: pinned variant $slot #$v ($([ -n "$host" ] && echo "$host" || echo "network leader $net"))"
@@ -2951,14 +2995,20 @@ bench_jumps() { # <cmd> — jumps first: service may have re-applied rules
   return 0
 }
 
+_bench_prep_out_chain() { # <cmd>
+  $1 -w -t mangle -A $BENCH_CHAIN_OUT -m mark --mark $MARK_PROCESSED -j RETURN 2>/dev/null || return 1
+  return 0
+}
+
 bench_chains_up() {
   local C
   for C in iptables ip6tables; do
-    [ "$C" = "ip6tables" ] && [ "$IPV6_ENABLED" = "0" ] && continue
+    [ "$C" = "ip6tables" ] && { [ "$IPV6_ENABLED" = "0" ] || ! command -v ip6tables >/dev/null 2>&1; } && continue
     $C -w -t mangle -N $BENCH_CHAIN_OUT 2>/dev/null
     $C -w -t mangle -N $BENCH_CHAIN_IN 2>/dev/null
     $C -w -t mangle -F $BENCH_CHAIN_OUT 2>/dev/null || return 1
     $C -w -t mangle -F $BENCH_CHAIN_IN 2>/dev/null || return 1
+    _bench_prep_out_chain "$C" || return 1
     bench_jumps "$C" || return 1
   done
   return 0
@@ -2972,7 +3022,7 @@ bench_slot_rules() { # <i> — slot rules, applied only after instance is runnin
   local C
   q=$(bench_slot_q "$i"); lo=$(bench_slot_lo "$i"); hi=$((lo + BENCH_PORT_WIDTH - 1))
   for C in iptables ip6tables; do
-    [ "$C" = "ip6tables" ] && [ "$IPV6_ENABLED" = "0" ] && continue
+    [ "$C" = "ip6tables" ] && { [ "$IPV6_ENABLED" = "0" ] || ! command -v ip6tables >/dev/null 2>&1; } && continue
     $C -w -t mangle -A $BENCH_CHAIN_OUT -p tcp --sport "$lo:$hi" -j NFQUEUE --queue-num "$q" --queue-bypass 2>/dev/null || return 1
     $C -w -t mangle -A $BENCH_CHAIN_OUT -p udp --sport "$lo:$hi" -j NFQUEUE --queue-num "$q" --queue-bypass 2>/dev/null || return 1
     $C -w -t mangle -A $BENCH_CHAIN_IN -p tcp --dport "$lo:$hi" -j NFQUEUE --queue-num "$q" --queue-bypass 2>/dev/null || return 1
@@ -2984,9 +3034,10 @@ bench_slot_rules() { # <i> — slot rules, applied only after instance is runnin
 bench_round_reset() {
   local C
   for C in iptables ip6tables; do
-    [ "$C" = "ip6tables" ] && [ "$IPV6_ENABLED" = "0" ] && continue
+    [ "$C" = "ip6tables" ] && { [ "$IPV6_ENABLED" = "0" ] || ! command -v ip6tables >/dev/null 2>&1; } && continue
     $C -w -t mangle -F $BENCH_CHAIN_OUT 2>/dev/null
     $C -w -t mangle -F $BENCH_CHAIN_IN 2>/dev/null
+    _bench_prep_out_chain "$C"
   done
   : > "$BENCH_ROUND"
   BENCH_ACTIVE=""
@@ -3074,7 +3125,7 @@ bench_slot_start() { # <i> <strategy>
   bench_set_mode_all "$conf.raw" "$conf" || { rm -f "$conf.raw"; return 1; }
   rm -f "$conf.raw"
   validate_strategy_blob_references "$conf" >/dev/null 2>&1 || return 1
-  args=$(bench_slot_args "$conf" "$q" "$log") || return 1
+  args=$(STAT_NAME="$st" bench_slot_args "$conf" "$q" "$log") || return 1
   [ -n "$args" ] || return 1
   dry_run_check "$args" >/dev/null 2>&1 || return 1
 # Verified run overrides parallel result for winner selection
@@ -3185,6 +3236,7 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
   local dc_sum=0
   local broken_cnt=0
   local base_f="$STATE_DIR/bench_baseline_res.$$.tmp"
+  [ "$idx" = "0" ] && : > "$base_f"
   while IFS="$(printf '\t')" read -r h_val k r_val; do
     [ -z "$r_val" ] && continue
     r_st="${r_val%% *}"; r_detail="${r_val#* }"
@@ -3197,7 +3249,9 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
       sum_ms=$((sum_ms + ${r_detail:-0}))
       if [ "$is_yt" -eq 1 ]; then yt_ok=$((yt_ok + 1)); yt_sum=$((yt_sum + ${r_detail:-0})); fi
       if [ "$is_dc" -eq 1 ]; then dc_ok=$((dc_ok + 1)); dc_sum=$((dc_sum + ${r_detail:-0})); fi
-      [ "$idx" = "0" ] && printf '%s\n' "$h_val" >> "$base_f"
+      if [ "$idx" = "0" ]; then
+        grep -Fxq "$h_val" "$base_f" 2>/dev/null || printf '%s\n' "$h_val" >> "$base_f"
+      fi
     else
       fail_reasons="$fail_reasons $r_detail"
     fi
@@ -3206,7 +3260,7 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
     local bh
     while IFS= read -r bh; do
       [ -z "$bh" ] && continue
-      if ! grep -q "^$bh[[:space:]].*[[:space:]]ok" "$res" 2>/dev/null; then
+      if ! awk -F'\t' -v h="$bh" '$1 == h && $3 ~ /^ok( |$)/ { f=1; exit } END { exit !f }' "$res" 2>/dev/null; then
         broken_cnt=$((broken_cnt + 1))
       fi
     done < "$base_f"
@@ -3321,6 +3375,7 @@ bench_measure_serial() { # <idx> <strategy> <hosts> <domain> <mode> <curl> <res>
   local sb=""
   local sa=""
   sb=$(bench_queue_seq "$NFQUEUE_NUM")
+  [ "$kind" = "curl" ] && detect_pq_curve "$bin"
   : > "$res"
   if [ -z "$target" ]; then
     bench_screen "$kind" "$bin" "$res" "$idx" || return 0
@@ -3489,6 +3544,7 @@ bench_parallel_run() { # <slots> <strat_list> <hosts> <domain> <mode> <curl>
   local idx
   local st
   local res
+  [ "$kind" = "curl" ] && detect_pq_curve "$bin"
   bench_chains_up || return 1
   while IFS="$(printf '\t')" read -r idx st; do
     [ -z "$st" ] && continue
@@ -3728,13 +3784,19 @@ cmd_dpi_distance() {
   else
     rule=""
   fi
+  _dpi_dist_cleanup() {
+    [ -n "$rule" ] && iptables -w -t mangle -D $IPT_GROUP_POST $rule 2>/dev/null
+    rm -f "$DPI_TTL_FILE.try"
+  }
+  trap '_dpi_dist_cleanup' EXIT
+  trap 'trap - EXIT; _dpi_dist_cleanup; exit 130' INT TERM
   r=$("$HELPER_BIN" -ttltrace -ip "$ip" -blocked "$BLOBS_DIR/quic_my_youtube_initial.bin" \
     -open "$BLOBS_DIR/quic_initial_www_google_com.bin" -wait 2s 2>/dev/null)
-  [ -n "$rule" ] && iptables -w -t mangle -D $IPT_GROUP_POST $rule 2>/dev/null
+  trap - EXIT INT TERM
+  _dpi_dist_cleanup
   [ -n "$r" ] || { echo skip; return 0; }
   net=$(cat "$SMART_NET_FILE" 2>/dev/null)
   printf '%s\n' "$r" | awk -F'\t' -v n="${net:-any}" -v t="$(date +%s)" '{ print n, $1, $2, t }' > "$DPI_TTL_FILE"
-  rm -f "$DPI_TTL_FILE.try"
   echo "$r"
 }
 
@@ -3983,6 +4045,106 @@ cmd_get_catalog() {
   done < "$file"
 }
 
+_cat_replace_payload_block() { # <payload_name> <desync_line> <src_conf> <out_conf>
+  NFQWS_CAT_PAYLOAD="$1" NFQWS_CAT_LINE="$2" awk '
+    BEGIN {
+      p = ENVIRON["NFQWS_CAT_PAYLOAD"]
+      desync = ENVIRON["NFQWS_CAT_LINE"]
+      in_blk = 0
+      pat = "--payload=" p "([[:space:]]|,|$|\")"
+    }
+    in_blk {
+      if ($0 ~ /^[[:space:]]*(--payload=|--(in|out)-range=|--new([[:space:]]|$|"))/ || $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+        print "            " desync
+        in_blk = 0
+      } else if ($0 ~ /"/) {
+        print "            " desync "\""
+        in_blk = 0
+        next
+      } else {
+        next
+      }
+    }
+    $0 ~ pat {
+      if ($0 ~ /"[[:space:]]*$/) {
+        sub(/"[[:space:]]*$/, "")
+        print
+        print "            " desync "\""
+      } else {
+        print
+        in_blk = 1
+      }
+      next
+    }
+    { print }
+    END { if (in_blk) print "            " desync }
+  ' "$3" > "$4"
+}
+
+_cat_resolve_blob_file() { # <token> -> prints resolved filename under $BLOBS_DIR or returns 1
+  local tok="$1" cand=""
+  case "$tok" in
+    tls_google) cand="tls_clienthello_www_google_com.bin" ;;
+    quic_google) cand="quic_initial_www_google_com.bin" ;;
+    tls_max|tls_max_ru) cand="tls_clienthello_max_ru.bin" ;;
+    tls_4pda) cand="tls_clienthello_4pda_to.bin" ;;
+    tls_sochi) cand="tls_clienthello_sochi_park.bin" ;;
+    tls_vk) cand="tls_clienthello_vk_com.bin" ;;
+    quic_vk) cand="quic_initial_vk_com.bin" ;;
+    quic_4pda) cand="quic_initial_4pda_to.bin" ;;
+    zero256) cand="zero_256.bin" ;;
+    zero64|fake_zero64) cand="legacy_zero64.bin" ;;
+    discord_active) cand="ACTIVE_DISCORD_UDP.bin" ;;
+    fake_tls|tls2n) cand="tls_clienthello.bin" ;;
+    tls_clienthello_www_onetrust_com) cand="tls_clienthello_max_ru.bin" ;;
+    *)
+      if [ -f "$BLOBS_DIR/$tok.bin" ]; then cand="$tok.bin"
+      elif [ -f "$BLOBS_DIR/$tok" ]; then cand="$tok"
+      else cand="$tok.bin"
+      fi ;;
+  esac
+  [ -f "$BLOBS_DIR/$cand" ] || heal_blob "$BLOBS_DIR/$cand" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$cand"
+}
+
+_cat_inject_base_flag() { # <conf_file> <flag> <anchor_regex>
+  local target="$1" flag="$2" anchor="$3" tmp_inj="$STATE_DIR/cat_inj.$$.tmp"
+  NFQWS_INJ_FLAG="$flag" NFQWS_INJ_ANCHOR="$anchor" awk '
+    function qcount(s,   t) { t = s; return gsub(/"/, "", t) }
+    BEGIN { flag = ENVIRON["NFQWS_INJ_FLAG"]; anchor = ENVIRON["NFQWS_INJ_ANCHOR"] }
+    {
+      lines[NR] = $0
+      if ($0 ~ /^NFQWS_BASE_ARGS=/) {
+        b_start = NR; in_b = 1
+        if (anchor != "" && $0 ~ anchor) last = NR
+        if (qcount($0) % 2 == 0) { b_end = NR; in_b = 0 }
+        next
+      }
+      if (in_b) {
+        if (anchor != "" && $0 ~ anchor) last = NR
+        if (qcount($0) % 2 == 1) { b_end = NR; in_b = 0 }
+      }
+    }
+    END {
+      ins = (anchor != "" && last) ? last : (b_end ? b_end : b_start)
+      for (i = 1; i <= NR; i++) {
+        if (ins && i == ins) {
+          if (lines[i] ~ /"[[:space:]]*$/) {
+            sub(/"[[:space:]]*$/, "", lines[i])
+            print lines[i]
+            print "                 " flag "\""
+          } else {
+            print lines[i]
+            print "                 " flag
+          }
+        } else {
+          print lines[i]
+        }
+      }
+    }' "$target" > "$tmp_inj" && [ -s "$tmp_inj" ] && mv -f "$tmp_inj" "$target"
+  rm -f "$tmp_inj" 2>/dev/null
+}
+
 cmd_catalog_apply_module() {
   local cat="$1"
   local idx="$2"
@@ -4006,6 +4168,11 @@ cmd_catalog_apply_module() {
   done < "$file"
   if [ "$cur_idx" -ne "$idx" ] || [ -z "$line" ]; then
     echo "Элемент #$idx не найден в каталоге $cat" >&2
+    return 1
+  fi
+
+  if grep -qE '^SMART_CONF_VER=|--lua-desync=(\$SMART|smart):' "$CONFFILE" 2>/dev/null; then
+    echo "Подмена модулей недоступна для Умного режима (smart): используйте переключение вариантов или стандартный пресет" >&2
     return 1
   fi
 
@@ -4052,70 +4219,8 @@ cmd_catalog_apply_module() {
         { print }
       ' "$CONFFILE" > "$tmp"
       ;;
-    tcp_http)
-      NFQWS_CAT_LINE="$line" awk '
-        BEGIN { desync = ENVIRON["NFQWS_CAT_LINE"]; in_http = 0 }
-        in_http {
-          if ($0 ~ /^[[:space:]]*(--payload=|--new([[:space:]]|$|"))/ || $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
-            print "            " desync
-            in_http = 0
-          } else if ($0 ~ /"/) {
-            print "            " desync "\""
-            in_http = 0
-            next
-          } else {
-            next
-          }
-        }
-        /--payload=http_req([[:space:]]|,|$|")/ {
-          if ($0 ~ /"[[:space:]]*$/) {
-            sub(/"[[:space:]]*$/, "")
-            print
-            print "            " desync "\""
-          } else {
-            print
-            in_http = 1
-          }
-          next
-        }
-        { print }
-        END {
-          if (in_http) print "            " desync
-        }
-      ' "$CONFFILE" > "$tmp"
-      ;;
-    tcp_tls)
-      NFQWS_CAT_LINE="$line" awk '
-        BEGIN { desync = ENVIRON["NFQWS_CAT_LINE"]; in_tls = 0 }
-        in_tls {
-          if ($0 ~ /^[[:space:]]*(--payload=|--new([[:space:]]|$|"))/ || $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
-            print "            " desync
-            in_tls = 0
-          } else if ($0 ~ /"/) {
-            print "            " desync "\""
-            in_tls = 0
-            next
-          } else {
-            next
-          }
-        }
-        /--payload=tls_client_hello([[:space:]]|,|$|")/ {
-          if ($0 ~ /"[[:space:]]*$/) {
-            sub(/"[[:space:]]*$/, "")
-            print
-            print "            " desync "\""
-          } else {
-            print
-            in_tls = 1
-          }
-          next
-        }
-        { print }
-        END {
-          if (in_tls) print "            " desync
-        }
-      ' "$CONFFILE" > "$tmp"
-      ;;
+    tcp_http) _cat_replace_payload_block "http_req" "$line" "$CONFFILE" "$tmp" ;;
+    tcp_tls)  _cat_replace_payload_block "tls_client_hello" "$line" "$CONFFILE" "$tmp" ;;
   esac
 
   if cmp -s "$tmp" "$CONFFILE"; then
@@ -4134,7 +4239,7 @@ cmd_catalog_apply_module() {
       s = substr(s, RSTART + RLENGTH)
     }
   }' | sort -u); do
-    for mod in zapret-antidpi.lua zapret-auto.lua custom_funcs.lua zapret-multishake.lua z2k-modern-core.lua; do
+    for mod in zapret-antidpi.lua zapret-auto.lua z2k-circumvolve.lua z2k-quic-crypto.lua z2k-modern-core.lua zapret-multishake.lua zapret-custom.lua custom_funcs.lua; do
       if [ -f "$LUA_DIR/$mod" ] && grep -qE "^function[[:space:]]+${fn}\(" "$LUA_DIR/$mod"; then
         case " $needed_mods " in
           *" $mod "*) ;;
@@ -4147,43 +4252,44 @@ cmd_catalog_apply_module() {
   if [ -n "$needed_mods" ]; then
     for mod in $needed_mods; do
       grep -qF "/$mod" "$tmp" 2>/dev/null && continue
-      local tmp_lua="$STATE_DIR/cat_lua.$$.tmp"
-      awk -v mod="$mod" '
-        function qcount(s,   t) { t = s; return gsub(/"/, "", t) }
-        {
-          lines[NR] = $0
-          if ($0 ~ /^NFQWS_BASE_ARGS=/) {
-            b_start = NR
-            in_b = 1
-            if ($0 ~ /--lua-init=/) last = NR
-            if (qcount($0) % 2 == 0) in_b = 0
-            next
-          }
-          if (in_b) {
-            if ($0 ~ /--lua-init=/) last = NR
-            if (qcount($0) % 2 == 1) in_b = 0
-          }
-        }
-        END {
-          ins = last ? last : b_start
-          for (i = 1; i <= NR; i++) {
-            if (ins && i == ins) {
-              if (lines[i] ~ /"[[:space:]]*$/) {
-                sub(/"[[:space:]]*$/, "", lines[i])
-                print lines[i]
-                print "                 --lua-init=@$LUA_DIR/" mod "\""
-              } else {
-                print lines[i]
-                print "                 --lua-init=@$LUA_DIR/" mod
-              }
-            } else {
-              print lines[i]
-            }
-          }
-        }' "$tmp" > "$tmp_lua" && [ -s "$tmp_lua" ] && mv -f "$tmp_lua" "$tmp"
-      rm -f "$tmp_lua" 2>/dev/null
+      _cat_inject_base_flag "$tmp" "--lua-init=@\$LUA_DIR/$mod" "--lua-init="
     done
   fi
+
+  local bname bfile clone_blobs=""
+  clone_blobs=$(printf '%s\n' "$line" | awk '{
+    s = $0
+    while (match(s, /tls_client_hello_clone:[^[:space:]]*blob=[A-Za-z0-9_.-]+/)) {
+      tok = substr(s, RSTART, RLENGTH)
+      sub(/^.*blob=/, "", tok)
+      sub(/[:[:space:]].*$/, "", tok)
+      print tok
+      s = substr(s, RSTART + RLENGTH)
+    }
+  }')
+  for bname in $(printf '%s\n' "$line" | awk '{
+    s = $0
+    while (match(s, /:(blob|fake_blob|seqovl_pattern|pattern|fallback)=[A-Za-z0-9_.-]+/)) {
+      tok = substr(s, RSTART, RLENGTH)
+      sub(/^.*=/, "", tok)
+      print tok
+      s = substr(s, RSTART + RLENGTH)
+    }
+  }' | sort -u); do
+    case "$bname" in
+      0x*|0X*|fake_default_tls|fake_default_http|fake_default_quic) continue ;;
+    esac
+    case " $(printf '%s' "$clone_blobs" | tr '\n' ' ') " in
+      *" $bname "*) continue ;;
+    esac
+    grep -qE -- "--blob=${bname}:" "$tmp" 2>/dev/null && continue
+    bfile=$(_cat_resolve_blob_file "$bname") || {
+      rm -f "$tmp"
+      echo "Ошибка: отсутствует бинарный файл блоба для '$bname'" >&2
+      return 1
+    }
+    _cat_inject_base_flag "$tmp" "--blob=${bname}:@\$BLOBS_DIR/${bfile}" ""
+  done
 
   local err
   if ! err=$(validate_conf_file "$tmp" 2>&1); then
@@ -4506,9 +4612,12 @@ case "$1" in
     [ -f "$f" ] || cp -f "$MODDIR/defaults/lists/${f##*/}" "$f" 2>/dev/null || cp -f "$MODDIR/lists/${f##*/}" "$f" 2>/dev/null
     if [ -f "$f" ]; then cat "$f"; fi ;;
   save-list-b64) f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
-    # Verify write success to catch filesystem errors
-    { b64d "$3" | tr -d '\r' > "$f.tmp.$$"; } && mv -f "$f.tmp.$$" "$f" ||
-      { rm -f "$f.tmp.$$"; echo "Не удалось сохранить ${f##*/}" >&2; exit 1; }
+    # Decode base64 first so decode failure is never masked by `tr` returning 0
+    if b64d "$3" > "$f.raw.$$" && tr -d '\r' < "$f.raw.$$" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"; then
+      rm -f "$f.raw.$$"
+    else
+      rm -f "$f.raw.$$" "$f.tmp.$$"; echo "Не удалось сохранить ${f##*/}" >&2; exit 1
+    fi
     chmod 0644 "$f"
     rm -f "$LIST_COUNTS_CACHE" 2>/dev/null
 # User adopted new version: clear pending notification
@@ -4524,12 +4633,18 @@ case "$1" in
     case "$chunk_idx" in ''|*[!0-9]*) echo "Некорректный номер чанка: $chunk_idx" >&2; exit 1 ;; esac
     case "$total_chunks" in ''|*[!0-9]*) echo "Некорректное число чанков: $total_chunks" >&2; exit 1 ;; esac
     tmp="$f.chunk_tmp"
+    trap 'rm -f "$tmp" "$tmp.part.$$"' INT TERM
+    if ! b64d "$b64_data" > "$tmp.part.$$"; then
+      rm -f "$tmp" "$tmp.part.$$"; echo "Не удалось декодировать чанк $chunk_idx" >&2; exit 1
+    fi
     if [ "$chunk_idx" = "1" ]; then
       rm -f "$tmp"
-      { b64d "$b64_data" | tr -d '\r' > "$tmp"; } || { rm -f "$tmp"; echo "Не удалось записать чанк 1" >&2; exit 1; }
+      tr -d '\r' < "$tmp.part.$$" > "$tmp" || { rm -f "$tmp" "$tmp.part.$$"; echo "Не удалось записать чанк 1" >&2; exit 1; }
     else
-      { b64d "$b64_data" | tr -d '\r' >> "$tmp"; } || { rm -f "$tmp"; echo "Не удалось дописать чанк $chunk_idx" >&2; exit 1; }
+      tr -d '\r' < "$tmp.part.$$" >> "$tmp" || { rm -f "$tmp" "$tmp.part.$$"; echo "Не удалось дописать чанк $chunk_idx" >&2; exit 1; }
     fi
+    rm -f "$tmp.part.$$"
+    trap - INT TERM
     if [ "$chunk_idx" -ge "$total_chunks" ]; then
       ensure_eol "$tmp"
       if mv -f "$tmp" "$f"; then
@@ -4574,7 +4689,7 @@ case "$1" in
         if [ $# -eq 1 ]; then echo "Некорректный домен" >&2; exit 1; fi
         continue ;;
       esac
-      if ! grep -qx "$d" "$ul" 2>/dev/null; then
+      if ! grep -Fxq "$d" "$ul" 2>/dev/null; then
         printf '%s\n' "$d" >> "$ul" || { echo "Не удалось записать ${ul##*/}" >&2; exit 1; }
       fi
       added_list="${added_list:+$added_list, }$d"
@@ -4696,8 +4811,8 @@ EOF
     esac ;;
   monet-system) cmd_monet_system ;;
   probe-cancel) cmd_probe_cancel ;;
-  clear-logs) : > "$SERVICE_LOG"; : > "$NFQWS_LOG"; rm -f "$LOG_DIR/nfqws2-debug.log" "$LOG_DIR/auto.log"
-    for f in "$LOG_DIR/smart.log"; do [ -f "$f" ] && : > "$f"; done
+  clear-logs) : > "$SERVICE_LOG"; : > "$NFQWS_LOG"
+    for f in "$LOG_DIR/nfqws2-debug.log" "$LOG_DIR/auto.log" "$LOG_DIR/smart.log"; do [ -f "$f" ] && : > "$f"; done
     log_msg "user action: $ua" >/dev/null; echo OK ;;
   *)
     echo "Команды: status json-status is-running check dry-run start stop restart reload doctor get-conf save-conf-b64 reset-conf conf-modified" >&2

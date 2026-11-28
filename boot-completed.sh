@@ -21,7 +21,7 @@ if [ "$AUTOSTART" = "1" ] || [ -f "$DESIRED_FILE" ]; then
     protect_process "$(cat "$PIDFILE" 2>/dev/null)"
     if ! firewall_ok; then
       log_msg "boot-completed: restoring firewall rules"
-      firewall_start
+      sh "$MODDIR/service.sh" firewall_apply >/dev/null 2>&1
     fi
   fi
 fi
@@ -30,6 +30,10 @@ fi
 sh "$MODDIR/service.sh" ensure_watchdog >/dev/null 2>&1
 
 if [ "$ENABLE_HOTSPOT" = "1" ] && command -v settings >/dev/null 2>&1; then
+  if [ ! -f "$STATE_DIR/tether_dun_orig" ]; then
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    settings get global tether_dun_required 2>/dev/null > "$STATE_DIR/tether_dun_orig" || true
+  fi
   settings put global tether_dun_required 0 2>/dev/null || true
 fi
 

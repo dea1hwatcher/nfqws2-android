@@ -7,8 +7,8 @@ case "$MODDIR" in /*) ;; *) MODDIR="$(cd "$MODDIR" 2>/dev/null && pwd)" ;; esac
 . "$MODDIR/lib/common.sh"
 load_conf >/dev/null 2>&1
 
-# 1. Clean up stale locks, pidfiles and leftover sockets from unexpected shutdown/reboot
-rm -f "$PIDFILE" "$WD_PIDFILE" "$WN_PIDFILE" "$WL_PIDFILE" "$SK_PIDFILE" "$STATE_DIR/probe.pid" 2>/dev/null || true
+# 1. Clean up stale locks, pidfiles and leftover state from unexpected shutdown/reboot
+rm -f "$PIDFILE" "$WD_PIDFILE" "$WN_PIDFILE" "$WL_PIDFILE" "$SK_PIDFILE" "$STATE_DIR/probe.pid" "$STATE_DIR/rollback_armed" "$WL_FILE" 2>/dev/null || true
 rm -rf "$STATE_DIR"/*.lock 2>/dev/null || true
 rm -f /data/local/tmp/nfqws2* 2>/dev/null || true
 
