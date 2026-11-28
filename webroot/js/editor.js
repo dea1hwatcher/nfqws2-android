@@ -392,6 +392,7 @@ function dedupEditorList(){
   }
   ta.value = result.join('\n');
   highlightEditor();
+  updateEditorDirty();
   if(editorSearchQuery) onEditorSearchInput();
   toast(t('Удалено дубликатов: {0}', dupes));
 }

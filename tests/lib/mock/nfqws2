@@ -37,17 +37,45 @@ esac
 [ -n "$MOCK_NFQWS_ARGS_FILE" ] && printf '%s\n' "$*" > "$MOCK_NFQWS_ARGS_FILE"
 
 pidfile=""
+dry_run=0
 for a in "$@"; do
   case "$a" in
-    --dry-run)
-      case "${MOCK_NFQWS_DRY_RUN_FAIL:-}" in
-        ''|0) echo "command line parameters verified"; exit 0 ;;
-        *) echo "mock nfqws2: invalid argument in dry-run"; exit "$MOCK_NFQWS_DRY_RUN_FAIL" ;;
-      esac
-      ;;
+    --dry-run) dry_run=1 ;;
     --pidfile=*) pidfile="${a#--pidfile=}" ;;
   esac
 done
+
+if [ "$dry_run" = "1" ]; then
+  case "${MOCK_NFQWS_DRY_RUN_FAIL:-}" in
+    ''|0) ;;
+    *) echo "mock nfqws2: invalid argument in dry-run"; exit "$MOCK_NFQWS_DRY_RUN_FAIL" ;;
+  esac
+  if [ "${MOCK_NFQWS_SKIP_FILE_CHECK:-0}" != "1" ]; then
+    for a in "$@"; do
+      case "$a" in
+        --lua-init=@*)
+          f="${a#--lua-init=@}"
+          [ -f "$f" ] || { echo "mock nfqws2: missing lua-init $f" >&2; exit 2; }
+          ;;
+        --blob=*)
+          b="${a#--blob=}"
+          case "$b" in
+            *:@*)
+              f="${b#*:@}"
+              [ -f "$f" ] || { echo "mock nfqws2: missing blob $f" >&2; exit 2; }
+              ;;
+          esac
+          ;;
+        --hostlist=*|--hostlist-exclude=*|--ipset=*|--ipset-exclude=*)
+          f="${a#*=}"
+          [ -f "$f" ] || { echo "mock nfqws2: missing list $f" >&2; exit 2; }
+          ;;
+      esac
+    done
+  fi
+  echo "command line parameters verified"
+  exit 0
+fi
 
 # MOCK_NFQWS_FAIL makes the stub die the way a broken daemon would. It says
 # something first: service.sh reports the last lines of the startup log when the

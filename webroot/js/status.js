@@ -238,7 +238,7 @@ async function loadCatalogCategory(cat){
 }
 
 async function applyCatalogModule(cat, idx){
-  if(!await mdConfirm(t('Подменить модуль в пресете?'), t('Выбранный десинхронизатор заменит блок {0} в nfqws2.conf. Прежний конфиг сохранится в архив.', cat), t('Подменить'))) return;
+  if(!await mdConfirm(t('Подменить модуль в пресете?'), t('Выбранный десинхронизатор заменит блок {0} в nfqws2.conf. Прежний конфиг сохранится в архив.', cat), { ok: t('Подменить') })) return;
   const r = await withBusy(['catalog-apply-module', cat, String(idx)]);
   if(r.code === 0){
     toast(t('Модуль успешно подменён в действующем пресете'));
@@ -250,7 +250,7 @@ async function applyCatalogModule(cat, idx){
 }
 
 async function rollbackStrategy(){
-  if(!await mdConfirm(t('Откатить к предыдущей рабочей конфигурации?'), t('Откат восстановит настройки из рабочего снимка и перезапустит службу.'), t('Откатить'))) return;
+  if(!await mdConfirm(t('Откатить к предыдущей рабочей конфигурации?'), t('Откат восстановит настройки из рабочего снимка и перезапустит службу.'), { ok: t('Откатить') })) return;
   const r = await withBusy(['rollback']);
   if(r.code === 0){
     toast(t('Конфигурация успешно откатана'));
@@ -294,7 +294,7 @@ async function openReplacedSheet(){
 }
 
 async function restoreReplacedStrategy(name){
-  if(!await mdConfirm(t('Восстановить пресет «{0}»?', name), t('Текущая конфигурация будет заменена.'), t('Восстановить'))) return;
+  if(!await mdConfirm(t('Восстановить пресет «{0}»?', name), t('Текущая конфигурация будет заменена.'), { ok: t('Восстановить') })) return;
   const r = await withBusy(['restore-replaced-strategy', name]);
   if(r.code === 0){
     toast(t('Пресет восстановлен'));

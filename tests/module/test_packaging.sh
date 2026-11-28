@@ -155,4 +155,12 @@ assert_eq "" "$(grep -n -- "--lua-desync=[^ ]*:\(altorder\|fool\)=" "$REPO_DIR"/
 assert_contains "$(grep -c 'hostfakesplit_alt:' "$REPO_DIR/strategies/smart.conf")" "2" "smart mode: Youtube_circular #8 and eduncey #4 use hostfakesplit_alt"
 assert_contains "$(cat "$REPO_DIR/lua/zapret-smart.lua")" "function hostfakesplit_alt(ctx, desync)" "which lives in zapret-smart.lua, loaded with any strategy"
 
+section "CI workflows and customize.sh include META-INF and post-fs-data.sh"
+for wf in "$REPO_DIR/.github/workflows/release.yml" "$REPO_DIR/.github/workflows/ci.yml"; do
+  [ -f "$wf" ] || continue
+  assert_contains "$(cat "$wf")" "META-INF" "${wf##*/} packages META-INF"
+  assert_contains "$(cat "$wf")" "post-fs-data.sh" "${wf##*/} packages post-fs-data.sh"
+done
+assert_contains "$(cat "$REPO_DIR/customize.sh")" "post-fs-data.sh" "customize.sh sets permissions on post-fs-data.sh"
+
 harness_finish

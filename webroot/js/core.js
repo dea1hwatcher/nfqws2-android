@@ -1136,7 +1136,7 @@ addEventListener('popstate', e => {
   if(d < was) handleBack(true);
   scheduleSync();
 });
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => setTimeout(syncHistory, 0), true));
+['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, scheduleSync, true));
 
 function updateScrollLock(){
   const lock = !!(openSheetId || editorCtx || openMenuEntry || $('dialog-wrap').classList.contains('open'));

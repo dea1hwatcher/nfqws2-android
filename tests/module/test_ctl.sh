@@ -628,6 +628,7 @@ rm -f "$MOCKBIN/app_process"
 # Cold start with pm fallback
 rm -f "$STATE_DIR/apps_cache.json"
 mock_pm="$MOCKBIN/pm"
+[ -f "$mock_pm" ] && mv -f "$mock_pm" "$mock_pm.orig"
 cat > "$mock_pm" <<'EOF'
 #!/bin/sh
 echo "package:com.fallback.one"
@@ -638,7 +639,7 @@ chmod 0755 "$mock_pm"
 ctl list-apps
 assert_rc 0 "$ctl_rc" "list-apps with pm fallback exits 0"
 assert_contains "$ctl_out" "com.fallback.one" "list-apps fallback outputs package without prefix"
-rm -f "$mock_pm"
+if [ -f "$mock_pm.orig" ]; then mv -f "$mock_pm.orig" "$mock_pm"; else rm -f "$mock_pm"; fi
 
 # ── lint ─────────────────────────────────────────────────────────────────────
 section "lint: mistakes --dry-run cannot see"
@@ -826,7 +827,7 @@ assert_contains "$ctl_out" "tcp_http" "list-catalogs includes tcp_http"
 
 ctl get-catalog tcp_tls
 assert_rc 0 "$ctl_rc" "get-catalog tcp_tls succeeds"
-assert_contains "$ctl_out" "fake_tls" "catalog contains fake_tls"
+assert_contains "$ctl_out" "fake_default_tls" "catalog contains fake_default_tls"
 
 ctl catalog-apply-module tcp_tls 1
 assert_rc 0 "$ctl_rc" "catalog-apply-module applies module 1"
@@ -931,6 +932,7 @@ rm -f "$MOCKBIN/ping" "$MOCKBIN/curl"
 section "share"
 printf '#!/bin/sh\necho "$*" >> "$MOCK_DIR/am.log"\ncase "$*" in *start*) ;; esac\n' > "$MOCKBIN/am"
 chmod 0755 "$MOCKBIN/am"; : > "$MOCK_DIR/am.log"
+[ -f "$MOCKBIN/content" ] && mv -f "$MOCKBIN/content" "$MOCKBIN/content.orig"
 printf '#!/bin/sh\necho "$*" >> "$MOCK_DIR/content.log"\ncase "$*" in *scan_file*) [ -f "$MOCK_DIR/noscan" ] || echo "Result: Bundle[{android.intent.extra.STREAM=content://media/external_primary/file/42}]" ;; esac\n' > "$MOCKBIN/content"
 chmod 0755 "$MOCKBIN/content"; : > "$MOCK_DIR/content.log"
 # su unable to switch uid (default): am runs as root fallback
@@ -975,7 +977,8 @@ assert_eq "content://media/external/file/7	query" "$uri" "no answer from scan_fi
 printf '#!/bin/sh\ntrue\n' > "$MOCKBIN/content"
 uri=$(sh -c '. "$1"; share_uri /storage/emulated/0/Download/nfqws2/learn-wifi.tsv text/plain' _ "$SANDBOX/share_uri.sh")
 assert_eq "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fnfqws2%2Flearn-wifi.tsv	documents" "$uri" "MediaStore silent: a DocumentsProvider link to the same file"
-rm -f "$MOCK_DIR/noscan" "$MOCKBIN/content"
+rm -f "$MOCK_DIR/noscan"
+if [ -f "$MOCKBIN/content.orig" ]; then mv -f "$MOCKBIN/content.orig" "$MOCKBIN/content"; else rm -f "$MOCKBIN/content"; fi
 if [ -n "$EXP_OLD2" ]; then NFQWS_BACKUP_DIR="$EXP_OLD2"; else unset NFQWS_BACKUP_DIR; fi
 ctl share text "$CONFFILE"
 assert_contains "$(cat "$MOCK_DIR/am.log")" "android.intent.extra.TEXT" "or as text"
@@ -1018,8 +1021,8 @@ section "catalog-apply-module preserves quotes, mtproto_initial, and injects lua
 for preset in alt alt11 exp2 hardcorp74 rostelecom; do
   ctl set-strategy "$preset" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "catalog test: switch to $preset"
-  ctl catalog-apply-module tcp_tls 3 >/dev/null 2>&1
-  assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_tls #3 (hostfakesplit_multi)"
+  ctl catalog-apply-module tcp_tls 2 >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_tls #2 (hostfakesplit_multi)"
   sh -n "$CONFFILE" 2>/dev/null
   assert_rc 0 $? "catalog test ($preset): valid shell quotes after tcp_tls"
   assert_contains "$(cat "$CONFFILE")" "zapret-multishake.lua" "catalog test ($preset): auto-injected zapret-multishake.lua"
@@ -1047,5 +1050,68 @@ assert_rc 1 "$ctl_rc" "bench-strategies rejects invalid domain"
 assert_contains "$ctl_out" "Некорректный домен" "explains invalid domain"
 assert_no_file "$STATE_DIR/probe.pid" "does not leave probe.pid on early rejection"
 assert_not_contains "$(cat "$SERVICE_LOG" 2>/dev/null)" "Restarting nfqws2" "does not trigger service restart"
+
+section "Wave 2-4 ctl regressions (catalog blobs, smart guard, upms 32-bit, smart-reset last line, clear-logs truncate, setup_probe_app_rule)"
+
+# 1. smart.conf must not be overwritten by catalog-apply-module
+ctl set-strategy smart >/dev/null 2>&1
+ctl catalog-apply-module tcp_tls 1 >/dev/null 2>&1
+assert_rc 1 "$ctl_rc" "catalog-apply-module refuses smart.conf"
+
+# 2. non-default strategy auto-injects referenced --blob=...
+ctl set-strategy alt >/dev/null 2>&1
+blob_idx=$(awk -F'\t' '$2 ~ /:blob=tls_clienthello_4pda_to(:|$)/ { print $1; exit }' "$REPO_DIR/strategy-catalogs/tcp_tls.list")
+if [ -n "$blob_idx" ]; then
+  ctl catalog-apply-module tcp_tls "$blob_idx" >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "catalog-apply-module injects missing --blob= on alt (module #$blob_idx)"
+  assert_contains "$(cat "$CONFFILE")" "--blob=tls_clienthello_4pda_to:@\$BLOBS_DIR/tls_clienthello_4pda_to.bin" "blob definition added to NFQWS_BASE_ARGS"
+  ctl dry-run >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "dry-run succeeds after blob auto-injection"
+fi
+
+# 3. Large uptime delta (> 2^31-1 ms) must not wrap negative or clamp to 0 in json-status
+ctl set-strategy default >/dev/null 2>&1
+svc start >/dev/null 2>&1
+rm -f "$STATE_DIR/started_cs"
+printf '1\n' > "$STATE_DIR/started_at"
+ctl json-status
+assert_rc 0 "$ctl_rc" "json-status succeeds for huge started_at delta"
+big_upms=$(printf '%s' "$ctl_out" | sed -n 's/.*"uptime_ms":\([0-9]*\).*/\1/p')
+assert_match "$big_upms" '^[0-9]{12,}$' "uptime_ms stays large positive integer without 32-bit overflow ($big_upms)"
+
+# 4. setup_probe_app_rule verifies live iptables rule even if PROBE_APP_RULE was previously cached
+printf 'com.termux\n' > "$CONFDIR/apps.list"
+ctl set APP_MODE include >/dev/null 2>&1
+svc firewall_apply >/dev/null 2>&1
+load_common >/dev/null 2>&1
+APP_MODE=include
+awk '/^setup_probe_app_rule\(\)/,/^}/' "$MODDIR/bin/nfqws2-ctl" > "$SANDBOX/probe_rule.sh"
+awk '/^cleanup_probe_app_rule\(\)/,/^}/' "$MODDIR/bin/nfqws2-ctl" >> "$SANDBOX/probe_rule.sh"
+. "$SANDBOX/probe_rule.sh"
+PROBE_APP_RULE="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
+setup_probe_app_rule
+assert_contains "$(iptables -w -t mangle -S "$IPT_GROUP_APP" 2>/dev/null)" "--uid-owner 0" "setup_probe_app_rule inserts missing UID 0 rule even when PROBE_APP_RULE is pre-set"
+cleanup_probe_app_rule
+ctl set APP_MODE off >/dev/null 2>&1
+svc stop >/dev/null 2>&1
+
+# 5. smart-reset on single remaining network removes it even when grep -v exits 1 on empty result
+mkdir -p "$CONFDIR/smart"
+printf 'wifi-999\tOnlyNet\n' > "$CONFDIR/smart/nets.tsv"
+printf '#v4 slot\thost\tcur\tok\terr\tcool\tseen\tflags\n' > "$CONFDIR/smart/wifi-999.tsv"
+ctl smart-reset wifi-999 >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "smart-reset deletes single/last line in nets.tsv cleanly"
+assert_no_file "$CONFDIR/smart/wifi-999.tsv" "network tsv file is removed"
+assert_not_contains "$(cat "$CONFDIR/smart/nets.tsv" 2>/dev/null || true)" "wifi-999" "last network removed from nets.tsv"
+
+# 6. clear-logs truncates existing debug/auto logs in place instead of unlinking open FDs
+printf 'debug entry\n' > "$LOG_DIR/nfqws2-debug.log"
+printf 'auto entry\n' > "$LOG_DIR/auto.log"
+ctl clear-logs >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "clear-logs exits 0"
+assert_file "$LOG_DIR/nfqws2-debug.log" "nfqws2-debug.log stays present (truncated in place)"
+assert_eq "0" "$(wc -c < "$LOG_DIR/nfqws2-debug.log" | tr -d ' ')" "nfqws2-debug.log truncated to 0 bytes"
+assert_file "$LOG_DIR/auto.log" "auto.log stays present (truncated in place)"
+assert_eq "0" "$(wc -c < "$LOG_DIR/auto.log" | tr -d ' ')" "auto.log truncated to 0 bytes"
 
 harness_finish

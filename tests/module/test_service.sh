@@ -978,4 +978,46 @@ rm -rf "$SANDBOX/wd_sleep" "$DESIRED_FILE" "$WD_PIDFILE"
 svc firewall_stop >/dev/null 2>&1
 conf_reset
 
+section "Wave 4 service & firewall regressions (restart rollback preservation, bench priority)"
+
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\n' >> "$CONFFILE"
+svc start >/dev/null 2>&1
+save_working_snapshot "$CONFFILE"
+# Break traffic health after restart while baseline passes -> replace_daemon rolls back cleanly to working snapshot
+printf 'example.net\n' > "$LISTS_DIR/probe_hosts.list"
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+if grep -q '80,443,1984' "$MOCK_IPT_STORE/iptables/mangle/nfqws_post" 2>/dev/null; then
+  exit 0
+fi
+exit 28
+X
+chmod 0755 "$MOCKBIN/curl"
+sed -i 's/^TCP_PORTS=.*/TCP_PORTS="9"/' "$CONFFILE"
+: > "$SERVICE_LOG"
+svc restart >/dev/null 2>&1
+# restart exits non-zero from replace_daemon rollback OR keeps rolled-back working config without blind stop;start!
+assert_file "$PIDFILE" "rolled-back daemon stays running after failed replace"
+assert_not_contains "$(cat "$CONFFILE")" 'TCP_PORTS="9"' "restart does not re-apply broken config on top of rollback"
+rm -f "$MOCKBIN/curl"
+
+# Bench chain priority: firewall_start must keep nfqws_post after nfqws_bench_out
+iptables -w -t mangle -N nfqws_bench_out 2>/dev/null || true
+iptables -w -t mangle -F nfqws_bench_out 2>/dev/null || true
+iptables -w -t mangle -I POSTROUTING 1 -j nfqws_bench_out 2>/dev/null || true
+firewall_start >/dev/null 2>&1
+post_lines=$(iptables -w -t mangle -S POSTROUTING 2>/dev/null)
+b_pos=$(printf '%s\n' "$post_lines" | grep -n 'nfqws_bench_out' | head -n1 | cut -d: -f1)
+s_pos=$(printf '%s\n' "$post_lines" | grep -n 'nfqws_post' | head -n1 | cut -d: -f1)
+if [ -n "$b_pos" ] && [ -n "$s_pos" ] && [ "$b_pos" -lt "$s_pos" ]; then
+  _ok "nfqws_bench_out ($b_pos) stays ahead of nfqws_post ($s_pos) after firewall reapply"
+else
+  _fail "nfqws_bench_out ($b_pos) must precede nfqws_post ($s_pos)"
+fi
+while iptables -w -t mangle -D POSTROUTING -j nfqws_bench_out 2>/dev/null; do :; done
+iptables -w -t mangle -F nfqws_bench_out 2>/dev/null || true
+iptables -w -t mangle -X nfqws_bench_out 2>/dev/null || true
+svc stop >/dev/null 2>&1
+
 harness_finish

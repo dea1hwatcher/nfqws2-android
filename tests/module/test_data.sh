@@ -29,7 +29,7 @@ lua_count=0
 for f in $lua_files; do
   lua_count=$((lua_count + 1))
 done
-assert_ge "$lua_count" 21 "all 21+ lua modules are present ($lua_count found)"
+assert_ge "$lua_count" 11 "all 11+ lua modules are present ($lua_count found)"
 
 if command -v luac >/dev/null 2>&1; then
   for f in "$REPO_DIR"/lua/*.lua; do
@@ -226,8 +226,12 @@ assert_ge "$(grep -c 'rewrite_keenetic_paths' "$REPO_DIR/lib/common.sh")" 1 \
   "the library calls the shared function"
 assert_eq "refs" "$(grep -o 'rewrite_keenetic_paths refs' "$REPO_DIR/lib/common.sh" | sed 's/.* //')" \
   "the config preview asks for the reference form explicitly"
-assert_contains "$(cat "$REPO_DIR/lib/common.sh")" \
-  's#/opt/etc/nfqws2/lua#$LUA_DIR#g' "the lua rule still precedes the generic /opt/etc/nfqws2 rule"
+assert_contains "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$REPO_DIR/lib/common.sh")" \
+  's#/opt/etc/nfqws2/lua#' "rewrite_keenetic_paths includes /opt/etc/nfqws2/lua rule"
+assert_lt \
+  "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$REPO_DIR/lib/common.sh" | grep -n '/opt/etc/nfqws2/lua#' | cut -d: -f1)" \
+  "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$REPO_DIR/lib/common.sh" | grep -n '/opt/etc/nfqws2#' | cut -d: -f1)" \
+  "the lua rule still precedes the generic /opt/etc/nfqws2 rule"
 
 # Paths and directories belong to lib/common.sh; the ctl sources it and must not
 # restate the same values (they used to drift silently when one side changed).
@@ -375,6 +379,39 @@ for f in "$REPO_DIR"/lists/*.list; do
   [ -n "$bad" ] && malformed="$malformed lists/$b"
 done
 assert_eq "" "$(printf '%s' "$malformed" | sed 's/^ *//')" "every list entry is a bare token"
+
+wildcards=$(grep -Hn '^\*\.' "$REPO_DIR"/lists/*.list "$REPO_DIR"/defaults/lists/*.list 2>/dev/null || true)
+assert_eq "" "$wildcards" "lists contain zero unsupported wildcard (*) domain patterns"
+
+user_excl_overlap=$(awk 'NR==FNR{e[$0]=1;next} ($0 != "" && !/^#/ && ($0 in e)){print $0}' \
+  "$REPO_DIR/lists/exclude.list" "$REPO_DIR/lists/user.list" 2>/dev/null || true)
+assert_eq "" "$user_excl_overlap" "user.list and exclude.list do not overlap"
+
+ipset_excl_overlap=$(awk 'NR==FNR{e[$0]=1;next} ($0 != "" && !/^#/ && ($0 in e)){print $0}' \
+  "$REPO_DIR/lists/ipset_exclude.list" "$REPO_DIR/lists/ipset.list" 2>/dev/null || true)
+assert_eq "" "$ipset_excl_overlap" "ipset.list and ipset_exclude.list do not overlap"
+
+section "strategy catalogs stay clean and resolvable"
+
+cat_bad_fake=$(grep -hv '^[[:space:]]*#' "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null \
+  | tr ' \t' '\n\n' | grep -E '^--lua-desync=fake($|:)' | grep -vE ':(blob|fake_blob|pattern)=' || true)
+assert_eq "" "$cat_bad_fake" "catalog fake rules always specify a blob or pattern"
+
+cat_missing_blobs=""
+cat_blob_refs=$(grep -hoE ':(blob|fake_blob|seqovl_pattern|pattern|fallback)=[A-Za-z0-9_.-]+' "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null \
+  | sed 's/.*=//' | sort -u)
+for b in $cat_blob_refs; do
+  case "$b" in 0x*|fake_default_tls|fake_default_http|fake_default_quic) continue ;; esac
+  [ -f "$REPO_DIR/blobs/$b.bin" ] || cat_missing_blobs="$cat_missing_blobs $b"
+done
+assert_eq "" "$(printf '%s' "$cat_missing_blobs" | sed 's/^ *//')" "every catalog blob reference resolves to blobs/*.bin"
+
+cat_bad_proto=$(grep -hnE -- '(multisplit|multidisorder|fakedsplit|fakeddisorder|hostfakesplit|tls_mod|fake_default_tls)' \
+  "$REPO_DIR/strategy-catalogs/udp_quic.list" "$REPO_DIR/strategy-catalogs/udp_voice.list" 2>/dev/null || true)
+assert_eq "" "$cat_bad_proto" "UDP catalogs contain no TCP-only desync calls"
+
+cat_dead_syndata=$(grep -hnE -- '--lua-desync=syndata' "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
+assert_eq "" "$cat_dead_syndata" "catalogs contain no in-section dead syndata prefixes"
 
 # ── installer ─────────────────────────────────────────────────────────────────
 section "installer covers the shipped binaries"

@@ -360,9 +360,12 @@ function resetTestResults(){
   if(quicEl){ quicEl.hidden = true; quicEl.innerHTML = ''; }
 }
 
+let testRunToken = 0;
+
 async function stopTest(){
   if(!testRunning) return;
   testCancelled = true;
+  testRunToken++;
   if(webViewAbortCtrl){
     try { webViewAbortCtrl.abort(); } catch(_){}
   }
@@ -375,9 +378,10 @@ async function stopTest(){
   toast(t('Проверка остановлена'));
 }
 
-async function loadGoogleVideoCdn(){
+async function loadGoogleVideoCdn(runToken){
   try {
     const r = await ctlx(['googlevideo-discovery']);
+    if(testCancelled || (runToken != null && runToken !== testRunToken)) return;
     if(r.code === 0 && r.out){
       const m = r.out.match(/GOOGLEVIDEO_CDN\t([^\r\n]+)/);
       if(m && m[1] && m[1] !== '—'){
@@ -416,6 +420,7 @@ async function runTest(){
 
   testRunning = true;
   testCancelled = false;
+  const runToken = ++testRunToken;
   webViewAbortCtrl = new AbortController();
 
   const tb = $('tb');
@@ -431,7 +436,8 @@ async function runTest(){
   await stat(true);
   renderTestWarn();
   await refreshNetInfo();
-  loadGoogleVideoCdn();
+  if(testCancelled || runToken !== testRunToken) return;
+  loadGoogleVideoCdn(runToken);
 
   const hosts = [];
   let tool = '';

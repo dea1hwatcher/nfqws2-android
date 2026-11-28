@@ -401,7 +401,7 @@ assert_contains "$(grep -o 'slot=tls:pass=14:base=[0-9,-]*:first=[0-9]*' "$REPO_
 assert_contains "$(grep 'strategy=35' "$REPO_DIR/strategies/smart.conf" | grep 'fake:blob=tls_clienthello')" "tcp_ts=-600000" "eduncey #4: the fake ClientHello is fooled too"
 
 section "CircumVolve smart.conf integration and version bump"
-assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=28" "SMART_CONF_VER bumped to 28"
+assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=29" "SMART_CONF_VER bumped to 29"
 assert_contains "$(grep '^#@bench-quic' "$REPO_DIR/strategies/smart.conf")" "6-11" "smart.conf defines #@bench-quic including 9-11"
 assert_contains "$(grep -A6 '^NFQWS_BASE_ARGS=' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "z2k-circumvolve.lua" "loads z2k-circumvolve.lua in NFQWS_BASE_ARGS"
 assert_contains "$(grep -A6 '^NFQWS_BASE_ARGS=' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "z2k-quic-crypto.lua" "loads z2k-quic-crypto.lua in NFQWS_BASE_ARGS"

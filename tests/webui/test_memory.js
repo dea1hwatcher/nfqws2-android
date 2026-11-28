@@ -51,19 +51,36 @@ let dynamicListenersWithoutCleanup = 0;
 
 for (const { name, code } of jsFiles) {
   const lines = code.split('\n');
+  let depth = 0;
+  let currentFn = null;
+  let fnDepth = 0;
+
   lines.forEach((line, idx) => {
-    if (line.includes('addEventListener') && !line.trim().startsWith('//')) {
+    const trimmed = line.trim();
+    const fnMatch = trimmed.match(/^(?:async\s+)?function\s+([a-zA-Z0-9_]+)/);
+    if (fnMatch && depth === 0) {
+      currentFn = fnMatch[1];
+      fnDepth = depth;
+    }
+
+    if (line.includes('addEventListener') && !trimmed.startsWith('//')) {
       totalListeners++;
-      // Check if listener is inside a function that looks like a repeated render/tick
-      const isRender = /function\s+(render|draw|update|show|tick|load|on)/i.test(line);
+      // Flag listeners added inside multi-line render/draw/update/show/tick/load callbacks without cleanup
+      const isRenderFn = /^(render|draw|update|show|tick|load|on)/i.test(currentFn || '');
       const hasOnce = line.includes('{once: true}') || line.includes('{ once: true }');
       const hasRemove = code.includes('removeEventListener');
-      // If it's attached inside a render without once/remove, that's a leak suspect
-      if (isRender && !hasOnce && !hasRemove) {
+      if (isRenderFn && !hasOnce && !hasRemove) {
         dynamicListenersWithoutCleanup++;
-        fail(`${name}:${idx + 1} - dynamic addEventListener without clear removal or once flag`);
+        fail(`${name}:${idx + 1} - dynamic addEventListener inside ${currentFn}() without clear removal or once flag`);
       }
     }
+
+    const stripped = line.replace(/'[^']*'|"[^"]*"|\/\/.*$/g, '');
+    for (const ch of stripped) {
+      if (ch === '{') depth++;
+      else if (ch === '}' && depth > 0) depth--;
+    }
+    if (currentFn && depth <= fnDepth) currentFn = null;
   });
 }
 assert(dynamicListenersWithoutCleanup === 0, `All ${totalListeners} addEventListener call sites are statically bounded/clean`);
@@ -444,48 +461,58 @@ let globalAccidentalAssignments = 0;
 const globalLeakDetails = [];
 
 for (const { name, code } of luaFiles) {
-  // Check for common patterns where developers forget 'local' inside functions:
-  // e.g. "function ... \n   tmp = {}"
-  const lines = code.split('\n');
-  let insideFunc = false;
+  // Check for unintended global table assignments across complete Lua function scopes (tracking nested block depth)
+  const strippedBlocks = code
+    .replace(/--\[(=*)\[[\s\S]*?\]\1\]/g, m => m.replace(/[^\n]/g, ''))
+    .replace(/\[(=*)\[[\s\S]*?\]\1\]/g, m => '"' + m.replace(/[^\n]/g, '') + '"');
+  const lines = strippedBlocks.split('\n');
+  let blockDepth = 0;
   let funcName = '';
   let braceDepth = 0;
+  const localVars = new Set();
 
   lines.forEach((line, idx) => {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('--')) return;
+    const clean = line.replace(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/g, '""').replace(/--.*$/, '').trim();
+    if (!clean) return;
 
-    if (/^function\s+([a-zA-Z0-9_.:]+)/.test(trimmed)) {
-      insideFunc = true;
-      funcName = trimmed;
-    } else if (/^local\s+function\s+([a-zA-Z0-9_.:]+)/.test(trimmed)) {
-      insideFunc = true;
-      funcName = trimmed;
-    } else if (trimmed === 'end') {
-      insideFunc = false;
+    if (blockDepth === 0) {
+      const topFn = /^(?:local\s+)?function\s+([a-zA-Z0-9_.:]+)/.exec(clean);
+      if (topFn) {
+        funcName = topFn[1];
+        localVars.clear();
+      }
     }
 
-    if (insideFunc && braceDepth === 0) {
+    for (const lm of clean.matchAll(/\blocal\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)/g)) {
+      lm[1].split(',').forEach(v => {
+        const sym = v.trim().split(/\s+/)[0];
+        if (sym) localVars.add(sym);
+      });
+    }
+
+    const opens = (clean.match(/\b(then|do|repeat|function)\b/g) || []).length - (clean.match(/\belseif\b/g) || []).length;
+    const closes = (clean.match(/\b(end|until)\b/g) || []).length;
+
+    if (blockDepth > 0 && braceDepth === 0) {
       // Check for standalone undeclared assignment: identifier = { ... } (outside nested table literals)
-      const match = trimmed.match(/^([a-z_][a-z0-9_]*)\s*=\s*\{/i);
+      const match = clean.match(/^([a-z_][a-z0-9_]*)\s*=\s*\{/i);
       if (match) {
         const varName = match[1];
-        // Whitelist known globals and common self-references
         const whitelist = ['autostate', 'reconstruct', 'ipfrag', 'fooling', 'options', 'dis', 'res', 'copy', 'headers', 't', 'a', 'b', 'opts', 'hostfakesplit_alt'];
-        if (!whitelist.includes(varName) && !varName.startsWith('desync.') && !varName.startsWith('track.')) {
-          const prefix = lines.slice(0, idx).join('\n');
-          const wasDeclaredLocal = prefix.includes(`local ${varName}`) ||
-                                   line.includes(`local ${varName}`);
-          if (!wasDeclaredLocal) {
-            globalAccidentalAssignments++;
-            globalLeakDetails.push(`${name}:${idx + 1} (${varName} in ${funcName})`);
-          }
+        if (!whitelist.includes(varName) && !varName.startsWith('desync.') && !varName.startsWith('track.') && !localVars.has(varName)) {
+          globalAccidentalAssignments++;
+          globalLeakDetails.push(`${name}:${idx + 1} (${varName} in ${funcName})`);
         }
       }
     }
 
-    const stripped = line.replace(/"[^"]*"|'[^']*'/g, '').replace(/--.*$/, '');
-    for (const ch of stripped) {
+    blockDepth = Math.max(0, blockDepth + opens - closes);
+    if (blockDepth === 0) {
+      funcName = '';
+      localVars.clear();
+    }
+
+    for (const ch of clean) {
       if (ch === '{') braceDepth++;
       else if (ch === '}' && braceDepth > 0) braceDepth--;
     }

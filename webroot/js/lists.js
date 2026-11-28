@@ -63,6 +63,7 @@ async function offerListUpdate(key){
       $('panel-editor-text').value = r2.out;
       editorCtx.original = r2.out;
       highlightEditor();
+      updateEditorDirty();
     }
     $('panel-pending').hidden = true;
   }

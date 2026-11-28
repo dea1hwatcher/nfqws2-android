@@ -49,8 +49,16 @@ async function smartLoad(){
   renderSmart();
   clearTimeout(smartTimer);
   // Refresh status every 20s while page is visible
-  if(SMS && currentPage === 'smart') smartTimer = setTimeout(() => { if(currentPage === 'smart') smartLoad(); }, 20000);
+  if(SMS && currentPage === 'smart' && document.visibilityState === 'visible'){
+    smartTimer = setTimeout(() => {
+      if(currentPage === 'smart' && document.visibilityState === 'visible') smartLoad();
+    }, 20000);
+  }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if(document.visibilityState === 'visible' && currentPage === 'smart' && !smartBenchRunning) smartLoad();
+});
 
 const smartNetLabel = n => n.id === 'mobile' || /^mobile-/.test(n.id) ? t('Мобильная: {0}', n.label) : n.id === 'wifi' ? t('Wi‑Fi') : t('Wi‑Fi: {0}', n.label);
 

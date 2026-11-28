@@ -115,11 +115,12 @@ end
 section("Phase 1: timed_fake_split transmits part1 now and schedules delayed part2")
 do
 	local sent, timers = {}, {}
-	local keep = { rawsend_dissect_ipfrag, timer_set, resolve_pos, rawsend_opts, reconstruct_opts, apply_ip_id, desync_timer_name, l3l4_extra_len }
+	local keep = { rawsend_dissect_ipfrag, timer_set, resolve_pos, rawsend_opts, rawsend_opts_base, reconstruct_opts, apply_ip_id, desync_timer_name, l3l4_extra_len }
 	rawsend_dissect_ipfrag = function(d, opts) sent[#sent + 1] = { seq = d.tcp.th_seq, payload = d.payload }; return true end
 	timer_set = function(name, cb, ms, oneshot, data) timers[#timers + 1] = { name = name, cb = cb, ms = ms, oneshot = oneshot, data = data } end
 	resolve_pos = function() return 6 end
 	rawsend_opts = function() return {} end
+	rawsend_opts_base = function() return {} end
 	reconstruct_opts = function() return {} end
 	apply_ip_id = function() end
 	desync_timer_name = function() return "t_unit" end
@@ -143,7 +144,7 @@ do
 	check(#sent == 2 and sent[2].seq == 1005 and (sent[1].payload .. sent[2].payload) == orig_payload,
 		"delayed callback transmits part2 at exact seq 1005 restoring full payload")
 
-	rawsend_dissect_ipfrag, timer_set, resolve_pos, rawsend_opts, reconstruct_opts, apply_ip_id, desync_timer_name, l3l4_extra_len = unpack(keep)
+	rawsend_dissect_ipfrag, timer_set, resolve_pos, rawsend_opts, rawsend_opts_base, reconstruct_opts, apply_ip_id, desync_timer_name, l3l4_extra_len = unpack(keep)
 end
 
 -- Pure-Lua SHA-256 test oracle (used ONLY if running under vanilla luajit without nfqws2 C hash()).
@@ -277,6 +278,71 @@ do
 
 	if restore_aes then restore_aes() end
 	if restore_crypto then restore_crypto() end
+end
+
+section "Wave 3 regressions (tls_mod_shim nil guard, standalone multi-pkt, z2k_bytes_to_string)"
+do
+	local saved_tls_mod_shim = tls_mod_shim
+	local saved_rawsend_seg = rawsend_payload_segmented
+	local saved_rawsend_opts = rawsend_opts
+	local saved_rawsend_opts_base = rawsend_opts_base
+	local sent_log = {}
+
+	tls_mod_shim = function() return nil end
+	rawsend_opts = function() return { rawsend = { repeats = 4 }, reconstruct = {}, fooling = { md5 = true } } end
+	rawsend_opts_base = function() return { rawsend = {}, reconstruct = {}, fooling = {} } end
+	rawsend_payload_segmented = function(desync, payload, pos, opts)
+		sent_log[#sent_log + 1] = { len = #payload, pos = pos, fooling = opts and opts.fooling }
+		return true
+	end
+
+	local ch = build_test_ch("example.org", 0, false)
+	local d_tfs = {
+		outgoing = true,
+		l7payload = "tls_client_hello",
+		reasm_data = ch,
+		dis = { payload = ch, tcp = { th_flags = 0 } },
+		arg = { blob = "fake_default_tls", pos = "midsld", repeats = "3" }
+	}
+	local v = timed_fake_split(nil, d_tfs)
+	check(v == VERDICT_DROP, "timed_fake_split drops original after sending clean real ClientHello when tls_mod_shim is nil")
+	check(#sent_log == 1 and not (sent_log[1].fooling and sent_log[1].fooling.md5),
+		"nil tls_mod_shim sends zero fake packets and avoids fake fooling on real ClientHello")
+
+	sent_log = {}
+	local d_apt = {
+		outgoing = true,
+		l7payload = "tls_client_hello",
+		reasm_data = string.rep("A", 1600),
+		dis = { payload = string.rep("A", 1600), tcp = { th_flags = 0 } },
+		arg = { mode = "tls_rec", seg = "600", send = "1" }
+	}
+	-- Even if mode does not alter length, force large multi-pkt send=nil standalone call (plan == nil)
+	local d_apt2 = {
+		outgoing = true,
+		l7payload = "http_req",
+		reasm_data = "GET / " .. string.rep("X-Pad: aaaaaaaaaa\r\n", 100) .. "Host: ex.com\r\n\r\n",
+		dis = { payload = "GET /", tcp = { th_flags = 0 } },
+		arg = { mode = "http_case" }
+	}
+	local v2 = apply_payload_transform(1, d_apt2)
+	check(v2 == VERDICT_DROP and #sent_log >= 1,
+		"apply_payload_transform auto-sends standalone multi-pkt transformed payload when plan==nil")
+
+	tls_mod_shim = saved_tls_mod_shim
+	rawsend_payload_segmented = saved_rawsend_seg
+	rawsend_opts = saved_rawsend_opts
+	rawsend_opts_base = saved_rawsend_opts_base
+end
+
+do
+	-- Verify large >4KB byte array conversion does not hit LuaJIT unpack stack limit
+	if z2k_bytes_to_string then
+		local big = {}
+		for i = 1, 5000 do big[i] = (i % 251) end
+		local s = z2k_bytes_to_string(big)
+		check(#s == 5000 and string.byte(s, 5000) == (5000 % 251), "z2k_bytes_to_string handles 5000B without stack overflow")
+	end
 end
 
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")

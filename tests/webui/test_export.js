@@ -229,15 +229,13 @@ eq(sampleStr.length, blob.size, 'Blob size matches original byte length');
 
   eq('Export logs', EN['Экспорт логов'], 'Экспорт логов translation');
   eq('Pick archive file', EN['Выбрать файл архива'], 'Выбрать файл архива translation');
-  eq('Config, lists, strategies and appearance — as a .tar archive',
-    EN['Конфиг, списки, стратегии и оформление — в архив .tar'],
-    'Конфиг в архив .tar translation');
-  eq('Pick a .tar archive or from the list',
-    EN['Выбрать архив .tar или из списка'],
-    'Выбрать архив .tar или из списка translation');
-  eq('Pick a .tar archive via the file manager or from the list below. Current settings, lists and strategies will be replaced.',
-    EN['Выберите архив .tar через проводник или сохранённую копию из списка ниже. Текущие настройки, списки и стратегии будут заменены.'],
-    'Backup sheet description translation');
+  eq('Create backup', EN['Создать копию'], 'Создать копию translation');
+  eq('Restore from backup', EN['Восстановить из копии'], 'Восстановить из копии translation');
+  eq('Archive saved: {0}', EN['Архив сохранён: {0}'], 'Архив сохранён: {0} translation');
+  truthy(
+    Boolean(EN['Конфиг, пользовательские списки, стратегии и оформление будут заменены содержимым «{0}».']),
+    'Backup restore confirmation translation'
+  );
   truthy(Boolean(EN['Папка не существует или в неё нельзя записать: {0}']), 'Папка не существует или в неё нельзя записать: {0} translation');
 
   // ── summary ─────────────────────────────────────────────────────────────────

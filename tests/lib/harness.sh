@@ -124,18 +124,14 @@ sandbox_init() {
   cp -R "$REPO_DIR"/lua/.              "$MODDIR/lua/"
   cp -R "$REPO_DIR"/blobs/.            "$MODDIR/blobs/"
   cp -R "$REPO_DIR"/strategy-catalogs/. "$MODDIR/strategy-catalogs/" 2>/dev/null || true
-  # Only the lists customize.sh actually installs. The extra files in the repo's
-  # lists/ are strategy inputs that lib/common.sh regenerates on demand, and
-  # carrying them here would make sync_lists_and_blobs() — which runs on every
-  # single load_conf() — walk three times as many files for no added coverage.
-  for f in user exclude ipset ipset_exclude auto probe_hosts; do
-    cp "$REPO_DIR/lists/$f.list" "$MODDIR/lists/$f.list"
+  # Seed all active shipped lists once so --dry-run and lint-lists see every
+  # list referenced by strategies (geoblock, google, telegram_ws, ipset_*), while
+  # capping huge IP lists at 50 entries so backups stay compact and fast.
+  cp "$REPO_DIR"/lists/*.list "$MODDIR/lists/" 2>/dev/null || true
+  for f in ipset ipset_amazon ipset_as ipset_cf_full; do
+    [ -f "$REPO_DIR/lists/$f.list" ] && head -n 50 "$REPO_DIR/lists/$f.list" > "$MODDIR/lists/$f.list"
   done
-  # ipset.list in repo is >440KB; truncate in test sandbox so sync_lists,
-  # reset-lists and backup tar archives stay small and do not hit Linux kernel
-  # MAX_ARG_STRLEN (128KB)
-  head -n 50 "$REPO_DIR/lists/ipset.list" > "$MODDIR/lists/ipset.list"
-  head -n 50 "$REPO_DIR/defaults/lists/ipset.list" > "$MODDIR/defaults/lists/ipset.list"
+  [ -f "$REPO_DIR/defaults/lists/ipset.list" ] && head -n 50 "$REPO_DIR/defaults/lists/ipset.list" > "$MODDIR/defaults/lists/ipset.list"
   chmod 0755 "$MODDIR/bin/nfqws2-ctl" "$MODDIR/service.sh" "$MODDIR/boot-completed.sh" "$MODDIR/post-fs-data.sh" "$MODDIR/system/bin/"* 2>/dev/null || true
 
   cp "$TESTS_DIR/lib/mock/iptables"    "$MOCKBIN/iptables"
