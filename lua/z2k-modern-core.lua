@@ -283,6 +283,18 @@ end
 
 local z2k_unpack = table.unpack or unpack
 
+local function z2k_bytes_to_string(b)
+    if #b <= 512 then
+        return string.char(z2k_unpack(b))
+    end
+    local parts = {}
+    for i = 1, #b, 512 do
+        local e = math.min(#b, i + 511)
+        parts[#parts + 1] = string.char(z2k_unpack(b, i, e))
+    end
+    return table.concat(parts)
+end
+
 local function z2k_quic_reserved_version_bytes()
     -- RFC-reserved grease-like pattern: 0x?a?a?a?a
     local b1 = bitor(bitlshift(math.random(0, 15), 4), 0x0A)
@@ -410,14 +422,14 @@ local function z2k_quic_morph_payload(payload, arg)
 
     local pos = 6
     if pos > #b then
-        return string.char(z2k_unpack(b))
+        return z2k_bytes_to_string(b)
     end
 
     local dcid_len = b[pos] or 0
     pos = pos + 1
     if dcid_len < 0 then dcid_len = 0 end
     if (pos + dcid_len - 1) > #b then
-        return string.char(z2k_unpack(b))
+        return z2k_bytes_to_string(b)
     end
     if dcid_len > 0 and cid_chance > 0 and math.random(100) <= cid_chance then
         z2k_quic_randomize_range(b, pos, dcid_len)
@@ -425,13 +437,13 @@ local function z2k_quic_morph_payload(payload, arg)
     pos = pos + dcid_len
 
     if pos > #b then
-        return string.char(z2k_unpack(b))
+        return z2k_bytes_to_string(b)
     end
     local scid_len = b[pos] or 0
     pos = pos + 1
     if scid_len < 0 then scid_len = 0 end
     if (pos + scid_len - 1) > #b then
-        return string.char(z2k_unpack(b))
+        return z2k_bytes_to_string(b)
     end
     if scid_len > 0 and cid_chance > 0 and math.random(100) <= cid_chance then
         z2k_quic_randomize_range(b, pos, scid_len)
@@ -439,11 +451,11 @@ local function z2k_quic_morph_payload(payload, arg)
     pos = pos + scid_len
 
     if pos > #b then
-        return string.char(z2k_unpack(b))
+        return z2k_bytes_to_string(b)
     end
     local token_len, token_vlen = z2k_qvarint_decode_bytes(b, pos, #b)
     if token_len == nil then
-        return string.char(z2k_unpack(b))
+        return z2k_bytes_to_string(b)
     end
     local token_pos = pos + token_vlen
     local token_end = token_pos + token_len - 1
@@ -469,7 +481,7 @@ local function z2k_quic_morph_payload(payload, arg)
         end
     end
 
-    return string.char(z2k_unpack(b))
+    return z2k_bytes_to_string(b)
 end
 
 local function z2k_rawsend_ctx(desync, repeats)
@@ -717,12 +729,12 @@ function z2k_quic_morph_v2(ctx, desync)
         }
     end
 
-    local ok = pcall(rawsend_dissect_ipfrag, out_dis, {
+    local ok, sent = pcall(rawsend_dissect_ipfrag, out_dis, {
         rawsend = rs,
         ipfrag = ipfrag
     })
-    if not ok then
-        return
+    if not ok or sent == false then
+        return VERDICT_PASS
     end
 
     if arg.nodrop == nil then

@@ -578,7 +578,7 @@ function hostfakesplit_decoy(ctx, desync)
                 -- decoys BEFORE
                 for i = 1, num_decoys do
                     local decoy = gen_decoy(decoy_size)
-                    local offset = math.random(0, pos[1] - 2)
+                    local offset = (pos[1] > 1) and math.random(0, pos[1] - 2) or 0
                     if b_debug then DLOG("hostfakesplit_decoy: sending decoy "..i.." offset="..offset) end
                     rawsend_payload_segmented(desync, decoy, offset, opts_fake)
                 end

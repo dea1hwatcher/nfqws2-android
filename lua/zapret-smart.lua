@@ -161,6 +161,8 @@ local function site_key(desync)
 	local h = desync.track and desync.track.hostname
 	if not h then
 		local p = desync.track and desync.track.l7proto
+		-- Do not pin an unclassified TCP connection (e.g. SYN under --payload=all) to bare IP before ClientHello/HTTP
+		if not p and desync.dis and desync.dis.tcp then return nil end
 		if p == "tls" or p == "http" or p == "quic" then return nil end
 		return host_ip(desync)
 	end
@@ -1097,6 +1099,8 @@ end
 -- {локальный порт = адрес сервера} — для всех портов: застрявшие соединения
 -- к разным серверам у кого угодно говорят о сети. Вторая таблица — живые:
 -- ESTABLISHED и не застрявшие
+local function conn_key(ip, lp) return (ip or "") .. "|" .. tostring(lp) end
+
 local function scan_sockets()
 	local stuck, alive = {}, {}
 	for _, path in ipairs(SM.proc) do
@@ -1106,10 +1110,13 @@ local function scan_sockets()
 			for line in f:lines() do
 				local lp, rip, rp, st, tr, retr, uid = line:match("^%s*%d+:%s+%x+:(%x+)%s+(%x+):(%x+)%s+(%x%x)%s+%x+:%x+%s+(%x%x):%x+%s+(%x+)%s+(%d+)")
 				if lp and st == "01" and tonumber(uid) >= APP_UID then
+					local port_num = tonumber(lp, 16)
+					local ip = proc_ip(rip)
+					local ck = conn_key(ip, port_num)
 					if tr == "01" and tonumber(retr, 16) >= STUCK_RETRANS then
-						stuck[tonumber(lp, 16)] = proc_ip(rip)
-					elseif tonumber(retr, 16) == 0 then
-						alive[tonumber(lp, 16)] = proc_ip(rip)
+						stuck[ck] = { ip = ip, lp = port_num }
+					else
+						alive[ck] = { ip = ip, lp = port_num }
 					end
 				end
 			end
@@ -1139,12 +1146,18 @@ function smart_watch()
 				if not c.done and not c.stuck and (c.ok or c.maxin >= ANSWER) and (c.cr or 0) < CREDIT_MAX and t - c.t <= 1800 then busy = true; break end
 			end
 		end
-		if not busy then return end
+		if not busy then
+			for ck, c in pairs(SM.conns) do
+				if t - c.t > 1800 then SM.conns[ck] = nil end
+			end
+			return
+		end
 		local stuck, alive = scan_sockets()
 		local hits, keys, nkeys, ips, nips = {}, {}, 0, {}, 0
-		for lp, ip in pairs(stuck) do
+		for ck, sinfo in pairs(stuck) do
+			local ip, lp = sinfo.ip, sinfo.lp
 			if not ips[ip] then ips[ip] = true; nips = nips + 1 end
-			local c = SM.conns[lp]
+			local c = SM.conns[ck]
 			-- порт мог достаться уже другому соединению: адрес сервера должен совпасть
 			if c and c.ip ~= ip then c = nil end
 			-- закрытое или уже засчитанное ошибкой соединение второй раз не считается
@@ -1159,16 +1172,17 @@ function smart_watch()
 				c.suspect = true
 			end
 		end
-		for lp, c in pairs(SM.conns) do
-			if c.suspect and not stuck[lp] then c.suspect = nil end
+		for ck, c in pairs(SM.conns) do
+			if c.suspect and not stuck[ck] then c.suspect = nil end
 			-- соединения уже нет в таблице (закрыто) или оно старше получаса — забываем
-			if (not stuck[lp] and not alive[lp] and t - c.t > 15) or t - c.t > 1800 then SM.conns[lp] = nil end
+			if (not stuck[ck] and not alive[ck] and t - c.t > 15) or t - c.t > 1800 then SM.conns[ck] = nil end
 		end
 		-- живые соединения: ответивший сервер и 30 секунд без застреваний —
 		-- удача (keep-alive, HTTP/2: такие не закрываются и до 4 КБ не дорастают);
 		-- удачное соединение, что работает дальше, весит больше
-		for lp, c in pairs(SM.conns) do
-			local r = alive[lp] == c.ip and not c.done and not c.stuck and SM.db[c.key]
+		for ck, c in pairs(SM.conns) do
+			local ainfo = alive[ck]
+			local r = ainfo and ainfo.ip == c.ip and not c.done and not c.stuck and SM.db[c.key]
 			if r then
 				if not c.ok and c.maxin >= ANSWER and t - c.t >= ALIVE_OK then
 					c.ok = true
@@ -1189,11 +1203,11 @@ function smart_watch()
 		-- откроет новое, уже на другом варианте. Пакеты соединения nfqws2 видит
 		-- не все (лимит очереди): перестал видеть хоть в одну сторону — не судим
 		local silent = {}
-		for lp, c in pairs(SM.conns) do
-			if c.cht and alive[lp] == c.ip and not stuck[lp] and not c.done and not c.ok
+		for ck, c in pairs(SM.conns) do
+			if c.cht and alive[ck] and alive[ck].ip == c.ip and not stuck[ck] and not c.done and not c.ok
 				and not c.srv and c.maxin == 0 and (c.nin or 0) < FROZEN_IN and (c.nout or 0) < FROZEN_IN
 				and t - c.cht >= SILENT_SEC then
-				silent[#silent + 1] = { c = c, ip = c.ip, lp = lp }
+				silent[#silent + 1] = { c = c, ip = c.ip, lp = c.lp or (tonumber(ck:match("|(%d+)$")) or 0) }
 			end
 		end
 		if #silent > 0 then
@@ -1372,10 +1386,13 @@ function smart(ctx, desync)
 		r.recent[#r.recent + 1] = crec.smart
 		if #r.recent > 8 then table.remove(r.recent, 1) end
 		r.lastc = crec.smart
-		-- для наблюдателя: по локальному порту он узнает сайт и вариант
+		-- для наблюдателя: по локальному порту и IP сервера он узнает сайт и вариант
 		if desync.dis.tcp and desync.outgoing then
-			crec.smart.ip = desync.target and norm_ip(host_ip(desync))
-			SM.conns[desync.dis.tcp.th_sport] = crec.smart
+			local cip = desync.target and norm_ip(host_ip(desync))
+			local lp = desync.dis.tcp.th_sport
+			crec.smart.ip = cip
+			crec.smart.lp = lp
+			SM.conns[conn_key(cip, lp)] = crec.smart
 			SM.lastconn = t
 			watch_start()
 		end

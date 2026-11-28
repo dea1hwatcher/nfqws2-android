@@ -285,7 +285,7 @@ local function apply_payload_transform(ctx, desync, transform_fn, opts, label)
 	if not (direction_check(desync) and payload_check(desync, "tls_client_hello")) then return end
 
 	local is_multi = desync.reasm_data and #desync.reasm_data > #desync.dis.payload
-	if is_multi and desync.arg.send == "1" then
+	if is_multi and (desync.arg.send == "1" or (ctx ~= nil and not desync.plan and desync.arg.send ~= "0")) then
 		if replay_drop(desync) then
 			return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
 		end
@@ -445,8 +445,8 @@ function timed_fake_split(ctx, desync)
 	local part2 = string.sub(data, split_pos)
 
 	local real_opts = {
-		rawsend = rawsend_opts(desync),
-		reconstruct = reconstruct_opts(desync),
+		rawsend = (type(rawsend_opts_base) == "function") and rawsend_opts_base(desync) or rawsend_opts(desync),
+		reconstruct = {},
 		ipfrag = desync.arg,
 		ipid = desync.arg
 	}
@@ -454,13 +454,17 @@ function timed_fake_split(ctx, desync)
 	if desync.arg.blob and blob_exist(desync, desync.arg.blob) then
 		local fake_pl = blob(desync, desync.arg.blob)
 		if desync.arg.tls_mod and #fake_pl > 0 then
-			fake_pl = tls_mod_shim(desync, fake_pl, desync.arg.tls_mod, data)
+			local mod_pl = tls_mod_shim(desync, fake_pl, desync.arg.tls_mod, data)
+			fake_pl = mod_pl
 		end
-		local reps = tonumber(desync.arg.repeats) or 1
-		if reps < 1 then reps = 1 elseif reps > 16 then reps = 16 end
-		local fake_opts = desync_opts(desync)
-		for _ = 1, reps do
-			rawsend_payload_segmented(desync, fake_pl, 0, fake_opts)
+		if fake_pl and #fake_pl > 0 then
+			local reps = tonumber(desync.arg.repeats) or 1
+			if reps < 1 then reps = 1 elseif reps > 16 then reps = 16 end
+			local fake_opts = desync_opts(desync)
+			if fake_opts.rawsend then fake_opts.rawsend.repeats = nil end
+			for _ = 1, reps do
+				rawsend_payload_segmented(desync, fake_pl, 0, fake_opts)
+			end
 		end
 	end
 

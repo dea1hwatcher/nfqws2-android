@@ -672,11 +672,9 @@ function live_fallback(ctx, desync)
 	orchestrate(ctx, desync)
 	if #desync.plan == 0 then return end
 
-	local rec = automate_host_record(desync)
+	local rec, hostkey, askey = automate_host_record(desync)
 	if not rec then return end
 
-	local hostkey = standard_hostkey(desync)
-	local askey = (desync.arg.key and #desync.arg.key>0) and desync.arg.key or desync.func_instance
 	if hostkey then
 		if not rec.lru_tracked then
 			-- the LRU entry remembers its own store: with several keys running,
@@ -719,7 +717,9 @@ function live_fallback(ctx, desync)
 	-- the packet itself: reset segments are queued to nfqws by the firewall.
 	local is_rst = desync.dis and desync.dis.tcp and desync.dis.tcp.th_flags
 		and bitand(desync.dis.tcp.th_flags, TH_RST) ~= 0
-	if is_rst then
+	local crec = is_rst and automate_conn_record(desync) or nil
+	if is_rst and (not crec or not crec.lf_rst) then
+		if crec then crec.lf_rst = true end
 		rec.fails = rec.fails + 1
 		DLOG("live_fallback: recorded RST failure for host. fail count: "..rec.fails.."/"..max_fails)
 		if rec.fails >= max_fails then

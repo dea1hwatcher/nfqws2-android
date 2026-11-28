@@ -11,7 +11,7 @@
 -- arg : disorder - send parts in reverse order
 function http_aggressive(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -188,7 +188,7 @@ end
 -- Splits at: method, path, host header name, host value (multiple cuts)
 function http_multidisorder(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -294,7 +294,7 @@ end
 -- arg : md5sig - use md5sig fooling on fakes
 function tls_aggressive(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -497,7 +497,7 @@ end
 -- arg : seqovl_pattern=<blob> - pattern for seqovl
 function tls_multisplit_sni(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -564,7 +564,7 @@ end
 -- arg : badseq/md5sig - fooling for fakes
 function tls_fake_flood(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -678,7 +678,7 @@ end
 -- arg : sni=<str> - SNI for fakes (default www.google.com)
 function tls_fake_simple(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -723,7 +723,7 @@ end
 -- arg : pos=<posmarker> - single split position (default midsld)
 function tls_split_gentle(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -783,7 +783,7 @@ end
 -- arg : pos=<posmarker> - split position (default midsld)
 function tls_fake_split(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -863,7 +863,7 @@ end
 -- arg : pos2=<posmarker> - second split (default endhost)
 function tls_disorder_gentle(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -950,7 +950,7 @@ end
 -- arg : seqovl=N - overlap size (default = length of Host value)
 function http_seqovl_host(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -1039,7 +1039,7 @@ end
 -- arg : frag_size=N - first fragment size (default 24: splits inside Host)
 function http_ipfrag(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -1081,7 +1081,7 @@ end
 -- arg : case=<str> - "lower", "upper", "mixed", "space" (default mixed)
 function http_hostmod(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -1130,7 +1130,7 @@ end
 -- arg : fake_host=<str> - fake host
 function http_triple_seqovl(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -1216,7 +1216,7 @@ end
 -- arg : fake_host=<str>
 function http_mgts_combo(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -1309,7 +1309,7 @@ end
 -- arg : ttl=N - TTL for fakes (default 2)
 function tls_fake_disorder_gentle(ctx, desync)
 	if not desync.dis.tcp then
-		instance_cutoff(ctx)
+		instance_cutoff_shim(ctx, desync)
 		return
 	end
 	direction_cutoff_opposite(ctx, desync)
@@ -1479,7 +1479,8 @@ function multisplit_tls(ctx, desync)
     end
 
     -- 2. Bypass Telegram domains
-    if desync.hostname then
+    local hname = desync.track and desync.track.hostname
+    if hname then
         local telegram_domains = {
             "telegram.org",
             "t.me",
@@ -1488,9 +1489,9 @@ function multisplit_tls(ctx, desync)
             "telegra.ph"
         }
         for _, domain in ipairs(telegram_domains) do
-            if string.find(desync.hostname, domain, 1, true) then
+            if string.find(hname, domain, 1, true) then
                 if b_debug then
-                    DLOG("multisplit_tls: SKIP Telegram domain: " .. desync.hostname)
+                    DLOG("multisplit_tls: SKIP Telegram domain: " .. hname)
                 end
                 return  -- Pass packet unmodified
             end
@@ -1729,7 +1730,7 @@ end
 -- arg : max_parts=N - max segments for Host value (default 5)
 function http_host_bytesplit(ctx, desync)
     if not desync.dis.tcp then
-        instance_cutoff(ctx)
+        instance_cutoff_shim(ctx, desync)
         return
     end
     direction_cutoff_opposite(ctx, desync)
@@ -1901,7 +1902,7 @@ function discord_window_collapse(ctx, desync)
     pkt1.tcp.th_flags = bitor(TH_ACK, TH_PSH)
 
     DLOG("discord_window_collapse: sending part1 len="..#part1)
-    rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct)
+    if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
 
     -- STEP 2: Send ACK with Window=0 (buffer full signal)
     -- DPI enters connection stall tracking state
@@ -1933,7 +1934,7 @@ function discord_window_collapse(ctx, desync)
     pkt2.tcp.th_flags = bitor(TH_ACK, TH_PSH)
 
     DLOG("discord_window_collapse: sending part2 len="..#part2)
-    rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct)
+    if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
 
     replay_drop_set(desync)
     return VERDICT_DROP
@@ -2017,13 +2018,13 @@ function discord_router_alert(ctx, desync)
                 -- Segment 1 with Router Alert
                 local pkt1 = deepcopy(pkt)
                 pkt1.payload = string.sub(data, 1, split_pos - 1)
-                rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct)
+                if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
 
                 -- Segment 2 with Router Alert
                 local pkt2 = deepcopy(pkt)
                 pkt2.payload = string.sub(data, split_pos)
                 pkt2.tcp.th_seq = base_seq + split_pos - 1
-                rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct)
+                if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
 
                 DLOG("discord_router_alert: sent 2 parts with Router Alert")
                 replay_drop_set(desync)
@@ -2032,7 +2033,7 @@ function discord_router_alert(ctx, desync)
         end
 
         -- Send single packet with Router Alert
-        rawsend_dissect(pkt, opts.rawsend, opts.reconstruct)
+        if not rawsend_dissect(pkt, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
         replay_drop_set(desync)
         return VERDICT_DROP
 
@@ -2054,7 +2055,7 @@ function discord_router_alert(ctx, desync)
         fix_ip6_next(pkt.ip6, IPPROTO_TCP)
 
         DLOG("discord_router_alert: added IPv6 Hop-by-Hop Router Alert")
-        rawsend_dissect(pkt, opts.rawsend, opts.reconstruct)
+        if not rawsend_dissect(pkt, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
         replay_drop_set(desync)
         return VERDICT_DROP
     end
@@ -2149,19 +2150,19 @@ function discord_ecn_exploit(ctx, desync)
         if desync.arg.disorder then
             -- Transmit in reverse order (disorder)
             DLOG("discord_ecn_exploit: sending disorder with ECN, part2 first")
-            rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct)
-            rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct)
+            if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
+            if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_DROP end
         else
             DLOG("discord_ecn_exploit: sending split with ECN")
-            rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct)
-            rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct)
+            if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
+            if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_DROP end
         end
     else
         -- Unfragmented transmission with ECN marking
         local pkt = deepcopy(desync.dis)
         apply_ecn(pkt)
         DLOG("discord_ecn_exploit: sending single packet with ECN")
-        rawsend_dissect(pkt, opts.rawsend, opts.reconstruct)
+        if not rawsend_dissect(pkt, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
     end
 
     replay_drop_set(desync)
@@ -2223,12 +2224,12 @@ function discord_timestamp_travel(ctx, desync)
             -- Generate timestamp option if absent
             -- Kind=8, Length=10, TSval(4 bytes), TSecr(4 bytes)
             local now = os.time() * 1000  -- Timestamp estimate
-            local old_ts = now - time_offset
+            local old_ts = (now - time_offset) % 4294967296
             -- Pack big-endian timestamp
             local tsval = string.char(
-                bitand(bitright(old_ts, 24), 0xFF),
-                bitand(bitright(old_ts, 16), 0xFF),
-                bitand(bitright(old_ts, 8), 0xFF),
+                bitand(bitrshift(old_ts, 24), 0xFF),
+                bitand(bitrshift(old_ts, 16), 0xFF),
+                bitand(bitrshift(old_ts, 8), 0xFF),
                 bitand(old_ts, 0xFF)
             )
             local tsecr = string.char(0, 0, 0, 0)  -- TSecr = 0 for outbound
@@ -2251,9 +2252,9 @@ function discord_timestamp_travel(ctx, desync)
 
                 -- Repack modified TSval
                 local new_tsval = string.char(
-                    bitand(bitright(new_ts, 24), 0xFF),
-                    bitand(bitright(new_ts, 16), 0xFF),
-                    bitand(bitright(new_ts, 8), 0xFF),
+                    bitand(bitrshift(new_ts, 24), 0xFF),
+                    bitand(bitrshift(new_ts, 16), 0xFF),
+                    bitand(bitrshift(new_ts, 8), 0xFF),
                     bitand(new_ts, 0xFF)
                 )
 
@@ -2292,14 +2293,14 @@ function discord_timestamp_travel(ctx, desync)
         modify_timestamp(pkt2, offset_ms)
 
         DLOG("discord_timestamp_travel: sending split with time-traveled timestamp")
-        rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct)
-        rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct)
+        if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
+        if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_DROP end
     else
         -- Full packet with past timestamp
         local pkt = deepcopy(desync.dis)
         modify_timestamp(pkt, offset_ms)
         DLOG("discord_timestamp_travel: sending packet with old timestamp")
-        rawsend_dissect(pkt, opts.rawsend, opts.reconstruct)
+        if not rawsend_dissect(pkt, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
     end
 
     replay_drop_set(desync)
@@ -2369,22 +2370,12 @@ function discord_urgent_sni(ctx, desync)
     -- Set TCP URG flag
     pkt.tcp.th_flags = bitor(pkt.tcp.th_flags, TH_URG)
 
-    -- Urgent Pointer: byte offset to end of urgent data
-    -- Point to middle of SNI to misalign DPI inspection
+    -- Urgent Pointer: byte offset inside payload (do not mutate TLS stream bytes)
+    if urgent_pos < 1 then urgent_pos = 1 elseif urgent_pos > #data then urgent_pos = #data end
     pkt.tcp.th_urp = urgent_pos
 
-    -- Optional: insert urgent byte at payload start
-    -- Out-of-band byte disregarded by TLS handshake
-    if desync.arg.urgent_byte then
-        local urg_byte = string.char(tonumber(desync.arg.urgent_byte) or 0)
-        -- Insert urgent byte, adjust urgent pointer
-        pkt.payload = urg_byte .. data
-        pkt.tcp.th_urp = 1  -- Urgent pointer to first byte
-        DLOG("discord_urgent_sni: inserted urgent byte at start")
-    end
-
     DLOG("discord_urgent_sni: sending with URG flag, urp="..pkt.tcp.th_urp)
-    rawsend_dissect(pkt, opts.rawsend, opts.reconstruct)
+    if not rawsend_dissect(pkt, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
 
     replay_drop_set(desync)
     return VERDICT_DROP
@@ -2508,7 +2499,7 @@ function discord_ultimate_combo(ctx, desync)
     apply_combo_mods(pkt3, true)
 
     DLOG("discord_ultimate_combo: sending part3 (disorder) len="..#part3.." seq_offset="..(#part1 + #part2))
-    rawsend_dissect(pkt3, opts_real.rawsend, opts_real.reconstruct)
+    if not rawsend_dissect(pkt3, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_PASS end
 
     -- Segment 2 (middle, contains SNI): send SECOND
     local pkt2 = deepcopy(desync.dis)
@@ -2518,7 +2509,7 @@ function discord_ultimate_combo(ctx, desync)
     apply_combo_mods(pkt2, true)
 
     DLOG("discord_ultimate_combo: sending part2 (disorder) len="..#part2.." seq_offset="..#part1)
-    rawsend_dissect(pkt2, opts_real.rawsend, opts_real.reconstruct)
+    if not rawsend_dissect(pkt2, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_DROP end
 
     -- Segment 1 (head): send LAST
     local pkt1 = deepcopy(desync.dis)
@@ -2527,7 +2518,7 @@ function discord_ultimate_combo(ctx, desync)
     apply_combo_mods(pkt1, false)  -- First segment without ECN for diversity
 
     DLOG("discord_ultimate_combo: sending part1 (disorder) len="..#part1.." seq_offset=0")
-    rawsend_dissect(pkt1, opts_real.rawsend, opts_real.reconstruct)
+    if not rawsend_dissect(pkt1, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_DROP end
 
     replay_drop_set(desync)
     return VERDICT_DROP
@@ -2569,20 +2560,31 @@ function white_seqovl(ctx, desync)
 end
 
 
+-- Global timer callback for delayed segment delivery in slowsplit / tlsrec.
+function slowsplit_timer(name, data)
+	if not data or not data.dis then return end
+	rawsend_dissect_segmented(data.desync or data, data.dis, nil, data.opts)
+end
+
 -- Transmit segmented payload: parts = { { off = offset, data = bytes }, ... }
 -- Transmitted in list sequence with configured delays.
 local function slowsplit_send(desync, base_seq, parts, delay, first, tname)
+	local send_opts = {
+		rawsend = rawsend_opts(desync),
+		reconstruct = reconstruct_opts(desync),
+		ipfrag = desync.arg,
+		ipid = desync.arg,
+		fooling = desync.arg
+	}
 	for n, p in ipairs(parts) do
-		local c = shadow_copy(desync)
-		local arg = {}
-		for k,v in pairs(desync.arg) do arg[k] = v end
-		c.arg = arg
-		c.dis.payload = p.data
-		c.dis.tcp.th_seq = (base_seq + p.off) % 4294967296
-		local when = first + (n-1)*delay
-		if when>0 then
-			timer_set(tname.."_"..n, "slowsplit_timer", when, true, {desync = c})
-		elseif not rawsend_dissect_segmented(c, c.dis) then
+		local dis = deepcopy(desync.dis)
+		dis.payload = p.data
+		dis.tcp.th_seq = u32add(base_seq, p.off)
+		apply_ip_id(desync, dis, send_opts.ipid)
+		local when = first + (n - 1) * delay
+		if when > 0 and type(timer_set) == "function" then
+			timer_set(tname .. "_" .. n, "slowsplit_timer", when, true, { dis = dis, opts = send_opts, arg = desync.arg, ifout = desync.ifout, fwmark = desync.fwmark, tcp_mss = desync.tcp_mss })
+		elseif not rawsend_dissect_segmented(desync, dis, nil, send_opts) then
 			return false
 		end
 	end
@@ -2804,128 +2806,6 @@ function tlsrec(ctx, desync)
 	ls.tlsrec = st
 	return VERDICT_DROP
 end
-
-
--- tls_fake_disorder: fake flood + 3-segment multidisorder for TLS ClientHello (Zapret-2-GUI)
-local function disorder_has_explicit_fooling(arg)
-	return arg and (
-		arg.tcp_seq or arg.tcp_ack or arg.tcp_ts or arg.tcp_md5 or
-		arg.tcp_flags_set or arg.tcp_flags_unset or arg.badsum or
-		arg.ip_ttl or arg.ip_autottl or arg.ip6_ttl or arg.ip6_autottl or
-		arg.ip6_hopbyhop or arg.ip6_hopbyhop2 or arg.ip6_destopt or
-		arg.ip6_destopt2 or arg.ip6_routing or arg.ip6_ah or arg.fool
-	)
-end
-
-local function disorder_send_fakes(desync, fake_payload, num_fakes, default_ttl, opts_fake)
-	if num_fakes <= 0 then return end
-	local dis = deepcopy(desync.dis)
-	dis.payload = fake_payload
-	apply_fooling(desync, dis, opts_fake.fooling)
-	apply_ip_id(desync, dis, opts_fake.ipid)
-	-- Fallback TTL ensures unfooled fakes expire before reaching the peer
-	if default_ttl and not disorder_has_explicit_fooling(desync.arg) then
-		if dis.ip then dis.ip.ip_ttl = default_ttl end
-		if dis.ip6 then dis.ip6.ip6_hlim = default_ttl end
-	end
-	for _ = 1, num_fakes do
-		rawsend_dissect(dis, opts_fake.rawsend, opts_fake.reconstruct)
-	end
-end
-
-local function disorder_send_payload(desync, data, spos1, spos2, opts_orig)
-	local pos1 = resolve_pos(data, desync.l7payload, spos1)
-	local pos2 = resolve_pos(data, desync.l7payload, spos2)
-	if pos1 and pos2 and pos1 > 1 and pos2 > pos1 and pos2 <= #data then
-		local part1 = string.sub(data, 1, pos1 - 1)
-		local part2 = string.sub(data, pos1, pos2 - 1)
-		local part3 = string.sub(data, pos2)
-		if not rawsend_payload_segmented(desync, part3, pos2 - 1, opts_orig) then return false end
-		if not rawsend_payload_segmented(desync, part2, pos1 - 1, opts_orig) then return false end
-		if not rawsend_payload_segmented(desync, part1, 0, opts_orig) then return false end
-	else
-		local part1 = string.sub(data, 1, 1)
-		local part2 = string.sub(data, 2)
-		if not rawsend_payload_segmented(desync, part2, 1, opts_orig) then return false end
-		if not rawsend_payload_segmented(desync, part1, 0, opts_orig) then return false end
-	end
-	return true
-end
-
-function tls_fake_disorder(ctx, desync)
-	if not desync.dis.tcp then
-		if not desync.dis.icmp then instance_cutoff_shim(ctx, desync) end
-		return
-	end
-	direction_cutoff_opposite(ctx, desync)
-	local data = desync.reasm_data or desync.dis.payload
-	if #data > 0 and desync.l7payload == "tls_client_hello" and direction_check(desync) then
-		if replay_first(desync) then
-			local num_fakes = tonumber(desync.arg.fakes) or 4
-			if not desync.arg.blob then
-				error("tls_fake_disorder: 'blob' arg required")
-			end
-			local fake_payload = blob(desync, desync.arg.blob)
-			if desync.reasm_data and desync.arg.tls_mod then
-				local pl = tls_mod_shim(desync, fake_payload, desync.arg.tls_mod, desync.reasm_data)
-				if pl then fake_payload = pl end
-			end
-
-			local opts_fake = { rawsend = rawsend_opts(desync), reconstruct = reconstruct_opts(desync), ipfrag = {}, ipid = desync.arg, fooling = desync.arg }
-			local opts_orig = { rawsend = rawsend_opts_base(desync), reconstruct = {}, ipfrag = {}, ipid = desync.arg, fooling = { tcp_ts_up = desync.arg.tcp_ts_up } }
-
-			disorder_send_fakes(desync, fake_payload, num_fakes, 2, opts_fake)
-			if not disorder_send_payload(desync, data, "host", "endhost", opts_orig) then
-				return VERDICT_PASS
-			end
-
-			replay_drop_set(desync)
-			return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
-		end
-		if replay_drop(desync) then
-			return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
-		end
-	end
-end
-
-
--- fake_disorder: universal fake+disorder for arbitrary TCP payload (Zapret-2-GUI)
-function fake_disorder(ctx, desync)
-	if not desync.dis.tcp then
-		if not desync.dis.icmp then instance_cutoff_shim(ctx, desync) end
-		return
-	end
-	direction_cutoff_opposite(ctx, desync)
-	local data = desync.reasm_data or desync.dis.payload
-	if #data > 0 and direction_check(desync) and payload_check(desync) then
-		if replay_first(desync) then
-			local num_fakes = tonumber(desync.arg.fakes) or 4
-			if not desync.arg.blob then
-				error("fake_disorder: 'blob' arg required")
-			end
-			local fake_payload = blob(desync, desync.arg.blob)
-			if desync.reasm_data and desync.arg.tls_mod then
-				local pl = tls_mod_shim(desync, fake_payload, desync.arg.tls_mod, desync.reasm_data)
-				if pl then fake_payload = pl end
-			end
-
-			local opts_fake = { rawsend = rawsend_opts(desync), reconstruct = reconstruct_opts(desync), ipfrag = {}, ipid = desync.arg, fooling = desync.arg }
-			local opts_orig = { rawsend = rawsend_opts_base(desync), reconstruct = {}, ipfrag = {}, ipid = desync.arg, fooling = { tcp_ts_up = desync.arg.tcp_ts_up } }
-
-			disorder_send_fakes(desync, fake_payload, num_fakes, 2, opts_fake)
-			if not disorder_send_payload(desync, data, desync.arg.pos1 or "host", desync.arg.pos2 or "endhost", opts_orig) then
-				return VERDICT_PASS
-			end
-
-			replay_drop_set(desync)
-			return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
-		end
-		if replay_drop(desync) then
-			return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
-		end
-	end
-end
-
 
 
 -- -----------------------------------------------------------------------------

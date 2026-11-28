@@ -391,7 +391,7 @@ function z2k_quic_transform_initial(pkt, opts)
 		local f2 = string.rep("\0", prefix_p) .. encode_crypto_frame(frames.base_off + split_pos - 1, part2, overvarint)
 
 		local wire1 = z2k_quic_seal_initial(p, p.pn, f1, 1200)
-		local wire2 = z2k_quic_seal_initial(p, p.pn + 1, f2, 1200)
+		local wire2 = z2k_quic_seal_initial(p, p.pn + 8, f2, 1200)
 		if not (wire1 and wire2) then return nil end
 		if opts and opts.disorder then
 			return { wire2, wire1 }
@@ -479,8 +479,8 @@ function quic_crypto_desync(ctx, desync)
 	end
 
 	local send_opts = {
-		rawsend = rawsend_opts(desync),
-		reconstruct = reconstruct_opts(desync),
+		rawsend = rawsend_opts_base(desync),
+		reconstruct = {},
 		ipfrag = desync.arg,
 		ipid = desync.arg
 	}
@@ -490,7 +490,7 @@ function quic_crypto_desync(ctx, desync)
 		apply_ip_id(desync, d, send_opts.ipid)
 		if not rawsend_dissect_ipfrag(d, send_opts) then
 			DLOG("quic_crypto_desync: rawsend failed at split pkt " .. i)
-			return VERDICT_PASS
+			return i == 1 and VERDICT_PASS or VERDICT_DROP
 		end
 	end
 	DLOG("quic_crypto_desync: sent " .. #pkts .. " split Initial packets")
