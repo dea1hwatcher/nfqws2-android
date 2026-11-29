@@ -1115,7 +1115,7 @@ assert_file "$LOG_DIR/auto.log" "auto.log stays present (truncated in place)"
 assert_eq "0" "$(wc -c < "$LOG_DIR/auto.log" | tr -d ' ')" "auto.log truncated to 0 bytes"
 
 section "new Flowseal strategies validate, preserve wssize_compensate order, and lint clean"
-for s in youtube_ws youtube_ws2 flowseal_alt14 flowseal_fake_tls_auto_alt4; do
+for s in youtube_ws youtube_ws2 alt14 fake-tls-auto-alt4; do
   ctl set-strategy "$s" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "switch to $s succeeds"
   sh -n "$CONFFILE" 2>/dev/null

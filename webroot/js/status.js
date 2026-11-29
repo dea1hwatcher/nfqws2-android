@@ -41,8 +41,8 @@ const STRATEGY_GROUPS = [
 function strategyGroup(s){
   if(s.kind === 'import' || s.kind === 'user') return 'user';
   if(s.name === 'default') return 'base';
-  if(/^((flowseal_)?alt\d*(_|$)|youtube_ws\d*$)/i.test(s.name)) return 'alt';
-  if(/^(flowseal_)?fake[-_]tls[-_]auto/i.test(s.name)) return 'fake';
+  if(/^(alt\d*(_|$)|youtube_ws\d*$)/i.test(s.name)) return 'alt';
+  if(/^fake[-_]tls[-_]auto/i.test(s.name)) return 'fake';
   if(/^simple[-_]fake/i.test(s.name)) return 'simple';
   if(/^tr_/i.test(s.name)) return 'turkey';
   return 'authors';

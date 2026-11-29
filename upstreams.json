@@ -46,7 +46,7 @@
       "ref": "fddfee67f0d1a381e8d58c47a89763b4436bf277",
       "label": "fddfee6 (28.11)",
       "date": "2026-11-28T20:57:23+03:00",
-      "use": "Пресеты alt/alt3-5/alt8-13/exp/fake_tls_auto*/simple_fake*, новые youtube_ws/youtube_ws2/flowseal_alt14/flowseal_fake_tls_auto_alt4, lua/wssize-compensate.lua (с dis.frag_off) и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list"
+      "use": "Пресеты alt/alt3-5/alt8-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, новые youtube_ws/youtube_ws2 (заменены alt14 и fake-tls-auto-alt4 от kinlay0), lua/wssize-compensate.lua (с dis.frag_off) и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list"
     },
     {
       "id": "zapret2-next",
