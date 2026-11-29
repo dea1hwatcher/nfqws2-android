@@ -1,3 +1,17 @@
+### Изменения в v3.2.1:
+
+RU
+
+- Добавлены стратегии youtube_ws и youtube_ws2;
+- В умном режиме (smart.conf, SMART_CONF_VER=30) добавлен профиль tls_meta для доменов Meta
+- Удален патч для YouTube
+
+EN
+
+- Added youtube_ws and youtube_ws2 strategies
+- Added dedicated tls_meta smart-mode profile (SMART_CONF_VER=30) for Meta domains
+- Nuked YouTube patch
+
 ### Изменения в v3.2.0:
 
 RU
