@@ -35,7 +35,7 @@ const HOSTILE_IMPORT = "x');window.__pwned=1;//";
 const STATUS = JSON.stringify({
   running: true, pid: '4710', uptime: 52, strategy: 'alt13', version: 'v1.3.6', mode: 'auto',
   limiter: 'connmark_out', pkt_limit_out: 2, pkt_limit_in: 2, block_quic: 0, app_mode: 'off',
-  autostart: 1, watchdog: 1, wakelock_on: 0, ipv6: 1, vpn_pause: 1, youtube_patch: 0,
+  autostart: 1, watchdog: 1, wakelock_on: 0, ipv6: 1, vpn_pause: 1,
   log_level: 0, qdrop: 0, queue: 300,
   app_uids: 1, stealth: { mode: 'none', detail: '' },
   counts: { user: 381, auto: 25, exclude: 2839, ipset: 28420, ipset_exclude: 637, apps: 1 },
@@ -232,19 +232,17 @@ const VIEWPORTS = [
       eq('16,16,4,4', geo.swsFirstRadius.join(','), 'the first list row has 16dp outer corners');
       eq('4,4,16,16', geo.swsLastRadius.join(','), 'the last list row has 16dp outer corners');
       eq('4,4,4,4', geo.swsMiddleRadius.join(','), 'the middle list rows use 4dp inner corners');
-      // #sws holds six switch rows: five service toggles (VPN pause moved here
-      // from Settings, between autostart and IPv6) plus the YouTube patch.
-      eq(6, geo.swsRows, 'the list holds six switch rows');
-      eq(6, geo.swsSwitchRows, 'all six of those rows are switches');
+      // #sws holds five service toggles (VPN pause moved here
+      // from Settings, between autostart and IPv6).
+      eq(5, geo.swsRows, 'the list holds five switch rows');
+      eq(5, geo.swsSwitchRows, 'all five of those rows are switches');
       eq('sw-autostart,sw-vpn-pause,sw-ipv6-enabled', geo.swsSwitchIds.slice(0, 3).join(','),
         'VPN pause sits between autostart and IPv6 on the main page');
       eq(true, geo.swsVpnChecked, 'the VPN pause row reads vpn_pause from json-status');
       eq(false, geo.swsHasIcons, 'switch rows carry no leading icons');
-      // Only the YouTube patch carries a description, by the owner's request;
-      // the five service toggles stay single-line.
-      eq(1, geo.swsSwitchWithSecondary, 'only the YouTube patch row has a description');
+      eq(0, geo.swsSwitchWithSecondary, 'service switch rows stay single-line');
       eq(56, geo.swsHeight, 'service switch rows are single-line (56dp)');
-      eq(72, geo.swsLastHeight, 'the two-line YouTube patch row is 72dp');
+      eq(56, geo.swsLastHeight, 'the last service switch row is also 56dp');
 
       // ── fields, segmented ──
       // The only text field on this screen is the search bar: 56dp tall and a pill,

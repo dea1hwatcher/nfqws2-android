@@ -211,7 +211,6 @@ cmd_json_status() {
   local f
   local override=""
   ver=$(sed -n '/^version=/{s/^version=//p;q;}' "$MODDIR/module.prop")
-  local yt_patch=0; [ -f "$STATE_DIR/youtube_patch" ] && yt_patch=1
   if [ -f "$HOME_PAUSED_FILE" ]; then
     paused=$(cat "$HOME_PAUSED_FILE" 2>/dev/null)
   fi
@@ -281,7 +280,7 @@ cmd_json_status() {
 {"running":$run,"pid":"$pid","uptime":$uptime,"uptime_ms":$upms,"strategy":"$(json_str "$cur_strat")","version":"$(json_str "$ver")","mode":"$(json_str "$(current_mode)")",
 "limiter":"$(json_str "$(cat "$STATE_DIR/limiter" 2>/dev/null)")","pkt_limit_out":$PKT_LIMIT_OUT,"pkt_limit_in":$PKT_LIMIT_IN,"block_quic":$BLOCK_QUIC,"app_mode":"$(json_str "$APP_MODE")","autostart":$AUTOSTART,"watchdog":$WATCHDOG,"wakelock_on":$WAKELOCK,
 "ipv6":$IPV6_ENABLED,"log_level":$LOG_LEVEL,"qdrop":$qdrop,"queue":$NFQUEUE_NUM,"app_uids":$appn,
-"home_wifi":$HOME_WIFI,"enable_hotspot":$ENABLE_HOTSPOT,"net_strategy":$NET_STRATEGY,"vpn_pause":$VPN_PAUSE,"wl_pause":$WL_PAUSE,"meta_quic":$META_QUIC_REJECT,"calls_bypass":$CALLS_BYPASS,"tcp_mss_clamp":$TCP_MSS_CLAMP,"smart":$(smart_active && echo 1 || echo 0),"paused":"$(json_str "$paused")","home_override":"$(json_str "$override")","pending":"$(json_str "$pending")","youtube_patch":$yt_patch,
+"home_wifi":$HOME_WIFI,"enable_hotspot":$ENABLE_HOTSPOT,"net_strategy":$NET_STRATEGY,"vpn_pause":$VPN_PAUSE,"wl_pause":$WL_PAUSE,"meta_quic":$META_QUIC_REJECT,"calls_bypass":$CALLS_BYPASS,"tcp_mss_clamp":$TCP_MSS_CLAMP,"smart":$(smart_active && echo 1 || echo 0),"paused":"$(json_str "$paused")","home_override":"$(json_str "$override")","pending":"$(json_str "$pending")",
 "has_rollback":$has_rb,"stealth":{"mode":"$(json_str "$stealth_mode")","detail":"$(json_str "$stealth_detail")"},
 "counts":{"user":$cnt_user,"auto":$cnt_auto,"exclude":$cnt_excl,"ipset":$cnt_ipset,"ipset_exclude":$cnt_ipset_excl,"apps":$cnt_apps,"probe_hosts":$cnt_probe},
 "conn":{"ok":$strat_ok,"err":$strat_err}}
@@ -797,28 +796,6 @@ cmd_apply_apps() {
     echo "Фильтр по приложениям ($APP_MODE): $n UID"
   else
     echo "Фильтр по приложениям ($APP_MODE): $n UID — правила применятся при запуске службы"
-  fi
-}
-
-cmd_set_youtube_patch() { # $1 = 0|1
-  case "$1" in
-    0|1) ;;
-    *) echo "Допустимо 0 или 1" >&2; return 1 ;;
-  esac
-  if [ "$1" = "1" ]; then
-    echo 1 > "$STATE_DIR/youtube_patch"
-  else
-    rm -f "$STATE_DIR/youtube_patch"
-  fi
-  # The patch changes the daemon argument list, so a running service has to be
-  # restarted; a firewall refresh alone would not touch the new profile.
-  if is_running; then
-    sh "$SERVICE" restart >/dev/null 2>&1
-  fi
-  if [ "$1" = "1" ]; then
-    echo "Патч YouTube: включен"
-  else
-    echo "Патч YouTube: выключен"
   fi
 }
 
@@ -4462,7 +4439,6 @@ user_action() { # <command> [args] -> description | empty if not action
     clear-auto) echo "auto.list cleared" ;;
     reset-lists) echo "lists reset to defaults" ;;
     set) echo "setting $2=$3" ;;
-    set-youtube-patch) echo "YouTube patch: ${2:-toggle}" ;;
     set-mode) echo "list mode: $2" ;;
     home-pause) echo "home Wi-Fi pause: ${2:-toggle}" ;;
     net-recheck) echo "network recheck" ;;
@@ -4517,7 +4493,6 @@ case "$1" in
   tg-affinity) cmd_tg_affinity ;;
   stealth) cmd_stealth ;;
   doctor) cmd_doctor ;;
-  set-youtube-patch) cmd_set_youtube_patch "$2" ;;
 
   check|dry-run)
     target="${2:-$CONFFILE}"

@@ -449,22 +449,6 @@ function switchRow(k, label, on){
       (on ? ' checked' : '') + ' onchange="setp(' + jsArg(k) + ', this.checked ? 1 : 0)"></span>' +
   '</label>';
 }
-/* «Патч для YouTube» is a state toggle, not a config key: it appends a profile
-   to NFQWS_ARGS_CUSTOM on the backend. Two-line row by owner's request: the
-   warning is part of the row, not a tooltip. */
-function ytPatchRow(on){
-  const label = t('Патч для YouTube');
-  const hint = t('Не включать без необходимости');
-  return '<label class="list-item two-line clickable state yt-patch-row">' +
-    '<span class="li-text">' +
-      '<span class="li-primary">' + esc(label) + '</span>' +
-      '<span class="li-secondary">' + esc(hint) + '</span>' +
-    '</span>' +
-    '<span class="li-trail"><input type="checkbox" id="yt_patch" class="switch" role="switch"' +
-      ' aria-label="' + esc(label + ' — ' + hint) + '"' +
-      (on ? ' checked' : '') + ' onchange="setYtPatch(this.checked)"></span>' +
-  '</label>';
-}
 function renderDevRows(j){
   j = j || {};
   const lim = LIMITS.map(([k, label, jk]) =>
@@ -484,7 +468,7 @@ function renderParams(j, force){
   const swContainer = $('sws');
   if(swContainer){
     const firstSw = $('sw-' + SW[0][0].toLowerCase().replace(/_/g, '-'));
-    if(!force && firstSw && swContainer.children && swContainer.children.length === (SW.length + 1)){
+    if(!force && firstSw && swContainer.children && swContainer.children.length === SW.length){
       for(const [k, label, jk] of SW){
         const el = $('sw-' + k.toLowerCase().replace(/_/g, '-'));
         if(el){
@@ -492,14 +476,8 @@ function renderParams(j, force){
           if(el.checked !== on) el.checked = on;
         }
       }
-      const yt = $('yt_patch');
-      if(yt){
-        const on = (j.youtube_patch == 1);
-        if(yt.checked !== on) yt.checked = on;
-      }
     } else {
-      setHTML('sws', SW.map(([k, label, jk]) => switchRow(k, label, j[jk] == 1)).join('') +
-        ytPatchRow(j.youtube_patch == 1), false);
+      setHTML('sws', SW.map(([k, label, jk]) => switchRow(k, label, j[jk] == 1)).join(''), false);
     }
   }
 
@@ -627,14 +605,6 @@ async function setp(k, v){
   toast(r.code ? errText(r, 'Не удалось сохранить') : (needRestart ? t('Применится после перезапуска службы') : t('Сохранено')),
     needRestart ? {label: t('Перезапустить'), fn: restartSvc} : null);
   stat();
-}
-/* The backend restarts the daemon itself when it is running (the patch changes
-   its argument list), so give it the same headroom as an explicit restart. */
-async function setYtPatch(on){
-  const r = await withBusy(['set-youtube-patch', on ? '1' : '0'], 40000);
-  toast(r.code ? errText(r, 'Не удалось сохранить')
-    : t(on ? 'Патч для YouTube включён' : 'Патч для YouTube выключен'));
-  await stat(true);
 }
 async function editLimit(key, title, jk){
   const cur = (S && S[jk] != null) ? +S[jk] : 15;

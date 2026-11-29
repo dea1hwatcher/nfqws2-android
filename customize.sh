@@ -44,6 +44,7 @@ fi
 CONF=/data/adb/nfqws2
 mkdir -p "$CONF/lists" "$CONF/state" "$CONF/logs" "$CONF/imports" "$CONF/strategies" ||
   abort "! Cannot create $CONF; check /data/adb access"
+rm -f "$CONF/state/youtube_patch"
 
 if [ -f "$CONF/nfqws2.conf" ]; then
   if ! sh -n "$CONF/nfqws2.conf" 2>/dev/null; then
