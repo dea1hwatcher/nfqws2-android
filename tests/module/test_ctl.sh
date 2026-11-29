@@ -1114,4 +1114,25 @@ assert_eq "0" "$(wc -c < "$LOG_DIR/nfqws2-debug.log" | tr -d ' ')" "nfqws2-debug
 assert_file "$LOG_DIR/auto.log" "auto.log stays present (truncated in place)"
 assert_eq "0" "$(wc -c < "$LOG_DIR/auto.log" | tr -d ' ')" "auto.log truncated to 0 bytes"
 
+section "new Flowseal strategies validate, preserve wssize_compensate order, and lint clean"
+for s in youtube_ws youtube_ws2 flowseal_alt14 flowseal_fake_tls_auto_alt4; do
+  ctl set-strategy "$s" >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "switch to $s succeeds"
+  sh -n "$CONFFILE" 2>/dev/null
+  assert_rc 0 $? "$s parses cleanly under sh -n"
+  ctl dry-run >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "dry-run passes for $s"
+done
+ctl set-strategy youtube_ws >/dev/null 2>&1
+load_common >/dev/null 2>&1
+load_conf >/dev/null 2>&1
+yw_args=$(_startup_args)
+assert_contains "$yw_args" "--in-range=x --out-range=a --payload=all --payload=all --in-range=-s1 --lua-desync=wssize_compensate" \
+  "stat_inject resets ranges cleanly before wssize_compensate in youtube_ws"
+ctl reset-lists >/dev/null 2>&1
+cp -f "$REPO_DIR/defaults/lists/auto.list" "$LISTS_DIR/auto.list"
+ctl lint-lists >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "lint-lists passes on updated lists"
+ctl set-strategy default >/dev/null 2>&1
+
 harness_finish

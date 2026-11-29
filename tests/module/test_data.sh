@@ -470,8 +470,10 @@ section "upstreams metadata"
 
 UPSTREAMS="$REPO_DIR/upstreams.json"
 assert_file "$UPSTREAMS" "upstreams.json exists"
-for proj in zapret2 ext nfqws-menu zapret2-next; do
+for proj in zapret2 ext nfqws-menu flowseal zapret2-next; do
   assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
 done
+assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
+assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
 
 harness_finish

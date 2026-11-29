@@ -1,7 +1,7 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-11-28",
-  "module": "nfqws2-android v3.1.5",
+  "updated": "2026-11-29",
+  "module": "nfqws2-android v3.2.0",
   "projects": [
     {
       "id": "zapret2",
@@ -32,10 +32,21 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "6d6b86ceb96c4706975aa85e335d0175089ef121",
-      "label": "PR #39 / 26.11",
-      "date": "2026-11-26T16:07:04Z",
-      "use": "hardcorp74.conf (multi-L7 QUIC/UDP, http_req с tls_clienthello_www_sferum_ru, wide-youtube.l.google.com, ozon.ru), консолидированный lists/ipset_as.list, project-athens.com → user.list"
+      "ref": "209f9ed420121ad44a15299a734a870cc3122549",
+      "label": "PR #41 / 27.11",
+      "date": "2026-11-27T18:57:57Z",
+      "use": "hardcorp74.conf (multi-L7 QUIC/UDP с --out-range=<n2 и wireguard_response/wireguard_cookie, http_req с tls_clienthello_www_sferum_ru, wide-youtube.l.google.com, ozon.ru), консолидированный lists/ipset_as.list, project-athens.com → user.list"
+    },
+    {
+      "id": "flowseal",
+      "name": "zapret-discord-youtube — пресеты, Lua и списки Flowseal",
+      "repo": "Flowseal/zapret-discord-youtube",
+      "branch": "main",
+      "track": "commits",
+      "ref": "fddfee67f0d1a381e8d58c47a89763b4436bf277",
+      "label": "fddfee6 (28.11)",
+      "date": "2026-11-28T20:57:23+03:00",
+      "use": "Пресеты alt/alt3-5/alt8-13/exp/fake_tls_auto*/simple_fake*, новые youtube_ws/youtube_ws2/flowseal_alt14/flowseal_fake_tls_auto_alt4, lua/wssize-compensate.lua (с dis.frag_off) и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list"
     },
     {
       "id": "zapret2-next",
@@ -55,9 +66,9 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "a0b855a2852b95ba133396bd5aa3b4d35af2a18b",
+      "ref": "0a2c91fed32c47e283c738dd380ffe9dedd65915",
       "label": "v5.095",
-      "date": "2026-11-25T15:57:24Z",
+      "date": "2026-11-27T23:08:17+05:00",
       "use": "Кандидаты умного режима для Google (43-46 и Yt pos=1,host+2,midsld как 51), обновления списков исключений (Blizzard/OEM/DNS-тесты)"
     },
     {

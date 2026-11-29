@@ -4085,13 +4085,20 @@ _cat_resolve_blob_file() { # <token> -> prints resolved filename under $BLOBS_DI
   local tok="$1" cand=""
   case "$tok" in
     tls_google) cand="tls_clienthello_www_google_com.bin" ;;
+    tls_google2) cand="tls_clienthello_www_google_com_2.bin" ;;
+    tls_google3) cand="tls_clienthello_www_google_com_3.bin" ;;
     quic_google) cand="quic_initial_www_google_com.bin" ;;
+    quic_google2) cand="quic_initial_www_google_com_2.bin" ;;
+    quic_google3) cand="quic_initial_www_google_com_3.bin" ;;
+    quic_rutube) cand="quic_initial_rutube_ru.bin" ;;
     tls_max|tls_max_ru) cand="tls_clienthello_max_ru.bin" ;;
+    tls_sferum) cand="tls_clienthello_www_sferum_ru.bin" ;;
     tls_4pda) cand="tls_clienthello_4pda_to.bin" ;;
     tls_sochi) cand="tls_clienthello_sochi_park.bin" ;;
     tls_vk) cand="tls_clienthello_vk_com.bin" ;;
     quic_vk) cand="quic_initial_vk_com.bin" ;;
     quic_4pda) cand="quic_initial_4pda_to.bin" ;;
+    stun2) cand="stun2.bin" ;;
     zero256) cand="zero_256.bin" ;;
     zero64|fake_zero64) cand="legacy_zero64.bin" ;;
     discord_active) cand="ACTIVE_DISCORD_UDP.bin" ;;
