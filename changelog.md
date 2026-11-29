@@ -1,3 +1,17 @@
+### Изменения в v3.2.0:
+
+RU
+
+- Восстановлена корректная упаковка META-INF
+- Оптимизирован состав модуля
+- Исправлены ошибки WebUI
+
+EN
+
+- Restored META-INF packaging in installer and CI workflows
+- Trimmed module footprint
+- Fixed WebUI errors
+
 ### Изменения в v3.1.5:
 
 RU
