@@ -144,7 +144,7 @@ do
 	check(#sent == 2 and sent[2].seq == 1005 and (sent[1].payload .. sent[2].payload) == orig_payload,
 		"delayed callback transmits part2 at exact seq 1005 restoring full payload")
 
-	rawsend_dissect_ipfrag, timer_set, resolve_pos, rawsend_opts, rawsend_opts_base, reconstruct_opts, apply_ip_id, desync_timer_name, l3l4_extra_len = unpack(keep)
+	rawsend_dissect_ipfrag, timer_set, resolve_pos, rawsend_opts, rawsend_opts_base, reconstruct_opts, apply_ip_id, desync_timer_name, l3l4_extra_len = unpack(keep, 1, 9)
 end
 
 -- Pure-Lua SHA-256 test oracle (used ONLY if running under vanilla luajit without nfqws2 C hash()).
@@ -280,59 +280,72 @@ do
 	if restore_crypto then restore_crypto() end
 end
 
-section "Wave 3 regressions (tls_mod_shim nil guard, standalone multi-pkt, z2k_bytes_to_string)"
+section("Wave 3 regressions (tls_mod_shim nil guard, standalone multi-pkt, z2k_bytes_to_string)")
 do
 	local saved_tls_mod_shim = tls_mod_shim
 	local saved_rawsend_seg = rawsend_payload_segmented
+	local saved_rawsend_ipfrag = rawsend_dissect_ipfrag
 	local saved_rawsend_opts = rawsend_opts
 	local saved_rawsend_opts_base = rawsend_opts_base
-	local sent_log = {}
+	local saved_resolve_pos = resolve_pos
+	local saved_l3l4_extra = l3l4_extra_len
+	local saved_apply_ip_id = apply_ip_id
+	local saved_timer_set = timer_set
+	local sent_fake, sent_real, tls_mod_called = {}, {}, 0
 
-	tls_mod_shim = function() return nil end
-	rawsend_opts = function() return { rawsend = { repeats = 4 }, reconstruct = {}, fooling = { md5 = true } } end
-	rawsend_opts_base = function() return { rawsend = {}, reconstruct = {}, fooling = {} } end
+	tls_mod_shim = function() tls_mod_called = tls_mod_called + 1; return nil end
+	rawsend_opts = function() return { repeats = 4 } end
+	rawsend_opts_base = function() return {} end
 	rawsend_payload_segmented = function(desync, payload, pos, opts)
-		sent_log[#sent_log + 1] = { len = #payload, pos = pos, fooling = opts and opts.fooling }
+		sent_fake[#sent_fake + 1] = { len = #payload, pos = pos }
 		return true
 	end
+	rawsend_dissect_ipfrag = function(d, opts)
+		sent_real[#sent_real + 1] = { seq = d.tcp.th_seq, payload = d.payload }
+		return true
+	end
+	resolve_pos = function() return 6 end
+	l3l4_extra_len = function() return 0 end
+	apply_ip_id = function() end
+	timer_set = nil
 
 	local ch = build_test_ch("example.org", 0, false)
 	local d_tfs = {
 		outgoing = true,
 		l7payload = "tls_client_hello",
 		reasm_data = ch,
-		dis = { payload = ch, tcp = { th_flags = 0 } },
-		arg = { blob = "fake_default_tls", pos = "midsld", repeats = "3" }
+		fake_default_tls = ch,
+		func_instance = "tfs_wave3",
+		dis = { payload = ch, tcp = { th_flags = 0, th_seq = 1000 } },
+		arg = { blob = "fake_default_tls", tls_mod = "rnd", pos = "midsld", repeats = "3" }
 	}
 	local v = timed_fake_split(nil, d_tfs)
 	check(v == VERDICT_DROP, "timed_fake_split drops original after sending clean real ClientHello when tls_mod_shim is nil")
-	check(#sent_log == 1 and not (sent_log[1].fooling and sent_log[1].fooling.md5),
-		"nil tls_mod_shim sends zero fake packets and avoids fake fooling on real ClientHello")
+	check(tls_mod_called == 1 and #sent_fake == 0 and #sent_real == 2 and (sent_real[1].payload .. sent_real[2].payload) == ch,
+		"nil tls_mod_shim triggers shim, sends zero fake packets, and emits clean real ClientHello")
 
-	sent_log = {}
+	sent_fake = {}
+	local ch_big = build_test_ch("example.org", 16, true)
 	local d_apt = {
 		outgoing = true,
 		l7payload = "tls_client_hello",
-		reasm_data = string.rep("A", 1600),
-		dis = { payload = string.rep("A", 1600), tcp = { th_flags = 0 } },
-		arg = { mode = "tls_rec", seg = "600", send = "1" }
+		reasm_data = ch_big,
+		dis = { payload = string.sub(ch_big, 1, 20), tcp = { th_flags = 0 } },
+		arg = { mode = "sni_last" }
 	}
-	-- Even if mode does not alter length, force large multi-pkt send=nil standalone call (plan == nil)
-	local d_apt2 = {
-		outgoing = true,
-		l7payload = "http_req",
-		reasm_data = "GET / " .. string.rep("X-Pad: aaaaaaaaaa\r\n", 100) .. "Host: ex.com\r\n\r\n",
-		dis = { payload = "GET /", tcp = { th_flags = 0 } },
-		arg = { mode = "http_case" }
-	}
-	local v2 = apply_payload_transform(1, d_apt2)
-	check(v2 == VERDICT_DROP and #sent_log >= 1,
+	local v2 = tls_ext_reorder(1, d_apt)
+	check(v2 == VERDICT_DROP and #sent_fake == 1 and sent_fake[1].len == #ch_big,
 		"apply_payload_transform auto-sends standalone multi-pkt transformed payload when plan==nil")
 
 	tls_mod_shim = saved_tls_mod_shim
 	rawsend_payload_segmented = saved_rawsend_seg
+	rawsend_dissect_ipfrag = saved_rawsend_ipfrag
 	rawsend_opts = saved_rawsend_opts
 	rawsend_opts_base = saved_rawsend_opts_base
+	resolve_pos = saved_resolve_pos
+	l3l4_extra_len = saved_l3l4_extra
+	apply_ip_id = saved_apply_ip_id
+	timer_set = saved_timer_set
 end
 
 do
