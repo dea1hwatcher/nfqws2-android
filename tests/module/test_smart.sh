@@ -216,6 +216,13 @@ section "background learning opens one site at a time"
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 for a; do u="$a"; done
+# Do not count auxiliary GGC cluster discovery calls as a learned site probe
+# when random selection happens to pick googlevideo.com on a cold cache.
+case "$u" in
+  *redirector.googlevideo.com/*|*redirector.gvt1.com/*)
+    echo "127.0.0.1 => lax02s10"
+    exit 0 ;;
+esac
 echo "$u" >> "$MOCK_DIR/curl.urls"
 printf '\nHTTP_CODE:101\n'
 exit 0
