@@ -12,7 +12,7 @@ let smartBenchResults = {}, smartBenchBest = null, smartBenchBadgeText = '';
 const isSmartMode = () => (typeof S !== 'undefined' && S.smart == 1) || (typeof currentStrategy !== 'undefined' ? currentStrategy === 'smart' : (SMS && SMS.active == 1));
 
 const SMART_GROUPS = [
-  ['tls', 'Сайты (TLS)', ['tls', 'tls_cf', 'tls_16', 'tls_as']],
+  ['tls', 'Сайты (TLS)', ['tls', 'tls_cf', 'tls_16', 'tls_as', 'tls_meta']],
   ['google', 'Google и YouTube', ['google']],
   ['quic', 'QUIC', ['quic', 'quic_16']]
 ];
@@ -22,6 +22,7 @@ const SMART_SLOT_TITLE = {
   tls_cf: 'Сайты за Cloudflare',
   tls_16: 'Хостинги и CDN (обрыв на 16 КБ)',
   tls_as: 'Хостинги: Contabo, Frantech и другие',
+  tls_meta: 'Meta (Instagram, Facebook)',
   google: 'Google и YouTube',
   quic: 'QUIC',
   quic_16: 'QUIC на хостингах и CDN'

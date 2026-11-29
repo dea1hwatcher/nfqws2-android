@@ -644,6 +644,7 @@ EN = {
   "Сайты за Cloudflare": "Cloudflare sites",
   "Хостинги и CDN (обрыв на 16 КБ)": "Hostings & CDN (16 KB drop)",
   "Хостинги: Contabo, Frantech и другие": "Hostings: Contabo, Frantech & others",
+  "Meta (Instagram, Facebook)": "Meta (Instagram, Facebook)",
   "QUIC на хостингах и CDN": "QUIC on hostings & CDN",
   "Не удалось применить": "Failed to apply",
   "Фоновое обучение": "Background training",

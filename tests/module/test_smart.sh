@@ -401,12 +401,25 @@ assert_contains "$(grep -o 'slot=tls:pass=14:base=[0-9,-]*:first=[0-9]*' "$REPO_
 assert_contains "$(grep 'strategy=35' "$REPO_DIR/strategies/smart.conf" | grep 'fake:blob=tls_clienthello')" "tcp_ts=-600000" "eduncey #4: the fake ClientHello is fooled too"
 
 section "CircumVolve smart.conf integration and version bump"
-assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=29" "SMART_CONF_VER bumped to 29"
+assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=30" "SMART_CONF_VER bumped to 30"
 assert_contains "$(grep '^#@bench-quic' "$REPO_DIR/strategies/smart.conf")" "6-11" "smart.conf defines #@bench-quic including 9-11"
 assert_contains "$(grep -A6 '^NFQWS_BASE_ARGS=' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "z2k-circumvolve.lua" "loads z2k-circumvolve.lua in NFQWS_BASE_ARGS"
 assert_contains "$(grep -A6 '^NFQWS_BASE_ARGS=' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "z2k-quic-crypto.lua" "loads z2k-quic-crypto.lua in NFQWS_BASE_ARGS"
 assert_contains "$(grep '^#@tls 57 ' "$REPO_DIR/strategies/smart.conf")" "ext_reorder" "TLS variant 57 uses ext_reorder"
 assert_contains "$(grep '^#@quic 11 ' "$REPO_DIR/strategies/smart.conf")" "crypto_split_pkt" "QUIC variant 11 uses crypto_split_pkt"
+
+section "Meta domains exclude unfooled tcp_seq=10000 fake"
+mi=$(printf '%s\n' "$prof" | grep -n 'slot=tls_meta:' | cut -d: -f1)
+b16i=$(printf '%s\n' "$prof" | grep -n 'ARGS_BLOCK16' | head -n 1 | cut -d: -f1)
+asi=$(printf '%s\n' "$prof" | grep -n 'ipset_as\.list' | head -n 1 | cut -d: -f1)
+meta_prof=$(printf '%s\n' "$prof" | grep 'slot=tls_meta:')
+assert_contains "$meta_prof" "--hostlist-domains=instagram.com,cdninstagram.com,fbcdn.net,facebook.com,facebook.net,fbsbx.com" "Meta profile covers instagram/facebook/fbcdn domains"
+assert_contains "$meta_prof" "--filter-l7=tls,http" "Meta profile restricts L7 to TLS and HTTP"
+assert_contains "$meta_prof" '$SMART_TLS_META' "Meta profile uses SMART_TLS_META"
+[ -n "$mi" ] && [ "${mi:-99}" -lt "${b16i:-0}" ] && [ "${mi:-99}" -lt "${asi:-0}" ] && _ok "Meta profile precedes ipset.list and ipset_as.list ($mi < $b16i, $asi)" || _fail "Meta profile order wrong: meta=$mi block16=$b16i as=$asi"
+smart_meta_expanded=$(CONFDIR=/tmp LISTS_DIR=/tmp LUA_DIR=/tmp BLOBS_DIR=/tmp LOG_DIR=/tmp sh -c '. "$1" >/dev/null 2>&1; printf "%s" "$SMART_TLS_META"' _ "$REPO_DIR/strategies/smart.conf")
+assert_not_contains "$smart_meta_expanded" "tcp_seq=10000:" "SMART_TLS_META omits the unfooled tcp_seq=10000 fake from strategy=1"
+assert_contains "$smart_meta_expanded" "multisplit:pos=1,midsld:seqovl=1:seqovl_pattern=tls_clienthello:tcp_ts_up:strategy=1" "SMART_TLS_META preserves safe multisplit for strategy=1"
 
 if [ -x "${NFQWS2_TEST_BIN:-}" ]; then
   section "the orchestrator itself (inside nfqws2)"
