@@ -54,21 +54,42 @@ for (const { name, code } of jsFiles) {
   let depth = 0;
   let currentFn = null;
   let fnDepth = 0;
+  let fnStartIdx = 0;
+  let fnEndIdx = 0;
+
+  const findBlockEnd = (startLineIdx) => {
+    let d = 0;
+    let started = false;
+    for (let j = startLineIdx; j < lines.length; j++) {
+      const st = lines[j].replace(/'[^']*'|"[^"]*"|\/\/.*$/g, '');
+      for (const ch of st) {
+        if (ch === '{') { d++; started = true; }
+        else if (ch === '}' && d > 0) d--;
+      }
+      if (started && d === 0) return j;
+    }
+    return lines.length - 1;
+  };
 
   lines.forEach((line, idx) => {
     const trimmed = line.trim();
-    const fnMatch = trimmed.match(/^(?:async\s+)?function\s+([a-zA-Z0-9_]+)/);
+    const fnMatch = trimmed.match(/^(?:async\s+)?function\s+([a-zA-Z0-9_]+)/)
+      || trimmed.match(/^(?:const|let|var)\s+([a-zA-Z0-9_]+)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[a-zA-Z0-9_]+)\s*=>\s*\{/)
+      || trimmed.match(/^([a-zA-Z0-9_]+)\s*:\s*(?:async\s+)?function\s*\(/);
     if (fnMatch && depth === 0) {
       currentFn = fnMatch[1];
       fnDepth = depth;
+      fnStartIdx = idx;
+      fnEndIdx = findBlockEnd(idx);
     }
 
     if (line.includes('addEventListener') && !trimmed.startsWith('//')) {
       totalListeners++;
-      // Flag listeners added inside multi-line render/draw/update/show/tick/load callbacks without cleanup
-      const isRenderFn = /^(render|draw|update|show|tick|load|on)/i.test(currentFn || '');
+      // Flag listeners added inside render/draw/update/show/tick/load callbacks without local cleanup
+      const isRenderFn = /^(render|draw|update|show|tick|load)/i.test(currentFn || '');
       const hasOnce = line.includes('{once: true}') || line.includes('{ once: true }');
-      const hasRemove = code.includes('removeEventListener');
+      const fnBody = currentFn ? lines.slice(fnStartIdx, fnEndIdx + 1).join('\n') : code;
+      const hasRemove = fnBody.includes('removeEventListener');
       if (isRenderFn && !hasOnce && !hasRemove) {
         dynamicListenersWithoutCleanup++;
         fail(`${name}:${idx + 1} - dynamic addEventListener inside ${currentFn}() without clear removal or once flag`);

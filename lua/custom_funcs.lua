@@ -2151,11 +2151,11 @@ function discord_ecn_exploit(ctx, desync)
             -- Transmit in reverse order (disorder)
             DLOG("discord_ecn_exploit: sending disorder with ECN, part2 first")
             if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
-            if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_DROP end
+            if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
         else
             DLOG("discord_ecn_exploit: sending split with ECN")
             if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
-            if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_DROP end
+            if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
         end
     else
         -- Unfragmented transmission with ECN marking
@@ -2166,7 +2166,7 @@ function discord_ecn_exploit(ctx, desync)
     end
 
     replay_drop_set(desync)
-    return VERDICT_DROP
+    return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
 end
 
 
@@ -2246,9 +2246,8 @@ function discord_timestamp_travel(ctx, desync)
                 local b1, b2, b3, b4 = string.byte(opt.data, 1, 4)
                 local current_ts = b1 * 16777216 + b2 * 65536 + b3 * 256 + b4
 
-                -- Decrement timestamp into the past
-                local new_ts = current_ts - time_offset
-                if new_ts < 0 then new_ts = 0 end
+                -- Decrement timestamp into the past (32-bit wrap-around per RFC 7323)
+                local new_ts = (current_ts - time_offset) % 4294967296
 
                 -- Repack modified TSval
                 local new_tsval = string.char(
@@ -2294,7 +2293,7 @@ function discord_timestamp_travel(ctx, desync)
 
         DLOG("discord_timestamp_travel: sending split with time-traveled timestamp")
         if not rawsend_dissect(pkt1, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
-        if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_DROP end
+        if not rawsend_dissect(pkt2, opts.rawsend, opts.reconstruct) then return VERDICT_PASS end
     else
         -- Full packet with past timestamp
         local pkt = deepcopy(desync.dis)
@@ -2304,7 +2303,7 @@ function discord_timestamp_travel(ctx, desync)
     end
 
     replay_drop_set(desync)
-    return VERDICT_DROP
+    return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
 end
 
 
@@ -2509,7 +2508,7 @@ function discord_ultimate_combo(ctx, desync)
     apply_combo_mods(pkt2, true)
 
     DLOG("discord_ultimate_combo: sending part2 (disorder) len="..#part2.." seq_offset="..#part1)
-    if not rawsend_dissect(pkt2, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_DROP end
+    if not rawsend_dissect(pkt2, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_PASS end
 
     -- Segment 1 (head): send LAST
     local pkt1 = deepcopy(desync.dis)
@@ -2518,10 +2517,10 @@ function discord_ultimate_combo(ctx, desync)
     apply_combo_mods(pkt1, false)  -- First segment without ECN for diversity
 
     DLOG("discord_ultimate_combo: sending part1 (disorder) len="..#part1.." seq_offset=0")
-    if not rawsend_dissect(pkt1, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_DROP end
+    if not rawsend_dissect(pkt1, opts_real.rawsend, opts_real.reconstruct) then return VERDICT_PASS end
 
     replay_drop_set(desync)
-    return VERDICT_DROP
+    return desync.arg.nodrop and VERDICT_PASS or VERDICT_DROP
 end
 
 
@@ -2570,11 +2569,11 @@ end
 -- Transmitted in list sequence with configured delays.
 local function slowsplit_send(desync, base_seq, parts, delay, first, tname)
 	local send_opts = {
-		rawsend = rawsend_opts(desync),
-		reconstruct = reconstruct_opts(desync),
+		rawsend = rawsend_opts_base(desync),
+		reconstruct = {},
 		ipfrag = desync.arg,
 		ipid = desync.arg,
-		fooling = desync.arg
+		fooling = { tcp_ts_up = desync.arg.tcp_ts_up }
 	}
 	for n, p in ipairs(parts) do
 		local dis = deepcopy(desync.dis)

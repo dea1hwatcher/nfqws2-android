@@ -377,9 +377,10 @@ lint_config() { # <conffile>
     function warn(where, msg) { print "warn\t" where "\t" msg }
     function info(where, msg) { print "info\t" where "\t" msg }
     function flush() {
-      if (pidx == 0 && !pdesync && !pfilter) return
+      if (pidx == 0 && !pdesync && !pfilter && !ptarget) return
       if (pdesync == 0) warn("профиль " pidx, "нет ни одного --lua-desync: перехватывает трафик, но ничего не делает")
       if (!pfilter) warn("профиль " pidx, "нет фильтров --filter-tcp/udp/l7: подходит для любого трафика")
+      pnofilter[pidx] = (!pfilter && !ptarget)
       if (pstrats > 0) {
         # inert tags are a note, not a fault: presets keep them as a reminder of
         # the variant pairing they came from
@@ -392,7 +393,7 @@ lint_config() { # <conffile>
         if (bad != "") err("профиль " pidx, "номера strategy должны идти подряд с 1, нет:" bad)
         split("", seen); bad = ""
       }
-      pdesync = 0; pfilter = 0; pstrats = 0; porch = 0
+      pdesync = 0; pfilter = 0; ptarget = 0; pstrats = 0; porch = 0
     }
     END {
       # trailing tokens always form a profile
@@ -403,6 +404,7 @@ lint_config() { # <conffile>
         if (tok == "") continue
         if (tok == "--new") { flush(); pidx++; continue }
         if (tok ~ /^--filter-(tcp|udp|l7|icmp|ipp)/) { pfilter = 1; continue }
+        if (tok ~ /^--(hostlist|hostlist-domains|hostlist-exclude|ipset|ipset-ip|ipset-exclude)=/) { ptarget = 1; continue }
         if (tok ~ /^--lua-desync=/) {
           inst = substr(tok, 14)
           fn = inst; sub(/:.*/, "", fn)
@@ -457,6 +459,10 @@ lint_config() { # <conffile>
         if (tok ~ /^--lua-desync=(circular|learn)/) porch = 1
       }
       flush()
+      for (fi = 1; fi < pidx; fi++) {
+        if (pnofilter[fi])
+          warn("профиль " fi, "стоит не последним и не имеет фильтров (--filter-*/hostlist/ipset) — делает следующие профили недостижимыми")
+      }
       if (errors > 0) exit 1
     }' "$d/catalog"
   lint_rc=$?
@@ -686,6 +692,7 @@ cmd_doctor() {
     else
       row info hotspot "$(M 'обход для точки доступа включен' 'hotspot bypass enabled')"
     fi
+    row info hotspot_ts "$(M 'раздача Windows: автофолбэк при отсутствии TCP TS активен (или включите в Windows: netsh interface tcp set global timestamps=enabled)' 'Windows hotspot: automatic non-TS fallback active (or run: netsh interface tcp set global timestamps=enabled)')"
   else
     row info hotspot "$(M 'обход для точки доступа выключен' 'hotspot bypass disabled')"
   fi
@@ -2507,7 +2514,10 @@ cmd_smart_import_b64() { # <base64 file data> -> added host count
   smart_valid_net "$net" || { echo "$(M 'Сеть ещё не определена — подключитесь к сети' 'The network is not known yet — connect first')" >&2; return 1; }
   mkdir -p "$SMART_DIR" "$STATE_DIR" || return 1
   src="$STATE_DIR/smart_import.$$"; f="$SMART_DIR/$net.tsv"; tmp="$f.imp.$$"
-  b64d "$1" | tr -d '\r' > "$src"
+  raw="$STATE_DIR/smart_import_raw.$$"
+  if ! b64d "$1" > "$raw"; then rm -f "$raw"; echo "Invalid base64" >&2; return 1; fi
+  tr -d '\r' < "$raw" > "$src"
+  rm -f "$raw"
   case "$(head -n 1 "$src")" in
     '#v4'*) ;;
     '#v2'*|'#v3'*)
@@ -2821,6 +2831,10 @@ cmd_smart_bench() {
     # Collateral-damage gate: verify a control domain does not break under winning candidates.
     local collateral_fail=0
     local col_host="${BENCH_COLLATERAL_HOST-example.com}"
+    local col_proto="$proto"
+    if [ "$proto" = "4" ] && [ -z "${BENCH_COLLATERAL_HOST:-}" ]; then
+      col_proto=3
+    fi
     if [ "$ok_cnt" -gt 0 ] && [ -n "$col_host" ] && [ "$col_host" != "-" ]; then
       col_host=$(printf '%s' "$col_host" | tr 'A-Z' 'a-z' | sed 's#^[a-z]*://##; s#/.*##; s/:[0-9]*$//; s/^www\.//')
       case " $targets " in
@@ -2831,7 +2845,8 @@ cmd_smart_bench() {
           printf '%s %s %s\n' "$col_host" "$v" "$col_ts" > "$STATE_DIR/smart_bench.0"
           local col_res
           local col_st
-          col_res=$(probe_attempt "$kind" "$bin" "$col_host" "$proto")
+          col_res=$(probe_attempt "$kind" "$bin" "$col_host" "$col_proto")
+          rm -f "$STATE_DIR/smart_bench.0"
           col_st="${col_res%% *}"
           if [ "$col_st" != "ok" ]; then
             collateral_fail=1
@@ -4510,7 +4525,10 @@ case "$1" in
 
   get-conf) cat "$CONFFILE" ;;
   save-conf-b64)
-    t="$STATE_DIR/save.$$.tmp"; b64d "$2" | tr -d '\r' > "$t"
+    t="$STATE_DIR/save.$$.tmp"
+    if ! b64d "$2" > "$t.raw"; then echo "Некорректный base64" >&2; rm -f "$t.raw" "$t"; exit 1; fi
+    tr -d '\r' < "$t.raw" > "$t"
+    rm -f "$t.raw"
     if [ ! -s "$t" ]; then echo "Пустой конфиг" >&2; rm -f "$t"; exit 1; fi
     if err=$(validate_conf_file "$t" 2>&1); then
       cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null; mv -f "$t" "$CONFFILE"; chmod 0644 "$CONFFILE"; echo OK; need_restart_note
@@ -4536,16 +4554,21 @@ case "$1" in
     case "$n" in default|'') echo "Стандартную стратегию редактируйте во вкладке «Конфиг»" >&2; exit 1 ;; esac
     strategy_name_ok "${n#imp:}" || { echo "Некорректное имя" >&2; exit 1; }
     strategy_file "$n" >/dev/null || { echo "Стратегия не найдена" >&2; exit 1; }
-    b64d "$3" | tr -d '\r' > "$t"
+    if ! b64d "$3" > "$t.raw"; then echo "Некорректный base64" >&2; rm -f "$t.raw" "$t"; exit 1; fi
+    tr -d '\r' < "$t.raw" > "$t"
+    rm -f "$t.raw"
     [ -s "$t" ] || { echo "Пустая стратегия" >&2; rm -f "$t"; exit 1; }
     if ! err=$(validate_conf "$t" 2>&1); then echo "Стратегия отклонена: $err" >&2; rm -f "$t"; exit 1; fi
     test_conf="$STATE_DIR/strat_test.$$.tmp"
-    if merge_user_keys "$t" "$CONFFILE" > "$test_conf" 2>/dev/null; then
-      if ! err=$(validate_conf_file "$test_conf" 2>&1); then
-        echo "Стратегия отклонена: $err" >&2
-        rm -f "$t" "$test_conf"
-        exit 1
-      fi
+    if ! merge_user_keys "$t" "$CONFFILE" > "$test_conf" 2>/dev/null; then
+      echo "Стратегия отклонена: ошибка слияния конфига" >&2
+      rm -f "$t" "$test_conf"
+      exit 1
+    fi
+    if ! err=$(validate_conf_file "$test_conf" 2>&1); then
+      echo "Стратегия отклонена: $err" >&2
+      rm -f "$t" "$test_conf"
+      exit 1
     fi
     rm -f "$test_conf"
     case "$n" in
@@ -4614,6 +4637,10 @@ case "$1" in
     b64_data="$5"
     case "$chunk_idx" in ''|*[!0-9]*) echo "Некорректный номер чанка: $chunk_idx" >&2; exit 1 ;; esac
     case "$total_chunks" in ''|*[!0-9]*) echo "Некорректное число чанков: $total_chunks" >&2; exit 1 ;; esac
+    if [ "$chunk_idx" -lt 1 ] || [ "$total_chunks" -lt 1 ]; then
+      echo "Номер и число чанков должны быть >= 1 ($chunk_idx/$total_chunks)" >&2
+      exit 1
+    fi
     tmp="$f.chunk_tmp"
     trap 'rm -f "$tmp" "$tmp.part.$$"' INT TERM
     if ! b64d "$b64_data" > "$tmp.part.$$"; then
@@ -4695,7 +4722,7 @@ case "$1" in
 
   set)
     case "$2" in
-      BLOCK_QUIC|AUTOSTART|WATCHDOG|IPV6_ENABLED|NAT_FIX|LOG_LEVEL|WAKELOCK|HOME_WIFI|ENABLE_HOTSPOT|NET_STRATEGY|VPN_PAUSE|META_QUIC_REJECT|CALLS_BYPASS|TCP_MSS_CLAMP|WL_PAUSE|SMART_LEARN|CPU_AFFINITY) case "$3" in 0|1) ;; *) echo "Допустимо 0 или 1" >&2; exit 1 ;; esac ;;
+      BLOCK_QUIC|AUTOSTART|WATCHDOG|IPV6_ENABLED|NAT_FIX|LOG_LEVEL|WAKELOCK|HOME_WIFI|ENABLE_HOTSPOT|NET_STRATEGY|VPN_PAUSE|META_QUIC_REJECT|CALLS_BYPASS|TCP_MSS_CLAMP|WL_PAUSE|SMART_LEARN|CPU_AFFINITY|FILTER_TTL_ICMP) case "$3" in 0|1) ;; *) echo "Допустимо 0 или 1" >&2; exit 1 ;; esac ;;
       PKT_LIMIT_OUT|PKT_LIMIT_IN) case "$3" in [1-9]|1[0-5]) ;; *) echo "Допустимо 1..15" >&2; exit 1 ;; esac ;;
       APP_MODE) case "$3" in off|include|exclude) ;; *) echo "off|include|exclude" >&2; exit 1 ;; esac ;;
       *) echo "Параметр $2 нельзя менять этой командой" >&2; exit 1 ;;
@@ -4707,7 +4734,7 @@ case "$1" in
       HOME_WIFI|WATCHDOG|VPN_PAUSE) sh "$SERVICE" home_check >/dev/null 2>&1 ;;
       WL_PAUSE) [ "$3" = 0 ] && rm -f "$WL_FILE"; sh "$SERVICE" home_check >/dev/null 2>&1 ;;
       SMART_LEARN) ;;
-      ENABLE_HOTSPOT|TCP_MSS_CLAMP)
+      ENABLE_HOTSPOT|TCP_MSS_CLAMP|FILTER_TTL_ICMP)
         load_conf >/dev/null 2>&1
         # firewall_apply on a stopped service leaves NFQUEUE jumps (and the
         # Meta QUIC reject) behind with no listener; the next start applies them

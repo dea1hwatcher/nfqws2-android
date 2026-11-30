@@ -49,6 +49,9 @@ assert_rc()       { if [ "$1" = "$2" ]; then _ok "$3"; else _fail "$3 -- expecte
 assert_ge() { # actual min label
   if [ "$1" -ge "$2" ] 2>/dev/null; then _ok "$3"; else _fail "$3 -- $1 is below $2"; fi
 }
+assert_lt() { # actual max label
+  if [ "$1" -lt "$2" ] 2>/dev/null; then _ok "$3"; else _fail "$3 -- $1 is not below $2"; fi
+}
 
 harness_summary() {
   printf '\n%s\n' "----------------------------------------"

@@ -134,6 +134,15 @@ assert_contains "$ctl_out" 'CALLS_BYPASS="1"' "CALLS_BYPASS is written to the co
 ctl set CALLS_BYPASS 2
 assert_rc 1 "$ctl_rc" "CALLS_BYPASS rejects 2"
 
+ctl set FILTER_TTL_ICMP 0
+assert_rc 0 "$ctl_rc" "FILTER_TTL_ICMP accepts 0"
+ctl get-conf
+assert_contains "$ctl_out" 'FILTER_TTL_ICMP="0"' "FILTER_TTL_ICMP is written to the config"
+ctl set FILTER_TTL_ICMP 2
+assert_rc 1 "$ctl_rc" "FILTER_TTL_ICMP rejects 2"
+ctl set FILTER_TTL_ICMP 1
+assert_rc 0 "$ctl_rc" "FILTER_TTL_ICMP accepts 1"
+
 ctl set BLOCK_QUIC 1
 assert_rc 0 "$ctl_rc" "BLOCK_QUIC accepts 1"
 ctl get-conf
@@ -672,9 +681,18 @@ assert_not_contains "$ctl_out" "warn" "and no warnings"
 ctl lint "$MODDIR/strategies/smart.conf"
 assert_rc 0 "$ctl_rc" "the smart config passes lint"
 
+catchall_conf="$SANDBOX/lint-catchall.conf"
+cat > "$catchall_conf" <<EOF
+NFQWS_BASE_ARGS="--lua-init=@\$LUA_DIR/zapret-lib.lua --lua-init=@\$LUA_DIR/zapret-antidpi.lua"
+NFQWS_ARGS="--payload=all --lua-desync=pass --new --filter-tcp=443 --filter-l7=tls --lua-desync=pass"
+EOF
+ctl lint "$catchall_conf"
+assert_contains "$ctl_out" "делает следующие профили недостижимыми" "non-last catch-all profile warns about unreachable later profiles"
+
 # the doctor shows the same result as a row
 ctl doctor
 assert_contains "$ctl_out" "конфиг без замечаний" "doctor reports a clean config"
+assert_contains "$ctl_out" "hotspot_ts" "doctor reports hotspot TCP timestamp fallback status"
 
 # ── lint-lists ───────────────────────────────────────────────────────────────
 section "lint-lists: entries the engine would ignore"
@@ -874,6 +892,16 @@ assert_eq "2" "$ctl_out" "user list has 2 lines"
 ctl get-list-chunk user 1 1
 assert_rc 0 "$ctl_rc" "get-list-chunk succeeds"
 assert_contains "$ctl_out" "chunk1.com" "offset 1 limit 1 returns first line"
+
+ctl save-list-chunk-b64 user 0 2 "$(b64 'bad.com
+')"
+assert_rc 1 "$ctl_rc" "save-list-chunk-b64 rejects chunk_idx=0"
+assert_contains "$ctl_out" ">= 1" "save-list-chunk-b64 explains chunk_idx=0 rejection"
+
+ctl save-list-chunk-b64 user 1 0 "$(b64 'bad.com
+')"
+assert_rc 1 "$ctl_rc" "save-list-chunk-b64 rejects total_chunks=0"
+assert_contains "$ctl_out" ">= 1" "save-list-chunk-b64 explains total_chunks=0 rejection"
 
 # ── check-domain ──────────────────────────────────────────────────────────────
 section "check-domain"

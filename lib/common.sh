@@ -56,6 +56,8 @@ MARK_PROCESSED="0x40000000/0x40000000"
 # NAT fix: the packet mark is cleared in mangle before nat runs, so the fact
 # "this connection was desynced" has to be saved to the connmark (bit 31)
 MARK_RENAT="0x80000000/0x80000000"
+# Drop incoming ICMP Time Exceeded caused by low-TTL fake packets (bit 20)
+MARK_TTL_ICMP="0x00100000/0x00100000"
 
 IPT_GROUP_POST="nfqws_post"
 IPT_GROUP_PRE="nfqws_pre"
@@ -127,6 +129,7 @@ set_defaults() {
   : "${WL_PAUSE:=0}"
   : "${SMART_LEARN:=1}"
   : "${CPU_AFFINITY:=1}"
+  : "${FILTER_TTL_ICMP:=1}"
 }
 
 log_msg() {
@@ -1660,6 +1663,64 @@ _fw_batch_cmd() {
   return 1
 }
 
+_fw_hook_exec() {
+  local use_exec="$1"
+  shift
+  if [ "$use_exec" = "1" ]; then
+    ipt_exec "$@"
+  else
+    local cmd="$1"
+    shift
+    "$cmd" -w "$@"
+  fi
+}
+
+_fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
+  local CMD="$1"
+  local use_exec="${2:-0}"
+  local post_pos=1
+  local pre_pos=1
+  local post_next
+  if "$CMD" -w -t mangle -C POSTROUTING -j "$BENCH_CHAIN_OUT" 2>/dev/null; then
+    post_pos=2
+  fi
+  if "$CMD" -w -t mangle -C PREROUTING -j "$BENCH_CHAIN_IN" 2>/dev/null; then
+    pre_pos=2
+  fi
+  while "$CMD" -w -t mangle -D POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_TTL_ICMP" 2>/dev/null; do :; done
+  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
+
+  post_next=$((post_pos + 1))
+  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
+  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
+  if [ "$use_exec" = "1" ] && [ "$ENABLE_HOTSPOT" = "1" ]; then
+    if ! ipt_exec "$CMD" -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null; then
+      ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD"
+    fi
+  fi
+  if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
+    if _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_next" -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null; then
+      post_next=$((post_next + 1))
+    fi
+    if [ "$use_exec" = "1" ]; then
+      if ! ipt_exec "$CMD" -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null; then
+        ipt_exec "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
+      fi
+    else
+      "$CMD" -w -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
+    fi
+  fi
+  if [ "$FILTER_TTL_ICMP" = "1" ]; then
+    if _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_next" -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_TTL_ICMP" 2>/dev/null; then
+      post_next=$((post_next + 1))
+    fi
+  fi
+  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_next" -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
+}
+
 _firewall_start_restore() {
   local CMD="$1" rules
   [ -n "$FW_RESTORE_DIR" ] || FW_RESTORE_DIR="$STATE_DIR/firewall-restore"
@@ -1702,47 +1763,6 @@ _firewall_start_restore() {
   ipt_restore_exec "$CMD" "$rules"
   rc=$?
   rm -f "$rules"
-
-_fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
-  local CMD="$1" use_exec="${2:-0}" post_pos=1 pre_pos=1
-  if "$CMD" -w -t mangle -C POSTROUTING -j "$BENCH_CHAIN_OUT" 2>/dev/null; then
-    post_pos=2
-  fi
-  if "$CMD" -w -t mangle -C PREROUTING -j "$BENCH_CHAIN_IN" 2>/dev/null; then
-    pre_pos=2
-  fi
-  while "$CMD" -w -t mangle -D POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null; do :; done
-  while "$CMD" -w -t mangle -D PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null; do :; done
-  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null; do :; done
-  while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
-
-  if [ "$use_exec" = "1" ]; then
-    ipt_exec "$CMD" -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
-    ipt_exec "$CMD" -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
-    if [ "$ENABLE_HOTSPOT" = "1" ]; then
-      ipt_exec "$CMD" -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null || \
-        ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD"
-    fi
-    if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
-      ipt_exec "$CMD" -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null || true
-      ipt_exec "$CMD" -t mangle -I POSTROUTING $((post_pos + 2)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
-      ipt_exec "$CMD" -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null || \
-        ipt_exec "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
-    else
-      ipt_exec "$CMD" -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
-    fi
-  else
-    "$CMD" -w -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
-    "$CMD" -w -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
-    if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
-      "$CMD" -w -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null || true
-      "$CMD" -w -t mangle -I POSTROUTING $((post_pos + 2)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
-      "$CMD" -w -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
-    else
-      "$CMD" -w -t mangle -I POSTROUTING $((post_pos + 1)) -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null || true
-    fi
-  fi
-}
 
   if [ "$rc" -eq 0 ]; then
     _fw_hook_main_chains "$CMD" 1
@@ -1906,6 +1926,18 @@ _firewall_start() {
     done
   fi
 
+  if [ "$FILTER_TTL_ICMP" = "1" ]; then
+    if [ "$REAL_CMD" = "ip6tables" ]; then
+      if has_ipt_feature "$REAL_CMD" -p ipv6-icmp -m icmp6 --icmpv6-type time-exceeded -j DROP; then
+        $CMD -w -t mangle -A $IPT_GROUP_PRE -p ipv6-icmp -m icmp6 --icmpv6-type time-exceeded -m connmark --mark "$MARK_TTL_ICMP" -j DROP
+      fi
+    else
+      if has_ipt_feature "$REAL_CMD" -p icmp -m icmp --icmp-type time-exceeded -j DROP; then
+        $CMD -w -t mangle -A $IPT_GROUP_PRE -p icmp -m icmp --icmp-type time-exceeded -m connmark --mark "$MARK_TTL_ICMP" -j DROP
+      fi
+    fi
+  fi
+
   local app_rc=0
   app_rules "$CMD" || app_rc=$?
   if [ "$app_rc" -eq 1 ] && [ "$CMD" = "_fw_batch_cmd" ]; then
@@ -2020,6 +2052,7 @@ _firewall_stop_batch() { # <iptables|ip6tables>
 _firewall_stop() {
   local CMD="$1"
   while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_RENAT 2>/dev/null; do :; done
+  while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_TTL_ICMP 2>/dev/null; do :; done
   while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
   _firewall_stop_batch "$CMD" && return 0
   while $CMD -w -t mangle -D POSTROUTING -j $IPT_GROUP_POST 2>/dev/null; do :; done
@@ -2270,6 +2303,7 @@ firewall_any_active() {
     command -v "$c" >/dev/null 2>&1 || continue
     "$c" -w -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null && return 0
     "$c" -w -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null && return 0
+    "$c" -w -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_TTL_ICMP" 2>/dev/null && return 0
     "$c" -w -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null && return 0
     "$c" -w -t mangle -C PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null && return 0
     "$c" -w -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null && return 0
@@ -3071,7 +3105,7 @@ render_strategy() {
 
 # Module settings (same across strategies) are carried over whole from the live
 # config on strategy change/reset. NFQWS_EXTRA_ARGS only for standard $MODE_* refs.
-USER_KEYS="META_QUIC_REJECT CALLS_BYPASS TCP_MSS_CLAMP IPV6_ENABLED TCP_PORTS UDP_PORTS NFQUEUE_NUM PKT_LIMIT_OUT PKT_LIMIT_IN BLOCK_QUIC NAT_FIX APP_MODE AUTOSTART WATCHDOG NFQWS_USER LOG_LEVEL LOG_MAX_KB WAKELOCK HOME_WIFI ENABLE_HOTSPOT NET_STRATEGY VPN_PAUSE AUTO_PORTS WL_PAUSE SMART_LEARN CPU_AFFINITY NFQWS_EXTRA_ARGS"
+USER_KEYS="META_QUIC_REJECT CALLS_BYPASS TCP_MSS_CLAMP FILTER_TTL_ICMP IPV6_ENABLED TCP_PORTS UDP_PORTS NFQUEUE_NUM PKT_LIMIT_OUT PKT_LIMIT_IN BLOCK_QUIC NAT_FIX APP_MODE AUTOSTART WATCHDOG NFQWS_USER LOG_LEVEL LOG_MAX_KB WAKELOCK HOME_WIFI ENABLE_HOTSPOT NET_STRATEGY VPN_PAUSE AUTO_PORTS WL_PAUSE SMART_LEARN CPU_AFFINITY NFQWS_EXTRA_ARGS"
 merge_user_keys() { # <generated config> <settings source config>  -> stdout
   awk -v keys=" $USER_KEYS " -v src="$2" '
     function quotes(str,   t) { t = str; return gsub(/"/, "", t) }

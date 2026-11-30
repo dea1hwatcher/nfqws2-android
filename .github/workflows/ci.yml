@@ -46,7 +46,8 @@ jobs:
         run: |
           zip -q -r -9 -X nfqws2-android.zip \
             module.prop icon.png customize.sh post-fs-data.sh service.sh action.sh boot-completed.sh uninstall.sh README.md README_EN.md LICENSE changelog.md \
-            META-INF bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot
+            META-INF bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot \
+            -x 'lua/zapret-tests.lua'
 
       - name: Verify module packages
         run: |

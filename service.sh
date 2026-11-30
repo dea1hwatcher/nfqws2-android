@@ -144,12 +144,6 @@ start() {
       wait_for_process "$op" down 8
     done
     export Z2K_ORCHESTRA_FILE="$ORCHESTRA_MEMORY_FILE"
-    export Z2K_TCP16_ASN="$STATE_DIR/tcp16_asn.txt"
-    export Z2K_TCP16_NETS="$STATE_DIR/tcp16_nets.txt"
-    export Z2K_TCP16_SNI="$STATE_DIR/tcp16_sni.txt"
-    export Z2K_SNI_PIN="$LISTS_DIR/sni_wl_pin.txt"
-    export Z2K_STATE_DIR_OVERRIDE="$STATE_DIR/autocircular"
-    export Z2K_AUTOCIRCULAR_FALLBACK_OVERRIDE="$STATE_DIR"
     cd "$MODDIR/bin" || return 1
     set -f
 
@@ -772,8 +766,9 @@ netwatch() {
         kill -TERM "$reader" 2>/dev/null
         wait "$reader" 2>/dev/null
         read -r up _ < /proc/uptime
-        if [ $(( ${up%.*} - started )) -lt 10 ]; then
-          sleep "$backoff"; [ "$backoff" -lt 60 ] && backoff=$((backoff * 2))
+        up="${up%.*}"
+        if [ -n "$up" ] && [ -n "${started:-}" ] && [ $(( up - started )) -lt 10 ]; then
+          sleep "$backoff"; if [ "$backoff" -lt 60 ]; then backoff=$((backoff * 2)); fi
         else backoff=2; fi
       fi
       rm -f "$fifo"; mkfifo "$fifo" 2>/dev/null || { sleep 60; continue; }
@@ -1019,8 +1014,8 @@ home_check() {
         @wl)  log_msg "Carrier whitelist active — bypass paused" ;;
         *)    log_msg "Home Wi-Fi «$want» — bypass paused" ;;
       esac
-      stop >/dev/null 2>&1
       printf '%s' "$want" > "$HOME_PAUSED_FILE"
+      stop >/dev/null 2>&1
       update_description paused "$want"
     elif [ -f "$HOME_PAUSED_FILE" ] && [ "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)" != "$want" ]; then
       printf '%s' "$want" > "$HOME_PAUSED_FILE"

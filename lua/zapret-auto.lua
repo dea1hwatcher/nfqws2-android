@@ -620,8 +620,11 @@ end
 
 local ORCHESTRA_MAX_LRU = 3000
 local orchestra_lru_keys = {}
+local orchestra_lru_first = 1
+local orchestra_lru_last = 0
 local orchestra_locked = {}
 local orchestra_blocked = {}
+local orchestra_mem_loaded = false
 
 local function orchestra_load_memory()
 	local mem_path = os.getenv("Z2K_ORCHESTRA_FILE") or "/data/adb/modules/nfqws2-android/state/orchestra_memory.json"
@@ -662,8 +665,6 @@ local function orchestra_load_memory()
 	end
 end
 
-orchestra_load_memory()
-
 -- zapret2 : In-memory host-level strategy rotation without restarting nfqws2
 -- arg : key - storage table key (default "live_auto")
 -- arg : max_fails - failure count threshold before rotation (default 2)
@@ -671,6 +672,10 @@ orchestra_load_memory()
 function live_fallback(ctx, desync)
 	orchestrate(ctx, desync)
 	if #desync.plan == 0 then return end
+	if not orchestra_mem_loaded then
+		orchestra_mem_loaded = true
+		orchestra_load_memory()
+	end
 
 	local rec, hostkey, askey = automate_host_record(desync)
 	if not rec then return end
@@ -679,16 +684,33 @@ function live_fallback(ctx, desync)
 		if not rec.lru_tracked then
 			-- the LRU entry remembers its own store: with several keys running,
 			-- eviction must drop the host from the map that actually owns it
-			table.insert(orchestra_lru_keys, { k = askey, h = hostkey })
+			orchestra_lru_last = orchestra_lru_last + 1
+			orchestra_lru_keys[orchestra_lru_last] = { k = askey, h = hostkey }
 			rec.lru_tracked = true
-			if #orchestra_lru_keys > ORCHESTRA_MAX_LRU then
-				local oldest = table.remove(orchestra_lru_keys, 1)
+			if (orchestra_lru_last - orchestra_lru_first + 1) > ORCHESTRA_MAX_LRU then
+				local oldest = orchestra_lru_keys[orchestra_lru_first]
+				orchestra_lru_keys[orchestra_lru_first] = nil
+				orchestra_lru_first = orchestra_lru_first + 1
 				local owner = oldest and autostate and autostate[oldest.k]
 				if owner and not orchestra_locked[oldest.h] then
 					owner[oldest.h] = nil
 				elseif oldest then
 					-- locked hosts are never dropped, but they keep their LRU slot
-					table.insert(orchestra_lru_keys, oldest)
+					orchestra_lru_last = orchestra_lru_last + 1
+					orchestra_lru_keys[orchestra_lru_last] = oldest
+				end
+				if orchestra_lru_first > ORCHESTRA_MAX_LRU then
+					local compacted = {}
+					local j = 0
+					for idx = orchestra_lru_first, orchestra_lru_last do
+						if orchestra_lru_keys[idx] then
+							j = j + 1
+							compacted[j] = orchestra_lru_keys[idx]
+						end
+					end
+					orchestra_lru_keys = compacted
+					orchestra_lru_first = 1
+					orchestra_lru_last = j
 				end
 			end
 		end

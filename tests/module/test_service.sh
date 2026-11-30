@@ -1020,4 +1020,42 @@ iptables -w -t mangle -F nfqws_bench_out 2>/dev/null || true
 iptables -w -t mangle -X nfqws_bench_out 2>/dev/null || true
 svc stop >/dev/null 2>&1
 
+section "FILTER_TTL_ICMP: drops time-exceeded for low-TTL fakes cleanly"
+conf_reset
+load_conf >/dev/null 2>&1
+ipt_reset
+firewall_start >/dev/null 2>&1
+post_v4=$(ipt_rules POSTROUTING mangle iptables)
+pre_v4=$(ipt_rules nfqws_pre mangle iptables)
+pre_v6=$(ipt_rules nfqws_pre mangle ip6tables)
+assert_contains "$post_v4" "CONNMARK --set-xmark 0x00100000/0x00100000" "POSTROUTING marks processed flows with MARK_TTL_ICMP"
+assert_contains "$pre_v4" "-p icmp -m icmp --icmp-type time-exceeded -m connmark --mark 0x00100000/0x00100000 -j DROP" "nfqws_pre drops ICMPv4 time-exceeded for TTL fakes"
+assert_contains "$pre_v6" "-p ipv6-icmp -m icmp6 --icmpv6-type time-exceeded -m connmark --mark 0x00100000/0x00100000 -j DROP" "nfqws_pre drops ICMPv6 time-exceeded for TTL fakes"
+firewall_start >/dev/null 2>&1
+assert_eq "1" "$(grep -c '0x00100000' "$MOCK_IPT_STORE/iptables/mangle/POSTROUTING" 2>/dev/null)" "FILTER_TTL_ICMP connmark rule is idempotent"
+firewall_stop >/dev/null 2>&1
+assert_rc 1 "$(firewall_any_active >/dev/null 2>&1; echo $?)" "firewall_stop cleans FILTER_TTL_ICMP rules completely"
+printf 'FILTER_TTL_ICMP=0\n' >> "$CONFFILE"
+load_conf >/dev/null 2>&1
+ipt_reset
+firewall_start >/dev/null 2>&1
+assert_not_contains "$(ipt_rules nfqws_pre mangle iptables)" "time-exceeded" "FILTER_TTL_ICMP=0 omits ICMP drop rule"
+firewall_stop >/dev/null 2>&1
+MOCK_IPT_NO_ICMP=1 firewall_start >/dev/null 2>&1
+assert_rc 0 "$?" "unsupported kernel ICMP match skips rule without breaking firewall_start"
+firewall_stop >/dev/null 2>&1
+
+section "Firewall fallback without iptables-restore hooks main chains cleanly"
+conf_reset
+load_conf >/dev/null 2>&1
+ipt_reset
+mv "$MOCKBIN/iptables-restore" "$MOCKBIN/iptables-restore.orig"
+printf '#!/bin/sh\nexit 1\n' > "$MOCKBIN/iptables-restore"
+chmod 0755 "$MOCKBIN/iptables-restore"
+firewall_start >/dev/null 2>&1
+assert_rc 0 "$?" "firewall_start succeeds via iptables fallback when iptables-restore fails"
+assert_contains "$(ipt_rules POSTROUTING mangle iptables)" "-j nfqws_post" "fallback path hooks nfqws_post into POSTROUTING"
+mv -f "$MOCKBIN/iptables-restore.orig" "$MOCKBIN/iptables-restore"
+firewall_stop >/dev/null 2>&1
+
 harness_finish

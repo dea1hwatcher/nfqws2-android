@@ -94,7 +94,7 @@ async function checkTestDomain(domain){
   const status = $('test-domain-status');
   const action = $('test-domain-action');
 
-  if(!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)){
+  if(!/^[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9]{2,})$/.test(domain)){
     if(status){
       status.className = 'helper err';
       status.textContent = t('Некорректный домен');
@@ -411,7 +411,7 @@ async function runTest(){
   const domainInput = $('test-domain');
   if(domainInput && domainInput.value.trim()){
     targetDomain = cleanDomainInput(domainInput.value);
-    if(!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(targetDomain)){
+    if(!/^[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9]{2,})$/.test(targetDomain)){
       toast(t('Некорректный домен'));
       domainInput.focus();
       return;
