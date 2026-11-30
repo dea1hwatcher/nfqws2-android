@@ -37,8 +37,8 @@ jobs:
             -e "dofile('zapret-lib.lua') dofile('zapret-antidpi.lua') dofile('zapret-auto.lua') dofile('z2k-circumvolve.lua') dofile('z2k-quic-crypto.lua') dofile('../tests/lua/test_circumvolve.lua')") \
             || { echo "::error::LuaJIT test_circumvolve.lua failed"; rc=1; }
           smart_h=$(mktemp -d)
-          mkdir -p "$smart_h/state"
-          (cd lua && luajit -e "SMART_TEST_HOME='$smart_h'; dofile('../tests/lua/luajit-prelude.lua')" \
+          mkdir -p "$smart_h/state" "$smart_h/smart" "$smart_h/logs"
+          (cd lua && luajit -e "dofile('../tests/lua/luajit-prelude.lua')" -e "SMART_TEST_HOME='$smart_h'" \
             -e "dofile('zapret-lib.lua') dofile('zapret-antidpi.lua') dofile('zapret-auto.lua') dofile('z2k-circumvolve.lua') dofile('z2k-quic-crypto.lua') dofile('zapret-smart.lua') dofile('../tests/lua/test_smart.lua')") \
             || { echo "::error::LuaJIT test_smart.lua failed"; rc=1; }
           rm -rf "$smart_h"
