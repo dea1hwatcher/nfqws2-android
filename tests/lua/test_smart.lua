@@ -970,5 +970,125 @@ do
 	fake, wssize, tls_ext_reorder, hostfakesplit = orig_fake, orig_ws, orig_reo, orig_hfs
 end
 
+section("geneva_c + d2k: no-TS hotspot fallback, QUIC 1-RTT, RST_INJECT, THROTTLE CV, HTTP 451")
+do
+	later(400)
+	local last_args = nil
+	function capture_tf(ctx, desync)
+		called[#called + 1] = desync.arg.strategy or "always"
+		last_args = desync.arg
+		return VERDICT_PASS
+	end
+	local function ts_plan()
+		return {
+			{ func = "capture_tf", func_instance = "f_ts", arg = { strategy = "1", tcp_ts = "-1000", repeats = "4" }, payload_filter = "all", range = {} },
+			{ func = "capture_tf", func_instance = "f_bs", arg = { strategy = "2", tcp_ts = "-1000", badsum = "1" }, payload_filter = "all", range = {} },
+			{ func = "tf", func_instance = "p3", arg = { strategy = "3" }, payload_filter = "all", range = {} },
+		}
+	end
+	local c_nots = conn("winhotspot.example")
+	packet(c_nots, { slot = "hots", pass = 3, plan = ts_plan })
+	local d_nots = { target = {}, track = conn("winhotspot.example"), outgoing = true, l7payload = "tls_client_hello",
+		dis = { tcp = { th_flags = 0, th_sport = 45001, th_dport = 443, options = {} }, payload = string.rep("x", 100) },
+		arg = { slot = "hots", home = HOME, pass = "3" }, func_instance = "smart_hots", plan = ts_plan() }
+	last_args = nil
+	smart(nil, d_nots)
+	check(last_args and last_args.tcp_ts == nil and last_args.ip_autottl == "-2,3-20" and last_args.ip_ttl == "4",
+		"client without TCP Timestamp substitutes ip_autottl/ip_ttl fallback instead of sending unfooled fake")
+
+	local d_ts = { target = {}, track = conn("phone.example"), outgoing = true, l7payload = "tls_client_hello",
+		dis = { tcp = { th_flags = 0, th_sport = 45002, th_dport = 443, options = { { kind = TCP_KIND_TS, data = "12345678" } } }, payload = string.rep("x", 100) },
+		arg = { slot = "hots", home = HOME, pass = "3" }, func_instance = "smart_hots", plan = ts_plan() }
+	last_args = nil
+	smart(nil, d_ts)
+	check(last_args and last_args.tcp_ts == "-1000" and last_args.ip_autottl == nil,
+		"client with TCP Timestamp preserves tcp_ts fooling")
+
+	-- RST_INJECT by TTL delta >= 2 even after ANSWER bytes received
+	later(400)
+	local ri = "rstinj.example"
+	local cr1 = conn(ri)
+	local function ip_pkt(track, opts)
+		local tcp = track.pos.direct.tcp
+		tcp.rseq = opts.seq or 1
+		if opts.incoming then tcp.pos = (opts.seq or 1) + (opts.len or 1400) end
+		local d = { target = {}, track = track, outgoing = not opts.incoming, l7payload = "tls_client_hello",
+			dis = { ip = { ip_ttl = opts.ttl }, tcp = { th_flags = (opts.rst and TH_RST or 0) + (opts.fin and TH_FIN or 0), th_sport = track.port, th_dport = 443 }, payload = string.rep("x", opts.len or 100) },
+			arg = { slot = "tls", home = HOME, pass = "4" }, func_instance = "smart_tls", plan = plan() }
+		smart(nil, d)
+	end
+	ip_pkt(cr1, { seq = 1, ttl = 64 })
+	ip_pkt(cr1, { incoming = true, seq = 1, len = 1000, ttl = 55 })
+	ip_pkt(cr1, { incoming = true, rst = true, seq = 1001, len = 0, ttl = 55 })
+	check((rec(ri).err[1] or 0) == 0, "matching TTL RST after 1KB is accepted as server reset")
+	local cr2 = conn(ri)
+	ip_pkt(cr2, { seq = 1, ttl = 64 })
+	ip_pkt(cr2, { incoming = true, seq = 1, len = 1000, ttl = 55 })
+	ip_pkt(cr2, { incoming = true, rst = true, seq = 1001, len = 0, ttl = 128 })
+	check((rec(ri).err[1] or 0) >= 1 and rec(ri).last_cause == "rst_inject",
+		"RST with TTL delta >= 2 after 1KB is flagged as rst_inject")
+
+	-- QUIC 1-RTT gate against server PTO storms
+	later(400)
+	local qh = "quicpto.example"
+	local qc = { hostname = qh, l7proto = "quic", lua_state = {}, port = 51000,
+		pos = { direct = { pcounter = 1 }, reverse = { pcounter = 0 } } }
+	local long_init = "\xc3\x00\x00\x00\x01\x04ABCD\x04EFGH\x00\x10" .. string.rep("\xaa", 16)
+	local long_hs_plus_short = "\xe3\x00\x00\x00\x01\x02AA\x02BB\x05" .. string.rep("\xbb", 5) .. "\x42" .. string.rep("\xcc", 24)
+	local function qpkt(incoming, payload, pout, pin)
+		qc.pos.direct.pcounter = incoming and pin or pout
+		qc.pos.reverse.pcounter = incoming and pout or pin
+		local d = { target = {}, track = qc, outgoing = not incoming, l7payload = incoming and "unknown" or "quic_initial",
+			dis = { udp = { uh_sport = 51000, uh_dport = 443 }, payload = payload },
+			arg = { slot = "qtest", home = HOME, pass = "4" }, func_instance = "smart_qtest", plan = plan() }
+		smart(nil, d)
+	end
+	qpkt(false, long_init, 1, 0)
+	qpkt(true, long_init, 1, 2)
+	qpkt(true, long_init, 1, 4)
+	check(next(rec(qh, "qtest").ok) == nil, "QUIC Long Header PTO retransmissions alone do not earn false ok")
+	qpkt(true, long_hs_plus_short, 1, 5)
+	check((rec(qh, "qtest").ok[1] or 0) == 1, "coalesced Handshake + 1-RTT Short Header confirms real QUIC success")
+
+	local qh_fail = "quicfail.example"
+	local qcf = { hostname = qh_fail, l7proto = "quic", lua_state = {}, port = 51001,
+		pos = { direct = { pcounter = 4 }, reverse = { pcounter = 1 } } }
+	smart(nil, { target = {}, track = qcf, outgoing = true, l7payload = "quic_initial",
+		dis = { udp = { uh_sport = 51001, uh_dport = 443 }, payload = long_init },
+		arg = { slot = "qtest", home = HOME, pass = "4" }, func_instance = "smart_qtest", plan = plan() })
+	check((rec(qh_fail, "qtest").err[1] or 0) >= 1 and rec(qh_fail, "qtest").last_cause == "udp_noanswer",
+		"UDP/QUIC timeout records udp_noanswer rather than early_rst")
+
+	-- HTTP 451 denial keeps bypass without penalizing
+	later(400)
+	local h451 = conn("legal451.example")
+	packet(h451, { l7payload = "http_req" })
+	packet(h451, { incoming = true, l7payload = "http_reply", seq = 1, len = 64, payload = "HTTP/1.1 451 Unavailable For Legal Reasons\r\nContent-Length: 0\r\n\r\n" })
+	packet(h451, { fin = true })
+	check((rec("legal451.example").ok[1] or 0) >= 1 and next(rec("legal451.example").err) == nil,
+		"HTTP 451 legal denial keeps bypass as working instead of failing")
+
+	-- High-CV bursty cellular link vs cross-network plateau
+	later(400)
+	SMART.rate, SMART.raten, SMART.slow_recent = nil, 0, {}
+	for i = 1, 6 do later(); rated("fastcv" .. i .. ".example", 0.002) end
+	local jc = conn("jitter.example")
+	packet(jc)
+	local jseq = 1
+	for i = 1, 8 do
+		fclock = fclock + (i % 2 == 0 and 2.5 or 0.001)
+		packet(jc, { incoming = true, seq = jseq, len = 2500 })
+		jseq = jseq + 2500
+	end
+	check(errs("jitter.example") == 0, "high-CV bursty radio stall is not misclassified as steady TSPU throttling")
+
+	later(400)
+	local cnet1 = conn("cross1.example"); cnet1.ip = "198.51.100.10"
+	rated("cross1.example", 0.5)
+	local cnet2 = conn("cross2.example"); cnet2.ip = "203.0.113.20"
+	rated("cross2.example", 0.5)
+	check(errs("cross2.example") == 0, "cross-network slowdown suppresses throttling false error")
+end
+
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")
 os.exit(failed == 0 and 0 or 1)

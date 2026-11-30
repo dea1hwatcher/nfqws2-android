@@ -90,6 +90,7 @@ SMART = SMART or {
 	home = nil, net = nil, db = {}, ns = {}, nstrat = {}, conns = {},
 	dirty = false, saved = 0, netcheck = 0, offline = false,
 	lastok = 0, lastconn = 0, failhosts = {}, suspect_since = nil, watching = false,
+	slow_recent = {},
 	layout = {}, mut = {}, mutnext = {}, mutt = {}, allow = {}, nallow = {}, basesets = {}, isbase = {}, pri = {},
 	proc = { "/proc/net/tcp", "/proc/net/tcp6" }
 }
@@ -143,6 +144,8 @@ local SLOW_BYTES = 12000    -- и столько байт ответа
 local SLOW_BPS = 32768      -- байт/с: медленнее — похоже на замедление,
 local SLOW_RATIO = 4        --   если ещё и во столько раз медленнее обычного для сети
 local SLOW_BASE_N = 5       -- обычная скорость сети — после стольких соединений
+local SLOW_CV_MAX = 0.55    -- верхний предел разброса (CV = sigma/mean): ровная полка полисера
+local SLOW_CROSS_SEC = 10   -- сек: если в том же окне просел чужой /24 — просел наш канал, не DPI
 
 -- Общие зоны: сайт в них — на уровень глубже
 local SLD2 = { co = 1, com = 1, net = 1, org = 1, gov = 1, edu = 1, ac = 1, ["or"] = 1, ne = 1, go = 1,
@@ -285,7 +288,7 @@ end
 -- своими счётчиками, её пробуют и другие сайты, она может стать лучшей в
 -- сети. Неудачные со временем удаляются. Подстройка изменённого варианта
 -- копит изменения (до MUT_DEPTH) — так удачное сохраняется и дорабатывается
-local TLS_BLOBS = { "fake_default_tls", "tls_clienthello", "tls_google", "tls_sferum", "tls_sochi", "tls_4pda" }
+local TLS_BLOBS = { "fake_default_tls", "tls_clienthello", "tls_google", "tls_sferum", "tls_sochi", "tls_4pda", "tls_firpo" }
 local QUIC_BLOBS = { "quic_initial", "quic_google", "quic_5ka" }
 local STUN_BLOBS = { "stun", "stun2" }
 local GENES = {
@@ -294,11 +297,12 @@ local GENES = {
 		repeats = { "1", "2", "4", "6", "8", "11" },
 		sni = { "www.google.com", "fonts.google.com", "hcaptcha.com", "ad.adriver.ru", "rzd.ru", "vk.com" },
 		tcp_ts = { "-1000", "-1500", "-600000" },
+		ip_ttl = { "2", "4", "6" },
 	},
 	multisplit = {
-		pos = { "1", "2", "1,midsld", "1,sniext+1", "sniext+1", "midsld", "1,sniext-2", "2,midsld" },
-		seqovl = { "1", "568", "582", "664", "681" },
-		seqovl_pattern = { "tls_clienthello", "tls_google", "tls_sferum", "tls_sochi", "stun" },
+		pos = { "1", "2", "34", "56", "383", "host", "1,midsld", "1,sniext+1", "sniext+1", "midsld", "1,sniext-2", "2,midsld" },
+		seqovl = { "1", "17", "24", "568", "582", "652", "664", "681" },
+		seqovl_pattern = { "tls_clienthello", "tls_google", "tls_sferum", "tls_sochi", "stun", "tls_firpo" },
 	},
 	multidisorder = {
 		pos = { "1,midsld", "1,midsld,sniext+1,endhost-2,-10", "1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1", "2,midsld" },
@@ -653,7 +657,11 @@ local function check_net()
 	net = net:gsub("[^%w%-_.]", "_")
 	if net == "" then net = "default" end
 	SM.offline = (net == "offline")
-	if SM.offline or net == SM.net then return end
+	if SM.offline then
+		if SM.net then save() end
+		return
+	end
+	if net == SM.net then return end
 	if SM.net then save() end
 	local prev = SM.net
 	SM.net = net
@@ -666,7 +674,10 @@ local function check_net()
 		-- новая сеть — с копии выученного в прежней; меняется уже отдельно
 		DLOG("smart: network '" .. net .. "' is new, starting from a copy of '" .. tostring(prev) .. "'")
 		SJ("сеть " .. net .. ": новая" .. (prev and (", начинает с копии " .. prev) or ""))
-		for _, r in pairs(SM.db) do r.cool = {}; r.cooln = {}; r.win = {} end
+		for _, r in pairs(SM.db) do
+			r.cool = {}; r.cooln = {}; r.win = {}
+			r.nodpi = nil; r.early = {}; r.fam_ban = nil; r.fam_fail_v = nil
+		end
 		SM.dirty = true
 	end
 	restat()
@@ -721,7 +732,7 @@ local function next_strategy(slot, r, n, t, pass)
 					if fam == "wssize" then sc = sc + 0.12
 					elseif fam == "hostfakesplit" then sc = sc + 0.10
 					elseif fam == "ext_reorder" or fam == "tlsrec" or fam == "fake_seqovl" then sc = sc + 0.08 end
-				elseif cause == "early_rst" or cause == "silent_ch" then
+				elseif cause == "early_rst" or cause == "silent_ch" or cause == "rst_inject" then
 					if fam == "tlsrec" or fam == "ext_reorder" then sc = sc + 0.10
 					elseif fam == "fake_disorder" or fam == "multidisorder" or fam == "timed_split" then sc = sc + 0.08 end
 				elseif cause == "server_incompat" then
@@ -797,9 +808,17 @@ local function median(a)
 	table.sort(s)
 	return s[math.floor((#s + 1) / 2)]
 end
+-- блок адресов сервера: IPv4 — /24, IPv6 — /48 (первые три группы)
+local function ip_block(ip)
+	if not ip then return nil end
+	local b4 = ip:match("^(%d+%.%d+%.%d+)%.%d+$")
+	if b4 then return b4 end
+	local g1, g2, g3 = ip:match("^(%x+):(%x+):(%x+):")
+	return g1 and (g1 .. ":" .. g2 .. ":" .. g3) or nil
+end
 -- Продвижение ответа сервера: копит скорости между пакетами; когда их
 -- достаточно — вердикт: nil (ещё рано или не медленно) или скорость в байт/с
-local function slow_sample(cs, p)
+local function slow_sample(cs, p, ip, t)
 	local ft = ftime()
 	if cs.lt and p > (cs.lpos or 0) then
 		local dt = ft - cs.lt
@@ -812,21 +831,39 @@ local function slow_sample(cs, p)
 	if cs.slowdone or not cs.rs or #cs.rs < SLOW_N or p < SLOW_BYTES then return nil end
 	cs.slowdone = true
 	local m = median(cs.rs)
+	local sum, sumsq = 0, 0
+	for _, v in ipairs(cs.rs) do
+		sum = sum + v
+		sumsq = sumsq + v * v
+	end
+	local mean = sum / #cs.rs
+	local var = math.max(0, sumsq / #cs.rs - mean * mean)
+	local cv = mean > 0 and (math.sqrt(var) / mean) or 0
 	-- обычная скорость сети: средняя (в логарифмах) по соединениям
 	local base = SM.rate
 	SM.raten = (SM.raten or 0) + 1
 	SM.rate = base and math.exp(0.8 * math.log(base) + 0.2 * math.log(math.max(m, 1))) or m
-	if base and SM.raten > SLOW_BASE_N and m < SLOW_BPS and m * SLOW_RATIO < base then return m, base end
+	if cv < SLOW_CV_MAX and base and SM.raten > SLOW_BASE_N and m < SLOW_BPS and m * SLOW_RATIO < base then
+		local blk = ip_block(ip)
+		local nowt = t or now()
+		SM.slow_recent = SM.slow_recent or {}
+		local cross = false
+		for k, ts in pairs(SM.slow_recent) do
+			if nowt - ts > SLOW_CROSS_SEC then
+				SM.slow_recent[k] = nil
+			elseif blk and k ~= blk then
+				cross = true
+			end
+		end
+		if blk then SM.slow_recent[blk] = nowt end
+		if cross then
+			-- Просела скорость к двум разным /24 сетям сразу — это сам канал, не ТСПУ
+			SM.rate = math.exp(0.5 * math.log(base) + 0.5 * math.log(math.max(m, 1)))
+			return nil
+		end
+		return m, base
+	end
 	return nil
-end
-
--- блок адресов сервера: IPv4 — /24, IPv6 — /48 (первые три группы)
-local function ip_block(ip)
-	if not ip then return nil end
-	local b4 = ip:match("^(%d+%.%d+%.%d+)%.%d+$")
-	if b4 then return b4 end
-	local g1, g2, g3 = ip:match("^(%x+):(%x+):(%x+):")
-	return g1 and (g1 .. ":" .. g2 .. ":" .. g3) or nil
 end
 local function near_put(slot, ip, v, t)
 	local b = ip_block(ip)
@@ -1262,6 +1299,79 @@ local function watch_start()
 	timer_set("smart_watch", smart_watch, WATCH_MS, false)
 end
 
+local function pkt_ttl(desync)
+	local dis = desync and desync.dis
+	if not dis then return nil end
+	if dis.ip and dis.ip.ip_ttl then return dis.ip.ip_ttl end
+	if dis.ip6 and dis.ip6.ip6_hlim then return dis.ip6.ip6_hlim end
+	return nil
+end
+
+local function step_needs_ts(a)
+	if not a or not a.tcp_ts then return false end
+	if a.badsum or a.tcp_md5 or a.ip_ttl or a.ip6_ttl or a.ip_autottl or a.ip6_autottl
+		or a.tcp_seq or a.tcp_ack or a.tcp_flags_unset or a.tcp_flags_set
+		or a.ip6_ah or a.ip6_routing or a.ip6_hopbyhop or a.ip6_destopt then
+		return false
+	end
+	return true
+end
+
+local function quic_varint(s, pos)
+	local b = string.byte(s, pos)
+	if not b then return nil, pos end
+	local tag = math.floor(b / 64)
+	local n = tag == 0 and 1 or (tag == 1 and 2 or (tag == 2 and 4 or 8))
+	if pos + n - 1 > #s then return nil, pos end
+	local v = b % 64
+	for i = 1, n - 1 do
+		v = v * 256 + string.byte(s, pos + i)
+	end
+	return v, pos + n
+end
+
+-- Проверка наличия QUIC 1-RTT short header в дейтаграмме (включая склеенные пакеты HAND+SHORT).
+-- Защищает от ложного успеха на шторме серверных PTO-ретрансмиссий Initial/Handshake.
+local function quic_has_short_header(pl)
+	if type(pl) ~= "string" or #pl < 18 then return false end
+	local off, lim = 1, #pl
+	for _ = 1, 16 do
+		if off > lim then break end
+		local b = string.byte(pl, off)
+		if bitand(b, 0x80) == 0 then
+			return bitand(b, 0x40) ~= 0 and (lim - off + 1) >= 18
+		end
+		if off + 5 > lim then break end
+		local v1, v2, v3, v4 = string.byte(pl, off + 1, off + 4)
+		if v1 == 0 and v2 == 0 and v3 == 0 and v4 == 0 then return false end
+		local ptype = math.floor(bitand(b, 0x30) / 16)
+		local is_v2 = (v1 == 0x6b and v2 == 0x33 and v3 == 0x43 and v4 == 0xcf)
+		if (not is_v2 and ptype == 3) or (is_v2 and ptype == 0) then return false end
+		local dlen = string.byte(pl, off + 5)
+		local p = off + 6 + dlen
+		if p > lim then break end
+		local slen = string.byte(pl, p)
+		p = p + 1 + slen
+		if p > lim then break end
+		if (not is_v2 and ptype == 0) or (is_v2 and ptype == 1) then
+			local tlen, np = quic_varint(pl, p)
+			if not tlen then break end
+			p = np + tlen
+			if p > lim then break end
+		end
+		local plen, np = quic_varint(pl, p)
+		if not plen or plen < 1 then break end
+		off = np + plen
+	end
+	return false
+end
+
+local function detect_http_denial(pl)
+	if type(pl) ~= "string" or #pl < 12 then return false end
+	return string.sub(pl, 1, 12):match("^HTTP/1%.[01] 40[13]") ~= nil
+		or string.sub(pl, 1, 12):match("^HTTP/1%.[01] 451") ~= nil
+end
+
 local TLS_FATAL_INCOMPAT = { [10] = true, [22] = true, [40] = true, [47] = true, [50] = true, [70] = true }
 local function detect_server_incompat(cs, desync)
 	if not desync.dis.tcp or desync.outgoing then return nil end
@@ -1398,10 +1508,23 @@ function smart(ctx, desync)
 		end
 	end
 	local cs = crec and crec.smart
+	local tcp = desync.dis.tcp
+	local tcp_nots = tcp and desync.outgoing and tcp.options ~= nil and not find_tcp_option(tcp.options, TCP_KIND_TS)
 	if cs and not cs.done then
 		local okin = tonumber(desync.arg.okin) or 4096
-		local tcp = desync.dis.tcp
 		local slowbps, slowbase
+		if desync.dis.udp then
+			cs.is_quic = cs.is_quic or (desync.track and desync.track.l7proto == "quic")
+			if not desync.outgoing and #desync.dis.payload > 0 and cs.is_quic and quic_has_short_header(desync.dis.payload) then
+				cs.q1rtt = (cs.q1rtt or 0) + 1
+			end
+		end
+		local fin = tcp and bitand(tcp.th_flags, TH_FIN) ~= 0
+		local rst = tcp and bitand(tcp.th_flags, TH_RST) ~= 0
+		local rttl = tcp and not desync.outgoing and pkt_ttl(desync) or nil
+		if tcp and not desync.outgoing and not rst and not cs.srv_ttl then
+			cs.srv_ttl = (desync.track and desync.track.incoming_ttl) or rttl
+		end
 		if tcp and desync.outgoing and desync.l7payload == "http_req" then
 			cs.is_http = true
 		end
@@ -1412,11 +1535,14 @@ function smart(ctx, desync)
 			SJ(key .. ": сервер отверг формат (" .. incompat .. ") — ошибка " .. vname(slot, cs.v))
 			on_err(slot, key, r, cs.v, n, t, pass, false, cs, "server_incompat")
 		elseif tcp and not desync.outgoing and #desync.dis.payload > 0 then
+			if cs.is_http and not cs.http_denied and detect_http_denial(desync.dis.payload) then
+				cs.http_denied = true
+			end
 			local p = pos_get(desync, 'p')
 			if p > cs.maxin then cs.maxin = p end
 			cs.tin = t
 			cs.srv = true
-			slowbps, slowbase = slow_sample(cs, p)
+			slowbps, slowbase = slow_sample(cs, p, cs.ip or (desync.target and norm_ip(host_ip(desync))), t)
 		end
 		if not cs.done and slowbps then
 			DLOG("smart: " .. key .. ": slow answer, " .. math.floor(slowbps) .. " B/s vs " .. math.floor(slowbase) .. " B/s usual here")
@@ -1426,8 +1552,6 @@ function smart(ctx, desync)
 				on_err(slot, key, r, cs.v, n, t, pass, true, cs, "slow16k")
 			end
 		end
-		local fin = tcp and bitand(tcp.th_flags, TH_FIN) ~= 0
-		local rst = tcp and bitand(tcp.th_flags, TH_RST) ~= 0
 		-- переотправки после ответа сервера: один и тот же сегмент снова и
 		-- снова, и между ними от сервера ничего. Любой пакет от сервера счёт
 		-- обнуляет — поэтому только пока пакеты сервера видны: до конца
@@ -1463,6 +1587,7 @@ function smart(ctx, desync)
 				cs.nin = (cs.nin or 0) + 1
 			end
 		end
+		local rst_inject = rst and not desync.outgoing and cs.srv_ttl and rttl and math.abs(rttl - cs.srv_ttl) >= 2
 		if (cs.rtx or 0) >= FROZEN_RTX then
 			cs.done, cs.failed, cs.stuck = true, true, true
 			local lp = tcp.th_sport
@@ -1474,13 +1599,18 @@ function smart(ctx, desync)
 				on_err(slot, key, r, cs.v, n, t, pass, true, cs)
 			end
 			if cs.ip then kill_conns({ kill_line(cs.ip, lp) }) end
+		elseif rst_inject then
+			cs.done, cs.failed = true, true
+			DLOG("smart: " .. key .. ": injected RST detected (ttl " .. rttl .. " vs srv " .. cs.srv_ttl .. ") on variant " .. cs.v)
+			SJ(key .. ": инжект RST от ТСПУ (TTL " .. rttl .. " != " .. cs.srv_ttl .. ") — ошибка " .. vname(slot, cs.v))
+			on_err(slot, key, r, cs.v, n, t, pass, cs.ok or cs.maxin >= ANSWER, cs, "rst_inject")
 		elseif fin or (rst and desync.outgoing) then
 			-- соединение закрывают: FIN с любой стороны или сброс от самого
 			-- приложения (так многие закрывают ненужное соединение). Ответил
-			-- сервер — это удача, даже если ответ был коротким (API, статистика).
+			-- сервер — это удача, даже если ответ был коротким (API, статистика, HTTP 403/451).
 			-- Сброс, которым сервер отвечает на закрытие, — уже не DPI
 			cs.done = true
-			if not cs.ok and cs.maxin >= ANSWER then
+			if not cs.ok and (cs.maxin >= ANSWER or cs.http_denied) then
 				cs.ok = true
 				on_ok(slot, r, cs.v, t, cs)
 			end
@@ -1493,15 +1623,17 @@ function smart(ctx, desync)
 			local dd, a = detector_args(desync)
 			a.inseq = tostring(okin)
 			if standard_success_detector(dd, crec) then
-				-- удача; соединение смотрим и дальше — вдруг замрёт на 16 КБ
-				cs.ok = true
-				on_ok(slot, r, cs.v, t, cs)
+				if tcp or not cs.is_quic or (cs.q1rtt and cs.q1rtt >= 1) then
+					-- удача; TCP-соединение смотрим и дальше — вдруг замрёт на 16 КБ
+					cs.ok = true
+					on_ok(slot, r, cs.v, t, cs)
+				end
 			else
 				-- сброс от сервера — блокировка, только пока сервер не ответил
 				a.inseq = tostring(ANSWER)
 				if standard_failure_detector(dd, crec) then
 					cs.done, cs.failed = true, true
-					on_err(slot, key, r, cs.v, n, t, pass, false, cs, "early_rst")
+					on_err(slot, key, r, cs.v, n, t, pass, false, cs, tcp and "early_rst" or "udp_noanswer")
 				end
 			end
 		end
@@ -1527,6 +1659,7 @@ function smart(ctx, desync)
 		local instance = plan_instance_pop(desync)
 		if not instance then break end
 		local s = tonumber(instance.arg.strategy)
+		local cloned = false
 		if s == base then
 			idx = idx + 1
 			local o = ov and ov[idx]
@@ -1539,9 +1672,25 @@ function smart(ctx, desync)
 				-- своё имя: у экземпляра своя отсечка (cutoff)
 				copy.func_instance = instance.func_instance .. "~" .. v
 				instance = copy
+				cloned = true
 			end
 		end
 		if not s or s == base then
+			if tcp_nots and step_needs_ts(instance.arg) then
+				if not cloned then
+					local copy = {}
+					for k, x in pairs(instance) do copy[k] = x end
+					copy.arg = {}
+					for k, x in pairs(instance.arg) do copy.arg[k] = x end
+					instance = copy
+				end
+				instance.arg.tcp_ts = nil
+				instance.arg.ip_autottl = "-2,3-20"
+				instance.arg.ip6_autottl = "-2,3-20"
+				instance.arg.ip_ttl = "4"
+				instance.arg.ip6_ttl = "4"
+				instance.func_instance = (instance.func_instance or "step") .. "~nots"
+			end
 			verdict = plan_instance_execute(desync, verdict, instance)
 		end
 	end

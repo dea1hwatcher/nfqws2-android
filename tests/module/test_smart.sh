@@ -374,7 +374,7 @@ assert_contains "$(grep -A1 'wssize:wsize=1:scale=1:strategy=49' "$REPO_DIR/stra
 assert_contains "$(grep '^#@bench-google' "$REPO_DIR/strategies/smart.conf")" ",49" "and the benchmark tries it"
 assert_contains "$(grep '^#@tls 5[56] ' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "hardcorp74 #2 (13.11)" "the new hardcorp74 #1 and #2 are TLS variants 55 and 56"
 assert_contains "$(grep 'strategy=55$' "$REPO_DIR/strategies/smart.conf" | head -n 2 | tail -n 1)" "hostfakesplit:host=ozon.ru:midhost=host-2:badsum:tcp_md5:tcp_ts_up" "as in nfqws-menu now"
-assert_eq "" "$(grep -o 'slot=tls[a-z_0-9]*:pass=14:base=[0-9,-]*' "$REPO_DIR/strategies/smart.conf" | grep -v ',55-56$')" "both in the base set of every TLS slot"
+assert_eq "" "$(grep -o 'slot=tls[a-z_0-9]*:pass=14:base=[0-9,-]*' "$REPO_DIR/strategies/smart.conf" | grep -v ',55-56,61,65$')" "new base variants (55-56, 61, 65) in every TLS slot"
 assert_contains "$(grep 'strategy=8$' "$REPO_DIR/strategies/smart.conf" | head -n 2 | tail -n 1)" "host=ya.ru" "the previous #1 stays variant 8"
 assert_contains "$(grep 'strategy=50$' "$REPO_DIR/strategies/smart.conf" | grep sni=www.google.com)" "fake:blob=tls_sochi:tcp_seq=-10000:repeats=6:tls_mod=rnd,dupsid,sni=www.google.com" "the new wide-youtube profile is Google variant 50"
 assert_contains "$(grep 'slot=google:' "$REPO_DIR/strategies/smart.conf")" ",47-51:" "in the Google base set"
@@ -408,8 +408,16 @@ assert_contains "$(grep -o 'slot=tls:pass=14:base=[0-9,-]*:first=[0-9]*' "$REPO_
 assert_contains "$(grep 'strategy=35' "$REPO_DIR/strategies/smart.conf" | grep 'fake:blob=tls_clienthello')" "tcp_ts=-600000" "eduncey #4: the fake ClientHello is fooled too"
 
 section "CircumVolve smart.conf integration and version bump"
-assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=30" "SMART_CONF_VER bumped to 30"
-assert_contains "$(grep '^#@bench-quic' "$REPO_DIR/strategies/smart.conf")" "6-11" "smart.conf defines #@bench-quic including 9-11"
+assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=32" "SMART_CONF_VER bumped to 32"
+assert_contains "$(grep '^#@bench-quic' "$REPO_DIR/strategies/smart.conf")" "6-13" "smart.conf defines #@bench-quic including 6-13"
+assert_contains "$(grep '^SMART_UDP=' "$REPO_DIR/strategies/smart.conf")" -- '--in-range=-n15' "SMART_UDP widened to -n15 for full Chrome QUIC 1-RTT window"
+assert_contains "$(grep '^#@tls 61 ' "$REPO_DIR/strategies/smart.conf")" "34:17" "TLS variant 61 adds geneva_c split 34:17"
+assert_contains "$(grep '^#@tls 65 ' "$REPO_DIR/strategies/smart.conf")" "ip6_ah" "TLS variant 65 adds md5+nopdel+ip6_ah+padencap"
+assert_contains "$(grep 'strategy=66$' "$REPO_DIR/strategies/smart.conf")" "ipfrag:ipfrag_disorder" "TLS variant 66 specifies explicit :ipfrag:ipfrag_disorder"
+assert_contains "$(grep '^#@quic 12 ' "$REPO_DIR/strategies/smart.conf")" "TTL 4" "QUIC variant 12 adds geneva_c TTL 4 fake"
+assert_contains "$(grep 'tls_firpo' "$REPO_DIR/strategies/smart.conf")" "tls_clienthello_firpo_ru.bin" "modern 1.8KB ML-KEM blob tls_firpo declared in smart.conf"
+assert_contains "$(grep 'strategy=55$' "$REPO_DIR/strategies/smart.conf" | grep 'tcp_md5')" "tcp_nop_del" "tcp_md5 steps carry tcp_nop_del to preserve 40B options budget"
+assert_contains "$(sed -n '/^NFQWS_ARGS_UDP=/,/"$/p' "$REPO_DIR/strategies/smart.conf")" "blob=stun:" "NFQWS_ARGS_UDP includes valid STUN fake"
 assert_contains "$(grep -A6 '^NFQWS_BASE_ARGS=' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "z2k-circumvolve.lua" "loads z2k-circumvolve.lua in NFQWS_BASE_ARGS"
 assert_contains "$(grep -A6 '^NFQWS_BASE_ARGS=' "$REPO_DIR/strategies/smart.conf" | tr '\n' ' ')" "z2k-quic-crypto.lua" "loads z2k-quic-crypto.lua in NFQWS_BASE_ARGS"
 assert_contains "$(grep '^#@tls 57 ' "$REPO_DIR/strategies/smart.conf")" "ext_reorder" "TLS variant 57 uses ext_reorder"
@@ -458,5 +466,12 @@ elif command -v luajit >/dev/null 2>&1; then
   assert_contains "$out_c" "PASS" "tests/lua/test_circumvolve.lua passes"
   printf '%s\n' "$out_c" | grep -E '^   FAIL|^luajit:' || true
 fi
+
+section "smart.conf HTTP strategies 61..66 and clean multidisorder fooling"
+smart_conf_text=$(cat "$REPO_DIR/strategies/smart.conf")
+for s in 61 62 63 64 65 66; do
+  assert_contains "$smart_conf_text" "strategy=$s" "smart.conf includes HTTP strategy=$s"
+done
+assert_no_match "$smart_conf_text" 'multidisorder:[^ ]*:(ip_autottl|tcp_md5|tcp_nop_del)' "multidisorder has no corrupting fooling in smart.conf"
 
 harness_finish
