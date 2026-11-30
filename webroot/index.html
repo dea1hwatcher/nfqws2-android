@@ -261,6 +261,12 @@
 
   <!-- Smart mode -->
   <section class="page" data-page="smart" aria-label="Умный режим" data-ta="aria-label">
+    <label class="main-switch state" id="smart-main">
+      <span class="grow" data-t>Умный режим</span>
+      <input type="checkbox" class="switch" role="switch" id="smart-toggle" aria-label="Умный режим" data-ta="aria-label"
+             onchange="setSmartMode(this.checked)">
+    </label>
+
     <div id="smart-body" class="stack"></div>
 
     <div class="stack" id="bench-block" style="margin-top:16px;">

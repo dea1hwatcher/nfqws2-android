@@ -11,6 +11,42 @@ let smartBenchSlot = 'tls', smartBenchDomain = '';
 let smartBenchResults = {}, smartBenchBest = null, smartBenchBadgeText = '';
 const isSmartMode = () => (typeof S !== 'undefined' && S.smart == 1) || (typeof currentStrategy !== 'undefined' ? currentStrategy === 'smart' : (SMS && SMS.active == 1));
 
+/* Page-level switch, same pattern as the Home Wi-Fi screen: it mirrors the
+   active strategy and dims the body while smart mode is off. */
+let smartSwitchBusy = false;
+const smartModeOn = () => SMS ? SMS.active == 1 : isSmartMode();
+
+function renderSmartSwitch(){
+  const on = smartModeOn();
+  const sw = $('smart-toggle');
+  if(sw) sw.checked = on;
+  const main = $('smart-main');
+  if(main) main.classList.toggle('on', on);
+  const body = $('smart-body');
+  if(body){
+    body.classList.toggle('is-disabled', !on);
+    body.inert = !on;
+  }
+}
+
+async function setSmartMode(on){
+  if(smartSwitchBusy) return;
+  if(on === smartModeOn()){ renderSmartSwitch(); return; }
+  if(!on && !await mdConfirm(t('Выключить умный режим?'),
+    t('Служба вернётся к стратегии по умолчанию и перезапустится. Выученное сохранится.'),
+    {ok: t('Выключить'), iconName: 'auto'})){ renderSmartSwitch(); return; }
+  smartSwitchBusy = true;
+  try {
+    await applyStrategy(on ? 'smart' : 'default');
+    await stat(true);
+    if(SMS) SMS.active = isSmartMode() ? 1 : 0;
+    if(!smartBenchRunning) await smartLoad();
+  } finally {
+    smartSwitchBusy = false;
+    renderSmartSwitch();
+  }
+}
+
 const SMART_GROUPS = [
   ['tls', 'Сайты (TLS)', ['tls', 'tls_cf', 'tls_16', 'tls_as', 'tls_meta']],
   ['google', 'Google и YouTube', ['google']],
@@ -65,17 +101,11 @@ const smartNetLabel = n => n.id === 'mobile' || /^mobile-/.test(n.id) ? t('Мо�
 
 function renderSmart(){
   const m = SMS;
+  renderSmartSwitch();
   if(!m){ setHTML('smart-body', banner('danger', 'error', t('Не удалось прочитать состояние умного режима')), false); return; }
   const nets = m.nets || [];
   const cur = nets.find(n => n.id === (smartView || m.view)) || nets.find(n => n.current == 1);
   const parts = [];
-
-  // Banner if smart mode is not the active strategy
-  if(m.active != 1){
-    parts.push('<div class="suggest">' + icon('auto', 's24') + '<span class="grow">' +
-      esc(t('Умный режим сейчас не выбран.')) + '</span>' +
-      '<button class="btn tonal sm state" onclick="smartEnable()">' + esc(t('Включить')) + '</button></div>');
-  }
 
   // Status in current or selected network
   const netText = m.offline == 1 ? t('Нет связи — перебор на паузе') : cur ? smartNetLabel(cur) : t('Сеть ещё не определена');
@@ -183,11 +213,6 @@ function renderSmart(){
     (nets.length ? '<div class="row"><button class="btn text with-icon state danger" onclick="smartReset(\'all\')">' + icon('trash', 's18') + '<span>' + esc(t('Забыть всё выученное')) + '</span></button></div>' : ''));
 
   setHTML('smart-body', parts.join(''), false);
-}
-
-async function smartEnable(){
-  await applyStrategy('smart');
-  await smartLoad();
 }
 
 async function smartOffer(){

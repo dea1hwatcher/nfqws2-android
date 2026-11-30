@@ -66,7 +66,7 @@ pre.appear > * { animation: none; }
 .main-switch.on { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
 .grow { flex: 1 1 auto; min-width: 0; }
 .is-disabled { opacity: var(--state-disabled-content); pointer-events: none; transition: opacity var(--dur-medium) var(--standard); }
-#wifi-body { transition: opacity var(--dur-medium) var(--standard); }
+#wifi-body, #smart-body { transition: opacity var(--dur-medium) var(--standard); }
 .suggest { display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 16px; border-radius: var(--shape-large);
   background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
   font-size: var(--ts-body-medium); line-height: var(--lh-body-medium); }
