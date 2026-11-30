@@ -752,8 +752,9 @@ local fclock = 5000
 clock_getfloattime = function() return fclock end
 -- соединение, ответ которого идёт пакетами по 1400 байт с интервалом gap;
 -- think — пауза сервера перед ответом
-local function rated(host, gap, think)
+local function rated(host, gap, think, ip)
 	local c = conn(host)
+	if ip then c.ip = ip end
 	packet(c)
 	local seq = 1
 	for i = 1, 11 do
@@ -1083,10 +1084,9 @@ do
 	check(errs("jitter.example") == 0, "high-CV bursty radio stall is not misclassified as steady TSPU throttling")
 
 	later(400)
-	local cnet1 = conn("cross1.example"); cnet1.ip = "198.51.100.10"
-	rated("cross1.example", 0.5)
-	local cnet2 = conn("cross2.example"); cnet2.ip = "203.0.113.20"
-	rated("cross2.example", 0.5)
+	rated("cross1.example", 0.5, nil, "198.51.100.10")
+	later(2)
+	rated("cross2.example", 0.5, nil, "203.0.113.20")
 	check(errs("cross2.example") == 0, "cross-network slowdown suppresses throttling false error")
 end
 
