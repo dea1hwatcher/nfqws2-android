@@ -1389,7 +1389,32 @@ kernel_modules() {
 }
 
 has_ipt_feature() {
-  ipt_probe "$@" >/dev/null 2>&1
+  # Availability of an xtables match/target is a property of the kernel and the
+  # iptables binaries, so the verdict is memoized per rule spec: probing costs
+  # five iptables processes (~150 ms), and every firewall rebuild asks the same
+  # questions on start and on each network change.
+  local CMD="$1"
+  shift
+  local real="${FW_PROBE_CMD:-$CMD}"
+  local key="f:$*" err rc
+  if _ipt_cap_lookup "$real" "$key"; then
+    case "$IPT_CAP_VALUE" in
+      1) return 0 ;;
+      0) return 1 ;;
+    esac
+  fi
+  err=$(ipt_probe "$CMD" "$@" 2>&1)
+  rc=$?
+  case "$err" in
+    # a locked or busy xtables is not a verdict: probe again next time
+    *xtables*|*lock*|*'temporarily unavailable'*) return "$rc" ;;
+  esac
+  if [ "$rc" -eq 0 ]; then
+    _ipt_cap_cache_put "$real" "$key" 1
+    return 0
+  fi
+  _ipt_cap_cache_put "$real" "$key" 0
+  return 1
 }
 
 has_ip() {
@@ -1403,11 +1428,22 @@ has_ip() {
   command -v ip >/dev/null 2>&1
 }
 
+# Kernel release, asked at most once per shell: a firewall rebuild runs a dozen
+# cache lookups, and every uname process costs ~10 ms on a phone.
+IPT_CAP_KERNEL=""
+_ipt_cap_kernel() {
+  if [ -z "$IPT_CAP_KERNEL" ]; then
+    IPT_CAP_KERNEL=$(uname -r 2>/dev/null)
+  fi
+  [ -n "$IPT_CAP_KERNEL" ]
+}
+
 _ipt_cap_cache_get() { # <command> <probe key>
   [ -n "$MOCK_IPT_FEATURES" ] && return 1
   local kernel value
-  kernel=$(uname -r 2>/dev/null) || return 1
-  if [ -z "$kernel" ] || [ ! -f "$IPT_CAP_CACHE" ]; then return 1; fi
+  _ipt_cap_kernel || return 1
+  kernel="$IPT_CAP_KERNEL"
+  [ -f "$IPT_CAP_CACHE" ] || return 1
   value=$(while IFS='|' read -r k c p v; do
     [ "$k" = "$kernel" ] && [ "$c" = "$1" ] && [ "$p" = "$2" ] && {
       printf '%s' "$v"
@@ -1418,11 +1454,28 @@ _ipt_cap_cache_get() { # <command> <probe key>
   printf '%s' "$value"
 }
 
+# Same lookup without a command substitution: the caller is a hot path and a
+# subshell per probe would eat part of the gain. Sets IPT_CAP_VALUE.
+_ipt_cap_lookup() { # <command> <probe key>
+  IPT_CAP_VALUE=""
+  [ -n "$MOCK_IPT_FEATURES" ] && return 1
+  _ipt_cap_kernel || return 1
+  [ -f "$IPT_CAP_CACHE" ] || return 1
+  local k c p v
+  while IFS='|' read -r k c p v; do
+    if [ "$k" = "$IPT_CAP_KERNEL" ] && [ "$c" = "$1" ] && [ "$p" = "$2" ]; then
+      IPT_CAP_VALUE="$v"
+      return 0
+    fi
+  done < "$IPT_CAP_CACHE"
+  return 1
+}
+
 _ipt_cap_cache_put() { # <command> <probe key> <value>
   [ -n "$MOCK_IPT_FEATURES" ] && return 0
   local kernel tmp
-  kernel=$(uname -r 2>/dev/null) || return 0
-  [ -n "$kernel" ] || return 0
+  _ipt_cap_kernel || return 0
+  kernel="$IPT_CAP_KERNEL"
   mkdir -p "$STATE_DIR" 2>/dev/null
   tmp="$IPT_CAP_CACHE.tmp.$$"
   if [ -f "$IPT_CAP_CACHE" ]; then
