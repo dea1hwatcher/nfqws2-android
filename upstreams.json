@@ -1,7 +1,7 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-11-29",
-  "module": "nfqws2-android v3.2.0",
+  "updated": "2026-11-30",
+  "module": "nfqws2-android v3.2.2",
   "projects": [
     {
       "id": "zapret2",
@@ -9,10 +9,10 @@
       "repo": "bol-van/zapret2",
       "branch": "master",
       "track": "commits",
-      "ref": "93fbe9af8110107f44b70dba1ee956a0902f65b6",
-      "label": "v1.0.8 (25.11)",
-      "date": "2026-11-25T11:22:46+03:00",
-      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.8); lua/zapret-lib.lua (исправление discopy URG flag, поддержка IPv6-литералов с портами в URL, проверка границ усеченных TLS-записей len+5) и zapret-auto.lua (регистронезависимый is_dpi_redirect с сопоставлением IP-адресов и удалением скобок, обработка без SLD)"
+      "ref": "1462555d09457b768da2f87a3d385afd25193468",
+      "label": "v1.0.9 (29.11)",
+      "date": "2026-11-29T22:18:13+03:00",
+      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.9: --interpreter, package.loadlib в sandbox); lua/zapret-lib.lua и zapret-auto.lua без изменений с v1.0.8"
     },
     {
       "id": "ext",
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "209f9ed420121ad44a15299a734a870cc3122549",
-      "label": "PR #41 / 27.11",
-      "date": "2026-11-27T18:57:57Z",
-      "use": "hardcorp74.conf (multi-L7 QUIC/UDP с --out-range=<n2 и wireguard_response/wireguard_cookie, http_req с tls_clienthello_www_sferum_ru, wide-youtube.l.google.com, ozon.ru), консолидированный lists/ipset_as.list, project-athens.com → user.list"
+      "ref": "d5da6ea41fea43377ee7c282afa3165289a46464",
+      "label": "v0.11.24 (29.11)",
+      "date": "2026-11-29T21:23:33Z",
+      "use": "hardcorp74.conf, консолидированный lists/ipset_as.list, project-athens.com → user.list (0.11.20–0.11.24: правки роутерного меню)"
     },
     {
       "id": "flowseal",
@@ -43,10 +43,10 @@
       "repo": "Flowseal/zapret-discord-youtube",
       "branch": "main",
       "track": "commits",
-      "ref": "fddfee67f0d1a381e8d58c47a89763b4436bf277",
-      "label": "fddfee6 (28.11)",
-      "date": "2026-11-28T20:57:23+03:00",
-      "use": "Пресеты alt/alt3-5/alt8-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, новые youtube_ws/youtube_ws2 (заменены alt14 и fake-tls-auto-alt4 от kinlay0), lua/wssize-compensate.lua (с dis.frag_off) и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list"
+      "ref": "7b09000c6dd41d616525c8f9ca9b66161fa0d6fe",
+      "label": "7b09000 (29.11)",
+      "date": "2026-11-29T23:47:52+03:00",
+      "use": "Пресеты alt/alt3-5/alt8-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, youtube_ws/youtube_ws2, lua/wssize-compensate.lua и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list"
     },
     {
       "id": "zapret2-next",
@@ -66,10 +66,10 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "0a2c91fed32c47e283c738dd380ffe9dedd65915",
-      "label": "v5.095",
-      "date": "2026-11-27T23:08:17+05:00",
-      "use": "Кандидаты умного режима для Google (43-46 и Yt pos=1,host+2,midsld как 51), обновления списков исключений (Blizzard/OEM/DNS-тесты)"
+      "ref": "5ff76ac22934703f3322f067aff64d267c4d8ac7",
+      "label": "v5.099",
+      "date": "2026-11-29T21:32:05+05:00",
+      "use": "Кандидаты умного режима для Google (43-46 и Yt pos=1,host+2,midsld как 51), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase)"
     },
     {
       "id": "nfqws2-keenetic",
@@ -122,10 +122,10 @@
       "branch": "main",
       "path": "strategies/nfqws2",
       "track": "commits",
-      "ref": "0e35241385ff29aec4b7040c06462419b8f1be54",
-      "label": "v0.2.6 (25.11)",
-      "date": "2026-11-25T07:53:27+03:00",
-      "use": "34 .conf (Flowseal 1.10.4 и порты kinlay0 v1.1.5), 6 блобов, 4 hostlist-файла; v0.2.6: исправление zapret-custom.lua (apply_fooling/apply_ip_id), MartinBacker/z2r_rocket/fake_disorder/alt11/general и IPv6 ip6_autottl/TTL fallback parity."
+      "ref": "a544ec80256db8e88459ebbe32e17908dfba2722",
+      "label": "v0.2.7 (29.11)",
+      "date": "2026-11-29T14:40:10+03:00",
+      "use": "v0.2.7: правки исключений user.list/exclude.list/ipset_exclude.list в MartinBacker/circular/circular1/fake_disorder/universal_v13, --payload=discord_ip_discovery,stun в fake_disorder и badsum+tcp_ts_up для strategy=4 в eduncey"
     }
   ]
 }
