@@ -3354,19 +3354,38 @@ on_wifi() {
 }
 
 active_sim_slot() {
-  local sub slot=""
+  local sub slot="" cache c_sub c_slot c_up up now
+  cache="$STATE_DIR/sim_slot"
   sub=$(settings get global multi_sim_data_call 2>/dev/null)
   case "$sub" in
     ''|*[!0-9]*) return 1 ;;
-    *)
-      slot=$(content query --uri content://telephony/siminfo --projection sim_id --where "_id=$sub" 2>/dev/null | sed -n 's/.*sim_id=\([0-9]*\).*/\1/p' | head -n 1)
-      case "$slot" in
-        ''|*[!0-9]*) return 1 ;;
-        *) printf '%s' "$slot"; return 0 ;;
-      esac
-      ;;
   esac
-  return 1
+  # Subscription -> slot mapping changes only when the data SIM is switched, and
+  # that changes the subscription id. A content query starts a Java VM (~1.2 s),
+  # and smart_net_update runs on every start and every network change, so keep
+  # the answer for an hour: a wrong-but-fresh slot is worth minutes of delay.
+  if [ -s "$cache" ]; then
+    read -r c_sub c_slot c_up < "$cache" 2>/dev/null
+    read -r up _ < /proc/uptime 2>/dev/null
+    now=${up%%.*}
+    case "$c_sub$c_slot$c_up$now" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$c_sub" = "$sub" ] && [ "$now" -ge "$c_up" ] && [ $((now - c_up)) -lt 3600 ]; then
+          printf '%s' "$c_slot"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  slot=$(content query --uri content://telephony/siminfo --projection sim_id --where "_id=$sub" 2>/dev/null | sed -n 's/.*sim_id=\([0-9]*\).*/\1/p' | head -n 1)
+  case "$slot" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  read -r up _ < /proc/uptime 2>/dev/null
+  printf '%s %s %s\n' "$sub" "$slot" "${up%%.*}" > "$cache" 2>/dev/null
+  printf '%s' "$slot"
+  return 0
 }
 
 # ── Smart mode ───────────────────────────────────────────────────────────
@@ -3382,11 +3401,17 @@ smart_net_id() {
     dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
   fi
   if [ -z "$dev" ]; then printf 'offline\t'; return 0; fi
-  if on_wifi && ssid=$(active_ssid) && [ -n "$ssid" ]; then
-    printf 'wifi-%s\t%s' "$(printf '%s' "$ssid" | cksum | cut -d' ' -f1)" "$ssid"
-    return 0
-  fi
-  case "$dev" in wlan*|swlan*) printf 'wifi\tWi‑Fi'; return 0 ;; esac
+  # The default route already says Wi-Fi, so on_wifi() must not ask ip again.
+  case "$dev" in
+    wlan*|swlan*)
+      if ssid=$(active_ssid) && [ -n "$ssid" ]; then
+        printf 'wifi-%s\t%s' "$(printf '%s' "$ssid" | cksum | cut -d' ' -f1)" "$ssid"
+        return 0
+      fi
+      printf 'wifi\tWi‑Fi'
+      return 0
+      ;;
+  esac
   op=$(getprop gsm.operator.numeric 2>/dev/null)
   name=$(getprop gsm.operator.alpha 2>/dev/null)
   case "$op" in
