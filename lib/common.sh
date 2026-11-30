@@ -2348,31 +2348,69 @@ firewall_ok() {
   [ "$IPV6_ENABLED" = "0" ] || _firewall_family_ok ip6tables
 }
 
+# Leading zeros in --set-xmark are not stable across iptables versions
+# (0x00100000 is printed as 0x100000), so compare the two halves by text.
+_xmark_same() { # <a> <b> — both 0xVALUE/0xMASK
+  local av="${1%%/*}" am="${1#*/}" bv="${2%%/*}" bm="${2#*/}"
+  av=${av#0x}; am=${am#0x}; bv=${bv#0x}; bm=${bm#0x}
+  while :; do case "$av" in 0?*) av=${av#0} ;; *) break ;; esac; done
+  while :; do case "$am" in 0?*) am=${am#0} ;; *) break ;; esac; done
+  while :; do case "$bv" in 0?*) bv=${bv#0} ;; *) break ;; esac; done
+  while :; do case "$bm" in 0?*) bm=${bm#0} ;; *) break ;; esac; done
+  [ "$av" = "$bv" ] && [ "$am" = "$bm" ]
+}
+
+# One iptables-save per family replaces dozens of -C probes: every iptables
+# process costs ~50 ms on a phone and this check runs on every stop. The dump
+# lists the chains of all tables at once, so a single pass answers whether any
+# module chain or mark rule survived.
+_firewall_family_any_active() { # <iptables|ip6tables>
+  local CMD="$1" out table line ch chains x
+  command -v "$CMD" >/dev/null 2>&1 || return 1
+  command -v "$CMD-save" >/dev/null 2>&1 || return 1
+  out=$("$CMD-save" 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  table=""
+  while IFS= read -r line; do
+    case "$line" in
+      '*'*) table=${line#\*}; continue ;;
+      ':'*)
+        ch=${line%% *}
+        ch=${ch#:}
+        case "$table" in
+          mangle) chains="$IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP" ;;
+          nat)    case "$CMD" in iptables) chains="$IPT_GROUP_NAT" ;; *) continue ;; esac ;;
+          filter) chains="$IPT_GROUP_MQ nfqws_smartkill" ;;
+          *)      continue ;;
+        esac
+        case " $chains " in
+          *" $ch "*) return 0 ;;
+        esac
+        ;;
+      '-A'*)
+        [ "$table" = "mangle" ] || continue
+        case "$line" in
+          *"-m mark --mark $MARK_PROCESSED "*"--set-xmark "*)
+            x=${line##*--set-xmark }
+            x=${x%% *}
+            if [ "$x" = "0x0/0x40000000" ]; then return 0; fi
+            if _xmark_same "$x" "$MARK_RENAT"; then return 0; fi
+            if _xmark_same "$x" "$MARK_TTL_ICMP"; then return 0; fi
+            ;;
+        esac
+        ;;
+    esac
+  done <<EOF
+$out
+EOF
+  return 1
+}
+
 # Logical OR check used by stop(): succeeds (returns 0) if ANY module rule or chain
 # remains in IPv4 or IPv6 mangle/nat/filter tables so partial cleanup is caught.
 firewall_any_active() {
-  local c ch
-  for c in iptables ip6tables; do
-    command -v "$c" >/dev/null 2>&1 || continue
-    "$c" -w -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null && return 0
-    "$c" -w -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null && return 0
-    "$c" -w -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_TTL_ICMP" 2>/dev/null && return 0
-    "$c" -w -t mangle -C POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null && return 0
-    "$c" -w -t mangle -C PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null && return 0
-    "$c" -w -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null && return 0
-    for ch in "$IPT_GROUP_POST" "$IPT_GROUP_PRE" "$IPT_GROUP_FWD" "$IPT_GROUP_QOUT" "$IPT_GROUP_QIN" "$IPT_GROUP_APP"; do
-      "$c" -w -t mangle -S "$ch" >/dev/null 2>&1 && return 0
-    done
-    if [ "$c" = "iptables" ]; then
-      "$c" -w -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null && return 0
-      "$c" -w -t nat -S "$IPT_GROUP_NAT" >/dev/null 2>&1 && return 0
-    fi
-    "$c" -w -t filter -C OUTPUT -j "$IPT_GROUP_MQ" 2>/dev/null && return 0
-    "$c" -w -t filter -C FORWARD -j "$IPT_GROUP_MQ" 2>/dev/null && return 0
-    "$c" -w -t filter -S "$IPT_GROUP_MQ" >/dev/null 2>&1 && return 0
-    "$c" -w -t filter -C OUTPUT -j nfqws_smartkill 2>/dev/null && return 0
-    "$c" -w -t filter -S nfqws_smartkill >/dev/null 2>&1 && return 0
-  done
+  _firewall_family_any_active iptables && return 0
+  _firewall_family_any_active ip6tables && return 0
   return 1
 }
 
