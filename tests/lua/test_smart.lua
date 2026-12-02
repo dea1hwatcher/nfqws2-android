@@ -1140,27 +1140,27 @@ do
 	later(400)
 	writefile(HOME .. "/state/smart_bench", "1 99999\n")
 	later(6)
-	writefile(HOME .. "/state/smart_bench.0", "cdn.discordapp.com 3 " .. clock .. "\n")
-	local c_raw = conn("cdn.discordapp.com")
-	called = {}
-	smart(nil, { target = {}, track = c_raw, outgoing = true, l7payload = "tls_client_hello",
-		dis = { tcp = { th_flags = 0, th_sport = c_raw.port, th_dport = 443 }, payload = string.rep("x", 100) },
-		arg = { slot = "tls", key = "discord", home = HOME, pass = "4" }, func_instance = "smart_tls_key", plan = plan() })
+	writefile(HOME .. "/state/smart_bench.0", "discordapp.com 3 " .. clock .. "\n")
+	local pv_raw = packet(conn("cdn.discordapp.com"), { key = "discord" })
 	local seen_raw = readall(HOME .. "/state/smart_bench.seen") or ""
-	check(called[1] == "s3" and seen_raw:find("cdn.discordapp.com\ttls\t4\t3", 1, true) ~= nil,
-		"smart() raw_host benchmark runs requested variant even with arg.key remap")
+	check(pv_raw == 3 and seen_raw:find("discordapp.com\ttls\t4\t3", 1, true) ~= nil,
+		"smart() raw_host benchmark runs requested variant even with arg.key remap (got " .. tostring(pv_raw) .. ")")
 	os.remove(HOME .. "/state/smart_bench"); os.remove(HOME .. "/state/smart_bench.0")
+
+	-- Switch back to wifi-home BEFORE seeding SMART.db so check_net() doesn't replace it mid-test
 	writefile(HOME .. "/state/smart_net", "wifi-home\n"); later(6)
+	packet(conn("rehome.example"))
 
 	-- MAX_HOSTS (3000) offline db_cap enforcement
 	for i = 1, 3050 do
 		SMART.db["tls|cap" .. i .. ".example"] = { cur = 1, ok = {}, err = {}, cool = {}, cooln = {}, win = {}, seen = clock + i }
 	end
+	later(65)
 	SMART.dirty = false
 	packet(conn("capnew.example"))
 	local dbn = 0
 	for _ in pairs(SMART.db) do dbn = dbn + 1 end
-	check(dbn <= 3000, "SMART.db is capped at MAX_HOSTS (3000) even when offline/non-dirty (actual: " .. dbn .. ")")
+	check(dbn == 3000, "SMART.db is capped at MAX_HOSTS (3000) even when offline/non-dirty (actual: " .. dbn .. ")")
 end
 
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")
