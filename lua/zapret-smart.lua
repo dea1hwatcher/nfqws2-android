@@ -610,17 +610,21 @@ local function load_net(net)
 	return true
 end
 
+local function db_cap()
+	local keys = {}
+	for k in pairs(SM.db) do keys[#keys + 1] = k end
+	if #keys > MAX_HOSTS then
+		table.sort(keys, function(a, b) return (SM.db[a].seen or 0) > (SM.db[b].seen or 0) end)
+		for i = MAX_HOSTS + 1, #keys do SM.db[keys[i]] = nil end
+		restat()
+	end
+end
+
 local function save()
 	if not SM.home or not SM.net or SM.net == "offline" then return end
 	SM.saved = now()
 	if not SM.dirty then return end
-	local keys = {}
-	for k in pairs(SM.db) do keys[#keys + 1] = k end
-	if #keys > MAX_HOSTS then
-		table.sort(keys, function(a, b) return SM.db[a].seen > SM.db[b].seen end)
-		for i = MAX_HOSTS + 1, #keys do SM.db[keys[i]] = nil end
-		restat()
-	end
+	db_cap()
 	local path = netfile(SM.net)
 	local f = io.open(path .. ".tmp", "w")
 	if not f then DLOG_ERR("smart: cannot write " .. path); return end
@@ -667,6 +671,7 @@ local function check_net()
 	SM.net = net
 	SM.rate, SM.raten = nil, 0   -- обычная скорость — у каждой сети своя
 	SM.near = {}                 -- и соседи по серверам
+	SM.slow_recent = {}
 	if load_net(net) then
 		DLOG("smart: network '" .. net .. "': loaded")
 		SJ("сеть " .. net .. ": выученное загружено")
@@ -1311,7 +1316,8 @@ local function step_needs_ts(a)
 	if not a or not a.tcp_ts then return false end
 	if a.badsum or a.tcp_md5 or a.ip_ttl or a.ip6_ttl or a.ip_autottl or a.ip6_autottl
 		or a.tcp_seq or a.tcp_ack or a.tcp_flags_unset or a.tcp_flags_set
-		or a.ip6_ah or a.ip6_routing or a.ip6_hopbyhop or a.ip6_destopt then
+		or a.ip6_ah or a.ip6_routing or a.ip6_hopbyhop or a.ip6_hopbyhop2
+		or a.ip6_destopt or a.ip6_destopt2 then
 		return false
 	end
 	return true
@@ -1405,7 +1411,8 @@ function smart(ctx, desync)
 	-- Telegram через Cloudflare: приложение перебирает два десятка доменов, и
 	-- обрыв у одного не засчитывался — следующее соединение шло уже к другому;
 	-- рабочий вариант одного домена сразу у всех). Только у соединений с именем
-	local host = site_key(desync)
+	local raw_host = site_key(desync)
+	local host = raw_host
 	if host and desync.arg.key then host = desync.arg.key end
 	local nall = count_strategies(desync)
 	local n = nall
@@ -1441,6 +1448,10 @@ function smart(ctx, desync)
 	if not r then
 		r = newrec(leader(slot, n, tonumber(desync.arg.first) or 1, pass))
 		SM.db[key] = r
+		if t - (SM.pruned or 0) >= 60 then
+			SM.pruned = t
+			db_cap()
+		end
 	end
 	-- сайт на варианте вне набора (пул выключили, набор сменился) — к стартовому
 	local cb = base_of(slot, r.cur)
@@ -1452,7 +1463,7 @@ function smart(ctx, desync)
 	local crec = automate_conn_record(desync)
 	-- отладочный замер: вариант задаёт он, итог считает он же
 	if crec and not crec.smart and SM.bench then
-		local bv = bench_variant(host)
+		local bv = bench_variant(raw_host)
 		if bv then
 			-- «-» — проба имени: узнать профиль, а соединение — на выученном
 			-- варианте сайта. Без обхода ТСПУ увидел бы SNI и на время закрыл
@@ -1462,7 +1473,7 @@ function smart(ctx, desync)
 			if base_of(slot, bv) > nall then bv = 0 end
 			crec.smart = { bench = true, done = true, v = bv, maxin = 0, tin = t, t = t }
 			local f = io.open(SM.home .. "/state/smart_bench.seen", "a")
-			if f then f:write(host, "\t", slot, "\t", nall, "\t", bv, "\n"); f:close() end
+			if f then f:write(raw_host, "\t", slot, "\t", nall, "\t", bv, "\n"); f:close() end
 		end
 	end
 	if crec and not crec.smart then
@@ -1547,6 +1558,7 @@ function smart(ctx, desync)
 		if not cs.done and slowbps then
 			DLOG("smart: " .. key .. ": slow answer, " .. math.floor(slowbps) .. " B/s vs " .. math.floor(slowbase) .. " B/s usual here")
 			if not (r.nodpi and r.nodpi > t) then
+				cs.done, cs.failed = true, true
 				SJ(key .. ": медленно — " .. math.floor(slowbps / 1024 + 0.5) .. " КБ/с при обычных для сети " ..
 					math.floor(slowbase / 1024 + 0.5) .. " КБ/с — ошибка " .. vname(slot, cs.v))
 				on_err(slot, key, r, cs.v, n, t, pass, true, cs, "slow16k")

@@ -448,7 +448,8 @@ function timed_fake_split(ctx, desync)
 		rawsend = (type(rawsend_opts_base) == "function") and rawsend_opts_base(desync) or rawsend_opts(desync),
 		reconstruct = {},
 		ipfrag = desync.arg,
-		ipid = desync.arg
+		ipid = desync.arg,
+		fooling = { tcp_ts_up = desync.arg.tcp_ts_up }
 	}
 
 	if desync.arg.blob and blob_exist(desync, desync.arg.blob) then

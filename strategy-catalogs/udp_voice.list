@@ -1,55 +1,52 @@
-# Consolidated UNIQUE strategies for UDP_VOICE (54 entries, deduplicated)
---lua-desync=fake:blob=quic_initial_www_google_com:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
+# Consolidated UNIQUE strategies for UDP_VOICE (51 entries, deduplicated)
+--lua-desync=fake:blob=quic_initial:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
 --lua-desync=fake:blob=0x00
 --lua-desync=fake:blob=0x00:repeats=4
 --lua-desync=fake:blob=0x00:repeats=6
---lua-desync=fake:blob=quic_initial_www_google_com
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=6
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=10
+--lua-desync=fake:blob=quic_initial
+--lua-desync=fake:blob=quic_initial:repeats=6
+--lua-desync=fake:blob=quic_initial:repeats=10
 --lua-desync=fake:blob=0x00000000000000000000000000000000:repeats=2
 --lua-desync=fake:blob=0x00:repeats=4:ip_autottl=0,3-20:ip6_autottl=0,3-20
---lua-desync=fake:repeats=6:blob=quic_initial_www_google_com
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=6:payload=all
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=2:payload=all
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=4:payload=all
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=9:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=12:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=10:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=14:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
+--lua-desync=fake:repeats=6:blob=quic_initial
+--lua-desync=fake:blob=quic_initial:repeats=6:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=2:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=4:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=9:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=12:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=10:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=14:ip_autottl=2,3-20:ip6_autottl=2,3-20:payload=all
 --lua-desync=fake:blob=fake_default_quic:repeats=11:ip_autottl=2,3-20:ip6_autottl=2,3-20 --lua-desync=dht_dn:dn=2
 --lua-desync=fake:blob=fake_default_quic:repeats=11
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=15:ip_ttl=0:ip6_ttl=0:badsum
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=10 --lua-desync=udplen:increment=25
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=11 --lua-desync=dht_dn:dn=2
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=11
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=2
+--lua-desync=fake:blob=quic_initial:repeats=15:ip_ttl=1:ip6_ttl=1:badsum
+--lua-desync=fake:blob=quic_initial:repeats=10 --lua-desync=udplen:increment=25
+--lua-desync=fake:blob=quic_initial:repeats=11 --lua-desync=dht_dn:dn=2
+--lua-desync=fake:blob=quic_initial:repeats=11
+--lua-desync=fake:blob=quic_initial:repeats=2
 --lua-desync=fake:blob=fake_quic:repeats=2
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=4
+--lua-desync=fake:blob=quic_initial:repeats=4
 --lua-desync=fake:blob=quic_initial_vk_com:repeats=6
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=8
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=6 --lua-desync=udplen:increment=10:pattern=0xDEADBEEF
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=7 --lua-desync=udplen:increment=10:pattern=0xDEADBEEF
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=11 --lua-desync=udplen:increment=15
---lua-desync=fake:blob=quic_initial_www_google_com:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:payload=all:repeats=10
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=12
---lua-desync=fake:blob=ACTIVE_DISCORD_UDP:repeats=6
---lua-desync=fake:blob=ACTIVE_DISCORD_UDP:repeats=5
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=4 --lua-desync=fake:blob=ACTIVE_DISCORD_UDP:repeats=4 --lua-desync=fake:blob=ACTIVE_DISCORD_UDP:repeats=4 --lua-desync=fake:blob=quic_initial_www_google_com:repeats=4:payload=all --lua-desync=fake:blob=ACTIVE_DISCORD_UDP:repeats=4:payload=all
+--lua-desync=fake:blob=quic_initial:repeats=8
+--lua-desync=fake:blob=quic_initial:repeats=6 --lua-desync=udplen:increment=10:pattern=0xDEADBEEF
+--lua-desync=fake:blob=quic_initial:repeats=7 --lua-desync=udplen:increment=10:pattern=0xDEADBEEF
+--lua-desync=fake:blob=quic_initial:repeats=11 --lua-desync=udplen:increment=15
+--lua-desync=fake:blob=quic_initial:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:payload=all:repeats=10
+--lua-desync=fake:blob=quic_initial:repeats=12
+--lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=6
+--lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=5
+--lua-desync=fake:blob=quic_initial:repeats=4 --lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=4 --lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=4 --lua-desync=fake:blob=quic_initial:repeats=4:payload=all --lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=4:payload=all
 --lua-desync=z2k_quic_morph_v2:payload=quic_initial:dir=out:packets=2:noise=2:pad_min=8:pad_max=56
---lua-desync=z2k_timing_morph:payload=quic_initial:dir=out:packets=2:chance=80:fakes=2:pad_min=8:pad_max=64 --lua-desync=fake:payload=all:blob=0x00000000000000000000000000000000:repeats=2:out_range=-d10 --lua-desync=send:payload=quic_initial:dir=out:ipfrag=z2k_ipfrag3_tiny:ipfrag_pos_udp=8:ipfrag_pos2=32:ipfrag_overlap12=8:ipfrag_overlap23=8:ipfrag_disorder:ipfrag_next2=255 --lua-desync=drop:payload=quic_initial:dir=out
---lua-desync=z2k_quic_morph_v2:payload=quic_initial:dir=out:packets=2:profile=2:noise=2:pad_min=8:pad_max=64:ipfrag_pos_udp=16:ipfrag_pos2=56:ipfrag_overlap12=16:ipfrag_overlap23=8
---lua-desync=fake:payload=all:blob=quic_initial_www_google_com:repeats=3:ip_autottl=-2,3-20:out_range=-d3
+--lua-desync=z2k_timing_morph:payload=quic_initial:dir=out:packets=2:chance=80:fakes=2:pad_min=8:pad_max=64 --lua-desync=fake:payload=all:blob=0x00000000000000000000000000000000:repeats=2:out_range=-d10 --lua-desync=send:payload=quic_initial:dir=out:ipfrag=z2k_ipfrag3_tiny:ipfrag_pos_udp=8:ipfrag_pos2=32:ipfrag_disorder --lua-desync=drop:payload=quic_initial:dir=out
+--lua-desync=z2k_quic_morph_v2:payload=quic_initial:dir=out:packets=2:profile=2:noise=2:pad_min=8:pad_max=64:ipfrag_pos_udp=16:ipfrag_pos2=56
+--lua-desync=fake:payload=all:blob=quic_initial:repeats=3:ip_autottl=-2,3-20:out_range=-d3
 --lua-desync=fake:payload=all:blob=fake_default_quic:repeats=6:ip_autottl=-2,3-20:out_range=-d100
---lua-desync=send:payload=quic_initial:dir=out:ipfrag=z2k_ipfrag3:ipfrag_pos_udp=16:ipfrag_pos2=48:ipfrag_overlap12=8:ipfrag_overlap23=8:ipfrag_disorder:ipfrag_next2=255 --lua-desync=drop:payload=quic_initial:dir=out
+--lua-desync=send:payload=quic_initial:dir=out:ipfrag=z2k_ipfrag3:ipfrag_pos_udp=16:ipfrag_pos2=48:ipfrag_disorder --lua-desync=drop:payload=quic_initial:dir=out
 --lua-desync=fake:payload=all:blob=0x00000000000000000000000000000000:repeats=2 --lua-desync=send:payload=quic_initial:dir=out:ipfrag:ipfrag_pos_udp=8 --lua-desync=drop:payload=quic_initial:dir=out
 --lua-desync=fake:payload=all:blob=fake_default_quic:repeats=3
 --lua-desync=pass
---lua-desync=fake:blob=discord_udp:repeats=6
---lua-desync=fake:blob=discord_udp:repeats=5
---lua-desync=fake:blob=quic_initial:repeats=6
 --lua-desync=fake:blob=quic_initial_vk_com:repeats=12
---lua-desync=fake:blob=quic_initial_www_google_com:repeats=4 --lua-desync=fake:blob=discord_udp:repeats=4 --lua-desync=fake:blob=discord_udp:repeats=4 --lua-desync=fake:blob=quic_initial_www_google_com:payload=unknown:repeats=4 --lua-desync=fake:blob=discord_udp:payload=unknown:repeats=4
+--lua-desync=fake:blob=quic_initial:repeats=4 --lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=4 --lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=4 --lua-desync=fake:blob=quic_initial:payload=unknown:repeats=4 --lua-desync=fake:blob=quic_initial_steamcommunity_com:payload=unknown:repeats=4
 --lua-desync=fake:blob=quic_initial_5ka_ru:repeats=6 --lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=5
 --lua-desync=fake:blob=quic_initial_vk_com:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:payload=all:repeats=6
---lua-desync=fake:blob=discord_udp:ip_autottl=-1,3-20:repeats=12
---lua-desync=fake:blob=discord_udp:repeats=12
+--lua-desync=fake:blob=quic_initial_steamcommunity_com:ip_autottl=-1,3-20:repeats=12
+--lua-desync=fake:blob=quic_initial_steamcommunity_com:repeats=12

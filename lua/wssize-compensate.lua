@@ -18,17 +18,17 @@ function wssize_compensate(_, desync)
     local flags = bitand(tcp.th_flags, TH_SYN + TH_ACK + TH_FIN + TH_RST)
     local has_data = #(dis.payload or "") > 0
     local state = track.lua_state.wssize_compensate
-
-    -- todo: custom scale factor
+    local target_scale = tonumber(desync.arg and desync.arg.scale) or 1
+    if target_scale < 0 then target_scale = 0 elseif target_scale > 14 then target_scale = 14 end
 
     if desync.outgoing and flags == TH_SYN then
         local shift = window_shift(tcp)
-        if has_data or not shift or shift <= 1 then
+        if has_data or not shift or shift <= target_scale then
             track.lua_state.wssize_compensate = nil
         elseif not state or state.syn_seq ~= tcp.th_seq then
             track.lua_state.wssize_compensate = {
                 syn_seq = tcp.th_seq,
-                multiplier = 2 ^ (shift - 1),
+                multiplier = 2 ^ (shift - target_scale),
             }
         end
         return

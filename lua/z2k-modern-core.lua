@@ -31,36 +31,6 @@ end
 if type(DLOG) ~= "function" then DLOG = function() end end
 if type(DLOG_ERR) ~= "function" then DLOG_ERR = function() end end
 
--- Native hostkey generator for hostname-less flows (Discord/STUN UDP have no
--- SNI). Plug into bol-van's circular() via arg `hostkey=z2k_nohost_key`
--- (automate_host_record extension point, see zapret-auto.lua). Replaces the
--- archived z2k-autocircular allow_nohost behavior natively: instead of the
--- stock standard_hostkey host_ip fallback (which buckets state PER dest-IP →
--- Discord voice state fragments across DC IPs, cold-start on every new IP),
--- this returns a constant "nohost" so all hostname-less flows in the profile
--- share one rotation bucket autostate[key]["nohost"]. Real hostnames (if any
--- ever appear) are honored unchanged. Contract matches
--- tests/test_z2k_circular_allow_nohost.lua cases I1-I6.
-function z2k_nohost_key(desync)
-    local t = desync and desync.track
-    local h = t and t.hostname
-    if h and #h > 0 and not (t and t.hostname_is_ip) then
-        return h
-    end
-    return "nohost"
-end
-
--- Share subdomains using native nld=2; preserve packet hostname, IP literals,
--- address-family splitting and hostless fallback semantics of the native core.
-function z2k_service_hostkey(desync)
-    local copy, arg = {}, {}
-    for k, v in pairs(desync) do copy[k] = v end
-    for k, v in pairs(desync.arg) do arg[k] = v end
-    arg.nld = "2"
-    copy.arg = arg
-    return standard_hostkey(copy)
-end
-
 local function z2k_num(v, fallback)
     local n = tonumber(v)
     if n == nil then return fallback end
@@ -200,7 +170,13 @@ function z2k_ipfrag3(dis, ipfrag_options)
             return nil
         end
 
-        local p1, p2, p3, p4, p5 = z2k_ipfrag3_params(dis, ipfrag_options, totalfrag6)
+        -- RFC 5722: IPv6 nodes must silently discard overlapping fragments
+        local opts6 = {}
+        for k, v in pairs(ipfrag_options) do opts6[k] = v end
+        opts6.ipfrag_overlap12 = 0
+        opts6.ipfrag_overlap23 = 0
+
+        local p1, p2, p3, p4, p5 = z2k_ipfrag3_params(dis, opts6, totalfrag6)
         if not p1 then
             DLOG("z2k_ipfrag3: invalid ipv6 split params")
             return nil
@@ -217,14 +193,20 @@ function z2k_ipfrag3(dis, ipfrag_options)
         local d2 = deepcopy(dis)
         insert_ip6_exthdr(d2.ip6, idxfrag, IPPROTO_FRAGMENT, bu16(bitor(off2, IP6F_MORE_FRAG)) .. bu32(ident))
         if ipfrag_options.ipfrag_next2 then
-            d2.ip6.exthdr[idxfrag].next = tonumber(ipfrag_options.ipfrag_next2)
+            local n2 = tonumber(ipfrag_options.ipfrag_next2)
+            if n2 and n2 ~= 0 and n2 ~= 255 then
+                d2.ip6.exthdr[idxfrag].next = n2
+            end
         end
         d2.ip6.ip6_plen = l3extra_with_frag + len2
 
         local d3 = deepcopy(dis)
         insert_ip6_exthdr(d3.ip6, idxfrag, IPPROTO_FRAGMENT, bu16(off3) .. bu32(ident))
         if ipfrag_options.ipfrag_next3 then
-            d3.ip6.exthdr[idxfrag].next = tonumber(ipfrag_options.ipfrag_next3)
+            local n3 = tonumber(ipfrag_options.ipfrag_next3)
+            if n3 and n3 ~= 0 and n3 ~= 255 then
+                d3.ip6.exthdr[idxfrag].next = n3
+            end
         end
         d3.ip6.ip6_plen = l3extra_with_frag + len3
 
@@ -234,11 +216,11 @@ function z2k_ipfrag3(dis, ipfrag_options)
     return nil
 end
 
--- Tiny overlap profile for z2k_ipfrag3.
+-- Tiny split profile for z2k_ipfrag3 (zero overlap by default for RFC 5722 compliance).
 function z2k_ipfrag3_tiny(dis, ipfrag_options)
     local opts = deepcopy(ipfrag_options or {})
-    if opts.ipfrag_overlap12 == nil then opts.ipfrag_overlap12 = 8 end
-    if opts.ipfrag_overlap23 == nil then opts.ipfrag_overlap23 = 8 end
+    if opts.ipfrag_overlap12 == nil then opts.ipfrag_overlap12 = 0 end
+    if opts.ipfrag_overlap23 == nil then opts.ipfrag_overlap23 = 0 end
     if opts.ipfrag_pos2 == nil then
         local p1
         if dis.tcp then
@@ -647,6 +629,12 @@ function z2k_quic_morph_v2(ctx, desync)
     if not payload_check(desync, "quic_initial") then
         return
     end
+    if desync.replay and not replay_first(desync) then
+        if replay_drop(desync) then
+            return VERDICT_DROP
+        end
+        return
+    end
 
     local arg = desync.arg or {}
     local rec = z2k_quic_state(desync)
@@ -695,25 +683,29 @@ function z2k_quic_morph_v2(ctx, desync)
     -- dropped before reaching the server) — that is the only correct place.
     local out_dis = deepcopy(desync.dis)
     local ipfrag = nil
+    local safe_next2 = tonumber(arg.ipfrag_next2)
+    if safe_next2 == 0 or safe_next2 == 255 then safe_next2 = nil end
+    local safe_next = tonumber(arg.ipfrag_next)
+    if safe_next == 0 or safe_next == 255 then safe_next = nil end
     if profile == 1 then
         ipfrag = {
             ipfrag = "z2k_ipfrag3_tiny",
             ipfrag_pos_udp = z2k_align8(z2k_clamp(arg.ipfrag_pos_udp, 8, 1024, 8)),
             ipfrag_pos2 = z2k_align8(z2k_clamp(arg.ipfrag_pos2, 16, 4096, 32)),
-            ipfrag_overlap12 = z2k_align8(z2k_clamp(arg.ipfrag_overlap12, 0, 512, 8)),
-            ipfrag_overlap23 = z2k_align8(z2k_clamp(arg.ipfrag_overlap23, 0, 512, 8)),
+            ipfrag_overlap12 = desync.dis.ip6 and 0 or z2k_align8(z2k_clamp(arg.ipfrag_overlap12, 0, 512, 0)),
+            ipfrag_overlap23 = desync.dis.ip6 and 0 or z2k_align8(z2k_clamp(arg.ipfrag_overlap23, 0, 512, 0)),
             ipfrag_disorder = true,
-            ipfrag_next2 = tonumber(arg.ipfrag_next2) or 255
+            ipfrag_next2 = safe_next2
         }
     elseif profile == 2 then
         ipfrag = {
             ipfrag = "z2k_ipfrag3",
             ipfrag_pos_udp = z2k_align8(z2k_clamp(arg.ipfrag_pos_udp, 8, 1024, 16)),
             ipfrag_pos2 = z2k_align8(z2k_clamp(arg.ipfrag_pos2, 24, 4096, 56)),
-            ipfrag_overlap12 = z2k_align8(z2k_clamp(arg.ipfrag_overlap12, 0, 512, 16)),
-            ipfrag_overlap23 = z2k_align8(z2k_clamp(arg.ipfrag_overlap23, 0, 512, 8)),
+            ipfrag_overlap12 = desync.dis.ip6 and 0 or z2k_align8(z2k_clamp(arg.ipfrag_overlap12, 0, 512, 0)),
+            ipfrag_overlap23 = desync.dis.ip6 and 0 or z2k_align8(z2k_clamp(arg.ipfrag_overlap23, 0, 512, 0)),
             ipfrag_disorder = true,
-            ipfrag_next2 = tonumber(arg.ipfrag_next2) or 0
+            ipfrag_next2 = safe_next2
         }
     else
         ipfrag = {
@@ -725,7 +717,7 @@ function z2k_quic_morph_v2(ctx, desync)
             ipfrag = "",
             ipfrag_pos_udp = z2k_align8(z2k_clamp(arg.ipfrag_pos_udp, 8, 1024, 16)),
             ipfrag_disorder = true,
-            ipfrag_next = tonumber(arg.ipfrag_next) or 255
+            ipfrag_next = safe_next
         }
     end
 
@@ -737,6 +729,7 @@ function z2k_quic_morph_v2(ctx, desync)
         return VERDICT_PASS
     end
 
+    if desync.replay then replay_drop_set(desync) end
     if arg.nodrop == nil then
         return VERDICT_DROP
     end

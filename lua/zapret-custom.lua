@@ -16,15 +16,20 @@ local function send_custom_fakes(desync, fake_payload, num_fakes, default_ttl, o
 	if num_fakes <= 0 then return end
 	local dis = deepcopy(desync.dis)
 	dis.payload = fake_payload
-	apply_fooling(desync, dis, opts_fake.fooling)
-	apply_ip_id(desync, dis, opts_fake.ipid)
 	-- Fallback TTL ensures unfooled fakes expire before reaching the peer
 	if default_ttl and not has_explicit_fooling(desync.arg) then
 		if dis.ip then dis.ip.ip_ttl = default_ttl end
 		if dis.ip6 then dis.ip6.ip6_hlim = default_ttl end
 	end
+	local seg_opts = {
+		rawsend = opts_fake.rawsend,
+		reconstruct = opts_fake.reconstruct,
+		ipfrag = opts_fake.ipfrag or {},
+		ipid = opts_fake.ipid,
+		fooling = opts_fake.fooling
+	}
 	for _ = 1, num_fakes do
-		rawsend_dissect(dis, opts_fake.rawsend, opts_fake.reconstruct)
+		rawsend_dissect_segmented(desync, dis, nil, seg_opts)
 	end
 end
 

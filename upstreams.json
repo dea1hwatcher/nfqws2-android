@@ -1,6 +1,6 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-11-30",
+  "updated": "2026-12-02",
   "module": "nfqws2-android v3.2.2",
   "projects": [
     {
@@ -9,10 +9,10 @@
       "repo": "bol-van/zapret2",
       "branch": "master",
       "track": "commits",
-      "ref": "1462555d09457b768da2f87a3d385afd25193468",
-      "label": "v1.0.9 (29.11)",
-      "date": "2026-11-29T22:18:13+03:00",
-      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.9: --interpreter, package.loadlib в sandbox); lua/zapret-lib.lua и zapret-auto.lua без изменений с v1.0.8"
+      "ref": "d384ae2c08cec5ef7fd824a312df5f2de6e2ab7d",
+      "label": "v1.0.9+ (01.12)",
+      "date": "2026-12-01T22:46:24+03:00",
+      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.9+ d384ae2c0: LUAEXPORT=1, --interpreter, package.loadlib в sandbox); lua/zapret-lib.lua и zapret-auto.lua без изменений с v1.0.8"
     },
     {
       "id": "ext",
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "d5da6ea41fea43377ee7c282afa3165289a46464",
-      "label": "v0.11.24 (29.11)",
-      "date": "2026-11-29T21:23:33Z",
-      "use": "hardcorp74.conf, консолидированный lists/ipset_as.list, project-athens.com → user.list (0.11.20–0.11.24: правки роутерного меню)"
+      "ref": "2b0356d2c51fc5aab9aa3cd597dfd48a4af466c9",
+      "label": "v0.11.25 (01.12)",
+      "date": "2026-12-01T18:30:05Z",
+      "use": "hardcorp74.conf, консолидированный lists/ipset_as.list, project-athens.com → user.list (0.11.20–0.11.25: правки роутерного меню/tgws/warpscout, стратегии без изменений)"
     },
     {
       "id": "flowseal",
@@ -43,10 +43,10 @@
       "repo": "Flowseal/zapret-discord-youtube",
       "branch": "main",
       "track": "commits",
-      "ref": "7b09000c6dd41d616525c8f9ca9b66161fa0d6fe",
-      "label": "7b09000 (29.11)",
-      "date": "2026-11-29T23:47:52+03:00",
-      "use": "Пресеты alt/alt3-5/alt8-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, youtube_ws/youtube_ws2, lua/wssize-compensate.lua и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list"
+      "ref": "7ae24b4cb97b25bdeea8ddd20c5abeae1dab0dda",
+      "label": "7ae24b4 (01.12)",
+      "date": "2026-12-01T09:46:50+03:00",
+      "use": "Пресеты alt/alt3-5/alt8-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, youtube_ws/youtube_ws2, lua/wssize-compensate.lua и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list (.service/hosts осознанно не переносится)"
     },
     {
       "id": "zapret2-next",
@@ -66,10 +66,10 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "5ff76ac22934703f3322f067aff64d267c4d8ac7",
-      "label": "v5.099",
-      "date": "2026-11-29T21:32:05+05:00",
-      "use": "Кандидаты умного режима для Google (43-46 и Yt pos=1,host+2,midsld как 51), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase)"
+      "ref": "0d6d7306cd8f5609dbef3ab6d3163a8f0fe56f39",
+      "label": "v5.100 (30.11)",
+      "date": "2026-11-30T18:37:40+05:00",
+      "use": "Кандидаты умного режима для Google (43-46, Yt #51 и Yv36/Yv37/gVideo12 как 54-56), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase)"
     },
     {
       "id": "nfqws2-keenetic",
@@ -77,10 +77,10 @@
       "repo": "nfqws/nfqws2-keenetic",
       "branch": "master",
       "track": "releases",
-      "ref": "v1.3.4",
-      "label": "v1.3.4",
-      "date": "2026-11-26T12:53:36Z",
-      "use": "Патч TLS-сборки для CI (перебазирован под zapret2 v1.0.8 с --fuzz=0), fastpath reassembly, wssize 1 + multidisorder midsld"
+      "ref": "v1.4.2",
+      "label": "v1.4.2",
+      "date": "2026-12-01T15:21:56Z",
+      "use": "Патч TLS-сборки для CI, fastpath reassembly, независимое отключение пустых TCP_PORTS/UDP_PORTS (#154), барьер exclude.list перед ipset-профилями, доработка hotspot NAT-ответов, обновления defaults/nfqws2.conf и exclude.list (v1.4.1–v1.4.2)"
     },
     {
       "id": "tachyon",
@@ -110,10 +110,10 @@
       "repo": "Omn1z/nfqws2-keenetic-strategy-selector",
       "branch": "main",
       "track": "commits",
-      "ref": "64dcae9d7b505555312ba2243f5479a2df211191",
-      "label": "v1.9.1+dev (64dcae9)",
-      "date": "2026-11-26T08:56:23+03:00",
-      "use": "Алгоритмы автотестирования и сортировки стратегий обхода DPI; аудит AmneziaWG fw4 dual-tunnel (роутерные правила)."
+      "ref": "0c65d06f840255420e6897a19bcaea8215f3f52c",
+      "label": "v1.9.2 (01.12)",
+      "date": "2026-12-01T06:37:06Z",
+      "use": "Алгоритмы автотестирования, защита tcp_ts-фейков и сортировки стратегий обхода DPI; аудит AmneziaWG fw4 dual-tunnel (роутерные правила)."
     },
     {
       "id": "nfqws-menu-openwrt",
