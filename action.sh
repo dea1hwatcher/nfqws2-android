@@ -1,5 +1,5 @@
 #!/system/bin/sh
-MODDIR="${0%/*}"
+case "$0" in */*) MODDIR="${0%/*}" ;; *) MODDIR=. ;; esac
 case "$MODDIR" in /*) ;; *) MODDIR="$(cd "$MODDIR" 2>/dev/null && pwd)" ;; esac
 CTL="$MODDIR/bin/nfqws2-ctl"
 if sh "$CTL" is-running >/dev/null 2>&1; then

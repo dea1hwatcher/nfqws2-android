@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-MODDIR="${0%/*}"
+case "$0" in */*) MODDIR="${0%/*}" ;; *) MODDIR=. ;; esac
 case "$MODDIR" in /*) ;; *) MODDIR="$(cd "$MODDIR" 2>/dev/null && pwd)" ;; esac
 umask 077
 . "$MODDIR/lib/common.sh"
@@ -57,13 +57,19 @@ watchers_wanted() {
 # device, and failing the user's command meanwhile would be wrong.
 svc_lock_dir() { printf '%s/service.lock' "$STATE_DIR"; }
 dir_lock_acquire() { # <lock_dir> [max ticks of 0.2s]
-  local lock="$1" i=0 max="${2:-75}"
-  [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+  local lock="$1" i=0 max="${2:-75}" reap
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+    reap="${lock}.reap"
+    if mkdir "$reap" 2>/dev/null; then
+      [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+      rmdir "$reap" 2>/dev/null || true
+    fi
+  fi
   while :; do
     mkdir "$lock" 2>/dev/null && return 0
     i=$((i + 1))
     [ "$i" -ge "$max" ] && return 1
-    sleep 0.2
+    sleep 0.2 2>/dev/null || sleep 1
   done
 }
 dir_lock_release() { rmdir "$1" 2>/dev/null; }
@@ -123,13 +129,20 @@ start() {
         start_failed "Error: nfqws2 startup parameters invalid (--dry-run check rejected)."
         return 1
       fi
-      save_strategy_receipt "$CONFFILE" 2>/dev/null || true
     else
       log_msg "Starting nfqws2..."
       ensure_eol "$LISTS_DIR/auto.list"
     fi
     if [ -f "$SK_PIDFILE" ]; then
-      kill -KILL "$(cat "$SK_PIDFILE" 2>/dev/null)" 2>/dev/null
+      local old_sk
+      old_sk=$(cat "$SK_PIDFILE" 2>/dev/null)
+      case "$old_sk" in
+        ''|*[!0-9]*) ;;
+        *)
+          kill -TERM "$old_sk" 2>/dev/null
+          wait_for_process "$old_sk" down 20 || kill -KILL "$old_sk" 2>/dev/null
+          ;;
+      esac
       rm -f "$SK_PIDFILE"
       smartkill_chain del
     fi
@@ -143,7 +156,6 @@ start() {
       kill -KILL "$op" 2>/dev/null
       wait_for_process "$op" down 8
     done
-    export Z2K_ORCHESTRA_FILE="$ORCHESTRA_MEMORY_FILE"
     cd "$MODDIR/bin" || return 1
     set -f
 
@@ -307,7 +319,6 @@ replace_daemon() {
         log_msg "New strategy parameters are invalid — existing process PID $old_pid preserved"
         return 1
       fi
-      save_strategy_receipt "$CONFFILE" 2>/dev/null || true
     fi
 
     # Remember whether the *old* configuration passed traffic: only with a working
@@ -369,9 +380,22 @@ replace_daemon() {
         sleep 5
         if [ -f "$STATE_DIR/rollback_armed" ] && [ "$(cat "$STATE_DIR/rollback_armed" 2>/dev/null)" = "$gate_tok" ] && [ -f "$DESIRED_FILE" ]; then
           if is_running; then
-            rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-            save_working_snapshot
-            log_msg "Watchdog Gate: new configuration successfully stabilized (5s)"
+            if health_probe; then
+              rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
+              save_working_snapshot
+              log_msg "Watchdog Gate: new configuration successfully stabilized (5s)"
+            elif [ "$base_ok" = "1" ]; then
+              sleep 1.5 2>/dev/null || sleep 2
+              if ! health_probe && [ -n "$(route_interface 2>/dev/null)" ]; then
+                log_msg "Watchdog Gate: traffic blocked within 5s — triggering auto-rollback!"
+                rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
+                rollback
+              else
+                rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
+              fi
+            else
+              rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
+            fi
           else
             log_msg "Watchdog Gate: new process crashed within 5s — triggering auto-rollback!"
             rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
@@ -512,11 +536,13 @@ ensure_helper() {
     fi
   ) &
   # Wait briefly for helper to write its PID before releasing lock so concurrent callers don't double-spawn
-  local _hw=0
-  while [ "$_hw" -lt 10 ]; do
+  local _hw=0 _hsleep=0.1
+  if ! sleep 0.1 2>/dev/null; then _hsleep=1; fi
+  while [ "$_hw" -lt 20 ]; do
     if [ -s "$pf" ] && [ "$(cat "$pf" 2>/dev/null)" != "$hp" ]; then break; fi
-    sleep 0.05
+    sleep "$_hsleep"
     _hw=$((_hw + 1))
+    [ "$_hsleep" = "1" ] && [ "$_hw" -ge 2 ] && break
   done
   dir_lock_release "$hl"
   return 0
@@ -556,6 +582,8 @@ smartkill() {
   protect_process
   trap 'smartkill_exit; exit 0' TERM INT HUP
   local w="$SMART_KILL_FILE.work" ver ip lp c up flush=0 n learn_at=0 lp_pid= every
+  local stb
+  local now_s
   # Discard requests from previous run before chain starts (ports may be reused)
   rm -f "$SMART_KILL_FILE"
   smartkill_chain add
@@ -699,10 +727,7 @@ watcher_revive() { # <netwatch|watchdog>
 # Changes immediately signal netwatch to update smart mode and firewall rules.
 net_signature() {
   local dev
-  dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
-  if [ -z "$dev" ]; then
-    dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
-  fi
+  dev=$(route_interface)
   printf '%s|%s|%s' "$dev" "$(vpn_active && echo vpn)" "$(on_wifi && echo wifi)"
 }
 
@@ -724,18 +749,18 @@ netwatch_apply() { # <reason for log>
   case "$sig" in
     '|'*) ;;
     *)
-      if [ -f "$DESIRED_FILE" ] && is_running && [ ! -d "$(svc_lock_dir)" ]; then
+      if [ -f "$DESIRED_FILE" ] && is_running; then
         if [ -n "$ISP_INTERFACE" ] || [ "$ENABLE_HOTSPOT" = "1" ] || ! firewall_ok; then
           log_msg "netwatch: network changed ($1) — rebuilding rules"
-          firewall_start
+          ( firewall_apply_locked )
         else
           log_msg "netwatch: network changed ($1) — rules intact"
         fi
       fi
       ;;
   esac
-  home_check
-  network_strategy_check
+  ( home_check )
+  ( network_strategy_check )
 }
 
 netwatch() {
@@ -805,7 +830,7 @@ netwatch() {
         if [ "$(net_signature)" != "$netsig" ]; then netwatch_apply "recheck"
         else
           smart_net_update
-          [ -z "$rq" ] && { home_check; network_strategy_check; }
+          [ -z "$rq" ] && { ( home_check ); ( network_strategy_check ); }
         fi
       fi
     fi
@@ -892,10 +917,10 @@ watchdog() {
     fi
 
     if { [ "$HOME_WIFI" = "1" ] || [ "$VPN_PAUSE" = "1" ]; } && [ $((tick % 3)) -eq 0 ]; then
-      home_check
+      ( home_check )
     fi
     if [ "$NET_STRATEGY" = "1" ] && [ $((tick % 3)) -eq 0 ]; then
-      network_strategy_check
+      ( network_strategy_check )
     fi
     if [ $((tick % 3)) -eq 0 ] && is_running; then
       smart_net_update
@@ -921,8 +946,15 @@ watchdog() {
       fails=$((fails + 1))
       watchdog_fail_set "$fails"
       log_msg "watchdog: nfqws2 is inactive, auto-restarting (#$fails)..."
-      firewall_stop
-      start
+      (
+        if svc_lock_acquire 10; then
+          trap 'svc_lock_release; exit 130' INT TERM
+          firewall_stop
+          trap - INT TERM
+          svc_lock_release
+        fi
+      )
+      ( start )
       # first attempts are quick (crashes are usually transient), later ones back
       # off so a broken configuration cannot spin forever (interruptible by stop/disable)
       local _wait_sec=0 _sw=0
@@ -957,7 +989,7 @@ watchdog() {
     # fast iptables recovery after a network switch; skip while stopped or start/stop lock held
     if [ -f "$DESIRED_FILE" ] && is_running && [ ! -d "$(svc_lock_dir)" ] && ! firewall_ok; then
       log_msg "watchdog: iptables rules flushed by system — restoring"
-      firewall_start
+      ( firewall_apply_locked )
     fi
     [ $((tick % 25)) -eq 0 ] && rotate_logs
 
@@ -1015,7 +1047,7 @@ home_check() {
         *)    log_msg "Home Wi-Fi «$want» — bypass paused" ;;
       esac
       printf '%s' "$want" > "$HOME_PAUSED_FILE"
-      stop >/dev/null 2>&1
+      ( stop >/dev/null 2>&1 )
       update_description paused "$want"
     elif [ -f "$HOME_PAUSED_FILE" ] && [ "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)" != "$want" ]; then
       printf '%s' "$want" > "$HOME_PAUSED_FILE"
@@ -1028,7 +1060,7 @@ home_check() {
       *)    log_msg "Home Wi-Fi no longer active — bypass resumed" ;;
     esac
     rm -f "$HOME_PAUSED_FILE"
-    start >/dev/null 2>&1 || log_msg "Failed to resume bypass after pause"
+    ( start >/dev/null 2>&1 ) || log_msg "Failed to resume bypass after pause"
   fi
   trap - INT TERM
   dir_lock_release "$STATE_DIR/home.lock"
@@ -1061,10 +1093,10 @@ network_strategy_check() {
       log_msg "Network changed to $(current_network_title 2>/dev/null || echo "$cur_net") — switching to saved strategy «$saved»"
       if sh "$MODDIR/bin/nfqws2-ctl" set-strategy "$saved" >/dev/null 2>&1; then
         load_conf >/dev/null 2>&1 || true
-        if ! SVC_PREVALIDATED=1 replace_daemon >/dev/null 2>&1; then
+        if ! ( SVC_PREVALIDATED=1 replace_daemon >/dev/null 2>&1 ); then
           # If replace_daemon rolled back to working snapshot, keep the healthy daemon alive
           if ! is_running; then
-            stop >/dev/null 2>&1; start >/dev/null 2>&1
+            ( stop >/dev/null 2>&1; start >/dev/null 2>&1 )
           fi
         fi
       fi
@@ -1147,12 +1179,13 @@ case "$1" in
   net_check)          network_strategy_check ;;
   restart)
     if is_running; then
-      if ! replace_daemon; then
-        # Preserve healthy daemon if replace_daemon rolled back to working snapshot
-        if ! is_running; then
-          stop; start
-        fi
+      ret=0
+      replace_daemon || ret=$?
+      # Preserve healthy daemon if replace_daemon rolled back to working snapshot
+      if [ "$ret" -ne 0 ] && ! is_running; then
+        stop; start || ret=$?
       fi
+      (exit "$ret")
     else
       start
     fi
@@ -1175,7 +1208,14 @@ case "$1" in
     if [ -n "$bid" ] && [ "$bid" = "$(cat "$STATE_DIR/boot_id" 2>/dev/null)" ]; then
       log_msg "Повторная загрузка Android без перезагрузки ядра — останавливаю прежние процессы модуля"
       for pf in "$WD_PIDFILE" "$WN_PIDFILE" "$WL_PIDFILE" "$SK_PIDFILE"; do
-        p=$(cat "$pf" 2>/dev/null); case "$p" in ''|*[!0-9]*) ;; *) kill -KILL "$p" 2>/dev/null ;; esac
+        p=$(cat "$pf" 2>/dev/null)
+        case "$p" in
+          ''|*[!0-9]*) ;;
+          *)
+            kill -TERM "$p" 2>/dev/null
+            wait_for_process "$p" down 20 || kill -KILL "$p" 2>/dev/null
+            ;;
+        esac
       done
       stop >/dev/null 2>&1
     fi

@@ -137,7 +137,6 @@ set_strategy() {
   mv -f "$tmp" "$CONFFILE"
   chmod 0644 "$CONFFILE"
   echo "$name" > "$ACTIVE_FILE"
-  save_strategy_receipt "$CONFFILE" 2>/dev/null || true
   if [ "$NET_STRATEGY" = "1" ]; then
     save_net_strategy "$name" >/dev/null 2>&1
   fi
@@ -580,8 +579,10 @@ cmd_doctor() {
   else
     row ok bench "$(M 'хвостов подбора нет' 'no bench leftovers')"
   fi
-  local tp_disp="${TCP_PORTS:-80,443}"
-  local up_disp="${UDP_PORTS:-443}"
+  local tp_disp="${TCP_PORTS=80,443}"
+  local up_disp="${UDP_PORTS=443}"
+  [ -z "${TCP_PORTS+x}" ] && tp_disp="80,443" || tp_disp="$TCP_PORTS"
+  [ -z "${UDP_PORTS+x}" ] && up_disp="443" || up_disp="$UDP_PORTS"
   if [ "${AUTO_PORTS:-0}" = "1" ] || [ "$TCP_PORTS" = "auto" ]; then
     tp_disp=$(collect_capture_ports tcp 2>/dev/null)
     [ -n "$tp_disp" ] || tp_disp="80,443"
@@ -609,10 +610,6 @@ cmd_doctor() {
       row fail ipv6_rules "$(M 'правила IPv6 не установлены — IPv6 не перехватывается' 'IPv6 rules missing — IPv6 traffic is not intercepted')"
     fi
   fi
-  local orch_doc
-  orch_doc=$(grep -c '^[[:space:]]*"[^"]*":' "$ORCHESTRA_MEMORY_FILE" 2>/dev/null || :)
-  [ -n "$orch_doc" ] || orch_doc=0
-  row ok orchestra "$(M "память оркестратора: $orch_doc хостов" "orchestrator memory: $orch_doc hosts")"
   has_ipt_feature iptables -m owner --uid-owner 0 -j RETURN \
     && row ok owner "$(M 'фильтр приложений доступен' 'app filter available')" \
     || row warn owner "$(M 'нет xt_owner — фильтр приложений не сработает' 'no xt_owner — app filter will not work')"
@@ -1211,6 +1208,7 @@ setup_probe_app_rule() {
   if is_running && [ "$APP_MODE" = "include" ] && iptables -w -t mangle -L $IPT_GROUP_APP -n >/dev/null 2>&1; then
     local rule="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
     PROBE_APP_RULE="$rule"
+    printf '%s\n' "$rule" > "$STATE_DIR/probe_app_rule" 2>/dev/null || true
     if ! iptables -w -t mangle -C $IPT_GROUP_APP $rule 2>/dev/null; then
       iptables -w -t mangle -I $IPT_GROUP_APP 1 $rule 2>/dev/null
     fi
@@ -1222,13 +1220,23 @@ setup_probe_app_rule() {
   fi
 }
 cleanup_probe_app_rule() {
-  if [ -n "$PROBE_APP_RULE" ]; then
-    while iptables -w -t mangle -D $IPT_GROUP_APP $PROBE_APP_RULE 2>/dev/null; do :; done
+  local force="${1:-}" rule="${PROBE_APP_RULE:-}"
+  if [ -z "$rule" ] && [ -s "$STATE_DIR/probe_app_rule" ]; then
+    rule=$(cat "$STATE_DIR/probe_app_rule" 2>/dev/null)
+  fi
+  if [ -z "$rule" ] && [ "$force" = "force" ] && [ "$APP_MODE" = "include" ]; then
+    if ! grep -Eq '^(0|root)$' "$CONFDIR/apps.list" 2>/dev/null; then
+      rule="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
+    fi
+  fi
+  if [ -n "$rule" ]; then
+    while iptables -w -t mangle -D $IPT_GROUP_APP $rule 2>/dev/null; do :; done
     if [ "$IPV6_ENABLED" != "0" ] && command -v ip6tables >/dev/null 2>&1; then
-      while ip6tables -w -t mangle -D $IPT_GROUP_APP $PROBE_APP_RULE 2>/dev/null; do :; done
+      while ip6tables -w -t mangle -D $IPT_GROUP_APP $rule 2>/dev/null; do :; done
     fi
     PROBE_APP_RULE=""
   fi
+  rm -f "$STATE_DIR/probe_app_rule" 2>/dev/null || true
 }
 
 resolve_probe_target() { # <host[/path]> -> resolved target
@@ -1995,7 +2003,7 @@ cmd_probe_cancel() {
     fi
     rm -f "$STATE_DIR/probe.pid"
   fi
-  cleanup_probe_app_rule
+  cleanup_probe_app_rule force
   echo OK
 }
 
@@ -3106,7 +3114,6 @@ bench_slot_start() { # <i> <strategy>
   local log
   local pidf
   local args
-  local orch
   local w=0
   q=$(bench_slot_q "$i")
   conf="$STATE_DIR/bench_slot.$i.conf"
@@ -3121,15 +3128,10 @@ bench_slot_start() { # <i> <strategy>
   [ -n "$args" ] || return 1
   dry_run_check "$args" >/dev/null 2>&1 || return 1
 # Verified run overrides parallel result for winner selection
-  orch="$STATE_DIR/bench_slot.$i.orchestra.json"
-  rm -f "$orch"
-  [ -f "$ORCHESTRA_MEMORY_FILE" ] && cp -f "$ORCHESTRA_MEMORY_FILE" "$orch" 2>/dev/null
   rm -f "$pidf"
   (
     cd "$MODDIR/bin" || exit 1
     set -f
-    Z2K_ORCHESTRA_FILE="$orch"
-    export Z2K_ORCHESTRA_FILE
     "$NFQWS_BIN" --daemon --pidfile="$pidf" $args >> "$log" 2>&1
   ) || return 1
   while [ "$w" -lt 10 ]; do
@@ -3783,7 +3785,7 @@ cmd_dpi_distance() {
   trap '_dpi_dist_cleanup' EXIT
   trap 'trap - EXIT; _dpi_dist_cleanup; exit 130' INT TERM
   r=$("$HELPER_BIN" -ttltrace -ip "$ip" -blocked "$BLOBS_DIR/quic_my_youtube_initial.bin" \
-    -open "$BLOBS_DIR/quic_initial_www_google_com.bin" -wait 2s 2>/dev/null)
+    -open "$BLOBS_DIR/quic_initial.bin" -wait 2s 2>/dev/null)
   trap - EXIT INT TERM
   _dpi_dist_cleanup
   [ -n "$r" ] || { echo skip; return 0; }
@@ -3963,39 +3965,6 @@ cmd_googlevideo_discovery() {
   printf 'GOOGLEVIDEO_CDN\t%s\n' "$cdn"
 }
 
-cmd_orchestra_status() {
-  orchestra_status
-  if [ -f "$ORCHESTRA_MEMORY_FILE" ]; then
-    cat "$ORCHESTRA_MEMORY_FILE"
-  fi
-}
-
-cmd_orchestra_lock() {
-  orchestra_lock_strategy "$1" "$2" || { echo "Использование: nfqws2-ctl orchestra-lock <host> <strategy_index>" >&2; exit 1; }
-  echo OK
-}
-
-cmd_orchestra_unlock() {
-  orchestra_unlock_strategy "$1" || { echo "Использование: nfqws2-ctl orchestra-unlock <host>" >&2; exit 1; }
-  echo OK
-}
-
-cmd_orchestra_block() {
-  orchestra_block_strategy "$1" "$2" || { echo "Использование: nfqws2-ctl orchestra-block <host> <strategy_index>" >&2; exit 1; }
-  echo OK
-}
-
-cmd_orchestra_unblock() {
-  orchestra_unblock_strategy "$1" "$2" || { echo "Использование: nfqws2-ctl orchestra-unblock <host> [strategy_index]" >&2; exit 1; }
-  echo OK
-}
-
-cmd_orchestra_clear() {
-  rm -f "$ORCHESTRA_MEMORY_FILE"
-  orchestra_memory_init
-  echo OK
-}
-
 cmd_list_catalogs() {
   local cat
   local label
@@ -4076,10 +4045,10 @@ _cat_replace_payload_block() { # <payload_name> <desync_line> <src_conf> <out_co
 _cat_resolve_blob_file() { # <token> -> prints resolved filename under $BLOBS_DIR or returns 1
   local tok="$1" cand=""
   case "$tok" in
-    tls_google) cand="tls_clienthello_www_google_com.bin" ;;
+    tls_google|tls_clienthello_www_google_com) cand="tls_clienthello.bin" ;;
     tls_google2) cand="tls_clienthello_www_google_com_2.bin" ;;
     tls_google3) cand="tls_clienthello_www_google_com_3.bin" ;;
-    quic_google) cand="quic_initial_www_google_com.bin" ;;
+    quic_google|quic_initial_www_google_com) cand="quic_initial.bin" ;;
     quic_google2) cand="quic_initial_www_google_com_2.bin" ;;
     quic_google3) cand="quic_initial_www_google_com_3.bin" ;;
     quic_rutube) cand="quic_initial_rutube_ru.bin" ;;
@@ -4093,7 +4062,7 @@ _cat_resolve_blob_file() { # <token> -> prints resolved filename under $BLOBS_DI
     stun2) cand="stun2.bin" ;;
     zero256) cand="zero_256.bin" ;;
     zero64|fake_zero64) cand="legacy_zero64.bin" ;;
-    discord_active) cand="ACTIVE_DISCORD_UDP.bin" ;;
+    discord_active|ACTIVE_DISCORD_UDP|discord_udp) cand="quic_initial_steamcommunity_com.bin" ;;
     fake_tls|tls2n) cand="tls_clienthello.bin" ;;
     tls_clienthello_www_onetrust_com) cand="tls_clienthello_max_ru.bin" ;;
     *)
@@ -4499,12 +4468,6 @@ case "$1" in
   restore-replaced-strategy) cmd_restore_replaced_strategy "$2" ;;
   tcp16-status) cmd_tcp16_status ;;
   googlevideo-discovery) cmd_googlevideo_discovery "$2" ;;
-  orchestra-status) cmd_orchestra_status ;;
-  orchestra-lock) cmd_orchestra_lock "$2" "$3" ;;
-  orchestra-unlock) cmd_orchestra_unlock "$2" ;;
-  orchestra-block) cmd_orchestra_block "$2" "$3" ;;
-  orchestra-unblock) cmd_orchestra_unblock "$2" "$3" ;;
-  orchestra-clear) cmd_orchestra_clear ;;
   tg-affinity) cmd_tg_affinity ;;
   stealth) cmd_stealth ;;
   doctor) cmd_doctor ;;
@@ -4596,8 +4559,10 @@ case "$1" in
   delete-import)
     strategy_name_ok "$2" || { echo "Некорректное имя" >&2; exit 1; }
     rm -f "$IMPORTS_DIR/$2.conf"
-    # Active deleted import falls back to standard baseline
-    [ "$(get_current_strategy)" = "imp:$2" ] && echo default > "$ACTIVE_FILE"
+    # Active deleted import falls back cleanly to standard baseline
+    if [ "$(get_current_strategy)" = "imp:$2" ]; then
+      set_strategy default restart >/dev/null || exit 1
+    fi
     echo OK ;;
   rename-import)
     strategy_name_ok "$2" || { echo "Некорректное текущее имя" >&2; exit 1; }
@@ -4638,25 +4603,49 @@ case "$1" in
     case "$chunk_idx" in ''|*[!0-9]*) echo "Некорректный номер чанка: $chunk_idx" >&2; exit 1 ;; esac
     case "$total_chunks" in ''|*[!0-9]*) echo "Некорректное число чанков: $total_chunks" >&2; exit 1 ;; esac
     if [ "$chunk_idx" -lt 1 ] || [ "$total_chunks" -lt 1 ]; then
-      echo "Номер и число чанков должны быть >= 1 ($chunk_idx/$total_chunks)" >&2
+      echo "Некорректный индекс чанка ($chunk_idx/$total_chunks, ожидается >= 1)" >&2
       exit 1
     fi
-    tmp="$f.chunk_tmp"
+    if [ "$chunk_idx" -gt "$total_chunks" ]; then
+      echo "Некорректный индекс чанка ($chunk_idx > $total_chunks)" >&2
+      exit 1
+    fi
+    tmp="$f.chunk_tmp.$$"
+    meta_chunk="$f.chunk_meta"
+    chunk_store="$f.chunk_buf"
     trap 'rm -f "$tmp" "$tmp.part.$$"' INT TERM
     if ! b64d "$b64_data" > "$tmp.part.$$"; then
-      rm -f "$tmp" "$tmp.part.$$"; echo "Не удалось декодировать чанк $chunk_idx" >&2; exit 1
+      rm -f "$tmp" "$tmp.part.$$" "$chunk_store" "$meta_chunk"; echo "Не удалось декодировать чанк $chunk_idx" >&2; exit 1
     fi
     if [ "$chunk_idx" = "1" ]; then
-      rm -f "$tmp"
-      tr -d '\r' < "$tmp.part.$$" > "$tmp" || { rm -f "$tmp" "$tmp.part.$$"; echo "Не удалось записать чанк 1" >&2; exit 1; }
+      rm -f "$chunk_store" "$meta_chunk"
+      if tr -d '\r' < "$tmp.part.$$" > "$chunk_store"; then
+        printf '2 %s\n' "$total_chunks" > "$meta_chunk"
+      else
+        rm -f "$tmp.part.$$" "$chunk_store" "$meta_chunk"; echo "Не удалось записать чанк 1" >&2; exit 1
+      fi
     else
-      tr -d '\r' < "$tmp.part.$$" >> "$tmp" || { rm -f "$tmp" "$tmp.part.$$"; echo "Не удалось дописать чанк $chunk_idx" >&2; exit 1; }
+      exp_next="" exp_total=""
+      if [ -f "$meta_chunk" ]; then
+        read -r exp_next exp_total < "$meta_chunk" 2>/dev/null
+      fi
+      if [ "$exp_next" != "$chunk_idx" ] || [ "$exp_total" != "$total_chunks" ] || [ ! -f "$chunk_store" ]; then
+        rm -f "$tmp.part.$$" "$chunk_store" "$meta_chunk"
+        echo "Нарушен порядок чанков (ожидался ${exp_next:-?}/${exp_total:-?}, получен $chunk_idx/$total_chunks)" >&2
+        exit 1
+      fi
+      if tr -d '\r' < "$tmp.part.$$" >> "$chunk_store"; then
+        printf '%s %s\n' "$((chunk_idx + 1))" "$total_chunks" > "$meta_chunk"
+      else
+        rm -f "$tmp.part.$$" "$chunk_store" "$meta_chunk"; echo "Не удалось дописать чанк $chunk_idx" >&2; exit 1
+      fi
     fi
     rm -f "$tmp.part.$$"
     trap - INT TERM
-    if [ "$chunk_idx" -ge "$total_chunks" ]; then
-      ensure_eol "$tmp"
-      if mv -f "$tmp" "$f"; then
+    if [ "$chunk_idx" -eq "$total_chunks" ]; then
+      ensure_eol "$chunk_store"
+      if mv -f "$chunk_store" "$f"; then
+        rm -f "$meta_chunk"
         chmod 0644 "$f" 2>/dev/null || true
       else
         rm -f "$tmp" 2>/dev/null
@@ -4831,7 +4820,7 @@ EOF
     echo "         get-logs export-logs clear-logs wifi-ssid backup-create backup-list backup-restore backup-restore-b64 probe-dpi probe-cancel net-info dpi-distance bench-strategies check-domain domain-check page-hosts lint lint-lists" >&2
     echo "         smart-status smart-sites smart-export smart-import-b64 smart-learn-once smart-bench smart-apply-variant smart-turbo smart-reset" >&2
     echo "         home-pause net-recheck upload share changelog" >&2
-    echo "         current-network list-net-strategies clear-net-strategies googlevideo-discovery orchestra-status orchestra-lock orchestra-unlock orchestra-block orchestra-unblock orchestra-clear tg-affinity" >&2
+    echo "         current-network list-net-strategies clear-net-strategies googlevideo-discovery tg-affinity" >&2
     echo "         list-catalogs get-catalog catalog-apply-module list-replaced-strategies restore-replaced-strategy" >&2
     exit 1 ;;
 esac

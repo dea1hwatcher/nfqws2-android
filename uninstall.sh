@@ -55,7 +55,7 @@ rm -f /data/adb/ap/bin/nfqws2-ctl /data/adb/ap/bin/zapret2-status \
       /sbin/nfqws2-ctl /sbin/zapret2-status \
       /debug_ramdisk/nfqws2-ctl /debug_ramdisk/zapret2-status 2>/dev/null
 # Restore Android tether offload / DUN flags if service.sh stop did not clear them
-if [ -f /data/adb/nfqws2/state/tether_offload ]; then
+if [ -f /data/adb/nfqws2/state/tether_offload_orig ]; then
   while IFS= read -r _line || [ -n "$_line" ]; do
     _k="${_line%%=*}"
     _v="${_line#*=}"
@@ -77,7 +77,7 @@ if [ -f /data/adb/nfqws2/state/tether_offload ]; then
         fi
         ;;
     esac
-  done < /data/adb/nfqws2/state/tether_offload
+  done < /data/adb/nfqws2/state/tether_offload_orig
 fi
 if [ -f /data/adb/nfqws2/state/tether_dun_orig ] && command -v settings >/dev/null 2>&1; then
   _dun_val=$(cat /data/adb/nfqws2/state/tether_dun_orig 2>/dev/null | tr -d '\r\n')

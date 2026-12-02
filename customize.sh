@@ -44,7 +44,7 @@ fi
 CONF=/data/adb/nfqws2
 mkdir -p "$CONF/lists" "$CONF/state" "$CONF/logs" "$CONF/imports" "$CONF/strategies" ||
   abort "! Cannot create $CONF; check /data/adb access"
-rm -f "$CONF/state/youtube_patch"
+rm -f "$CONF/state/youtube_patch" "$CONF/state/iptables-capabilities" "$CONF/state/sim_slot"
 
 if [ -f "$CONF/nfqws2.conf" ]; then
   if ! sh -n "$CONF/nfqws2.conf" 2>/dev/null; then
@@ -62,6 +62,18 @@ else
   echo "default" > "$CONF/state/active_strategy"
   ui_print "- Created config: $CONF/nfqws2.conf"
 fi
+
+# Migrate deduplicated blob references in preserved user configs
+for cf in "$CONF/nfqws2.conf" "$CONF"/imports/*.conf "$CONF"/strategies/*.conf; do
+  [ -f "$cf" ] || continue
+  if grep -qE '(quic_initial_www_google_com|tls_clienthello_www_google_com|ACTIVE_DISCORD_UDP|discord_udp)\.bin' "$cf" 2>/dev/null; then
+    sed -e 's/quic_initial_www_google_com\.bin/quic_initial.bin/g' \
+        -e 's/tls_clienthello_www_google_com\.bin/tls_clienthello.bin/g' \
+        -e 's/ACTIVE_DISCORD_UDP\.bin/quic_initial_steamcommunity_com.bin/g' \
+        -e 's/discord_udp\.bin/quic_initial_steamcommunity_com.bin/g' \
+        "$cf" > "$cf.migr.$$" 2>/dev/null && [ -s "$cf.migr.$$" ] && { mv -f "$cf.migr.$$" "$cf" && chmod 0644 "$cf" 2>/dev/null || true; } || rm -f "$cf.migr.$$"
+  fi
+done
 
 if [ ! -f "$CONF/state/active_strategy" ]; then
   echo "default" > "$CONF/state/active_strategy"

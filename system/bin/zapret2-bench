@@ -16,7 +16,7 @@ if [ -f "$MODDIR/bin/nfqws2-ctl" ]; then
   exec sh "$MODDIR/bin/nfqws2-ctl" bench-strategies "$@"
 fi
 
-SELF="${0%/*}"
+case "$0" in */*) SELF="${0%/*}" ;; *) SELF=. ;; esac
 case "$SELF" in /*) ;; *) SELF="$(cd "$SELF" 2>/dev/null && pwd)" ;; esac
 ALTDIR="${SELF%/system/bin}"
 if [ -f "$ALTDIR/bin/nfqws2-ctl" ]; then

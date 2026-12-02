@@ -78,11 +78,9 @@ TG_NET6="2001:67c:4e8::/48 2001:b28:f23c::/48 2001:b28:f23d::/48 2001:b28:f23f::
 
 NET_STRATEGIES_DIR="$CONFDIR/net_strategies"
 IPT_CAP_CACHE="$STATE_DIR/iptables-capabilities"
-RECEIPT_FILE="$STATE_DIR/compiled.receipt"
 LIST_COUNTS_CACHE="$STATE_DIR/list_counts.cache"
 SNAPSHOT_DIR="$STATE_DIR/snapshot_working"
 GOOGLEVIDEO_CACHE_FILE="$STATE_DIR/googlevideo_cdn.txt"
-ORCHESTRA_MEMORY_FILE="$STATE_DIR/orchestra_memory.json"
 TG_AFFINITY_FILE="$STATE_DIR/tg_affinity.json"
 TETHER_OFFLOAD_STATE="$STATE_DIR/tether_offload_orig"
 FW_RESTORE_DIR="$STATE_DIR/firewall-restore"
@@ -102,8 +100,8 @@ set_defaults() {
   : "${ISP_INTERFACE:=}"
   : "${IFACE_EXCLUDE:=lo tun+ tap+ wg+ awg+ vpn+ warp+ ppp+ ipsec+ tailscale+ ifb+ dummy+}"
   : "${IPV6_ENABLED:=1}"
-  : "${TCP_PORTS:=80,443,1984,2053,2083,2087,2096,5222,8443}"
-  : "${UDP_PORTS:=443,590:600,1400,3478:3481,5349,19294:19344,49152:65535}"
+  : "${TCP_PORTS=80,443,1984,2053,2083,2087,2096,5222,8443}"
+  : "${UDP_PORTS=443,590:600,1400,3478:3481,5349,19294:19344,49152:65535}"
   : "${NFQUEUE_NUM:=300}"
   : "${NFQWS_USER:=root}"
   : "${LOG_LEVEL:=0}"
@@ -142,6 +140,7 @@ log_msg() {
 }
 
 sync_lists_and_blobs() {
+  local sdir
   # builtin dir check avoids a fork on every netwatch tick and nfqws2-ctl call
   if ! [ -d "$LISTS_DIR" ] || ! [ -d "$LOG_DIR" ] || ! [ -d "$STATE_DIR" ]; then
     mkdir -p "$LISTS_DIR" "$CONFDIR" "$LOG_DIR" "$STATE_DIR" "$CONFDIR/strategy-catalogs" "$CONFDIR/strategies/replaced" 2>/dev/null
@@ -521,7 +520,11 @@ app_rules() {
   fi
   n=$(printf '%s\n' "$uids" | tr ',' '\n' | grep -cE '^[0-9]+$')
   if [ "$REAL_CMD" = "iptables" ]; then
-    printf '%s\n' "$uids" > "$APP_UIDS_FILE"
+    if [ -n "$uids" ]; then
+      printf '%s\n' "$uids" > "$APP_UIDS_FILE"
+    else
+      : > "$APP_UIDS_FILE"
+    fi
     n=$(app_uid_count)
   fi
   if [ "$n" = "0" ]; then
@@ -815,12 +818,17 @@ _startup_args() {
   [ -n "$custom" ] && args="$args $custom --new"
   [ -n "$udp" ] && args="$args $udp --new"
 
+  local ipset_ex=""
+  if [ -n "$ipset" ] && [ -f "$LISTS_DIR/exclude.list" ]; then
+    ipset_ex="--hostlist-exclude=$LISTS_DIR/exclude.list"
+  fi
+
   if [ -n "$quic" ] && [ "$BLOCK_QUIC" != "1" ]; then
-    [ -n "$ipset" ] && args="$args $quic $ipset --ipset-ip=0.0.0.0 --new"
+    [ -n "$ipset" ] && args="$args $quic $ipset $ipset_ex --ipset-ip=0.0.0.0 --new"
     args="$args $quic $extra --new"
   fi
 
-  [ -n "$ipset" ] && args="$args $tcp $ipset --ipset-ip=0.0.0.0 --new"
+  [ -n "$ipset" ] && args="$args $tcp $ipset $ipset_ex --ipset-ip=0.0.0.0 --new"
   args="$args $tcp $extra"
 
   printf '%s' "$args" | tr -s ' ' | lists_dedup | stat_inject | ttl_inject
@@ -960,10 +968,10 @@ heal_blob() { # <blob_path> -> 0 if healed/exists, 1 if not healable
     quic_initial.bin|quic_initial_www_google_com.bin)
       if [ -f "$dir/quic_initial.bin" ]; then
         cp -f "$dir/quic_initial.bin" "$target" 2>/dev/null && return 0
-      elif [ -f "$dir/quic_initial_www_google_com.bin" ]; then
-        cp -f "$dir/quic_initial_www_google_com.bin" "$target" 2>/dev/null && return 0
       elif [ -n "$MODDIR" ] && [ -f "$MODDIR/blobs/quic_initial.bin" ]; then
         cp -f "$MODDIR/blobs/quic_initial.bin" "$target" 2>/dev/null && return 0
+      elif [ -f "$dir/quic_initial_www_google_com.bin" ]; then
+        cp -f "$dir/quic_initial_www_google_com.bin" "$target" 2>/dev/null && return 0
       elif [ -n "$MODDIR" ] && [ -f "$MODDIR/blobs/quic_initial_www_google_com.bin" ]; then
         cp -f "$MODDIR/blobs/quic_initial_www_google_com.bin" "$target" 2>/dev/null && return 0
       fi
@@ -971,12 +979,23 @@ heal_blob() { # <blob_path> -> 0 if healed/exists, 1 if not healable
     tls_clienthello.bin|tls_clienthello_www_google_com.bin)
       if [ -f "$dir/tls_clienthello.bin" ]; then
         cp -f "$dir/tls_clienthello.bin" "$target" 2>/dev/null && return 0
-      elif [ -f "$dir/tls_clienthello_www_google_com.bin" ]; then
-        cp -f "$dir/tls_clienthello_www_google_com.bin" "$target" 2>/dev/null && return 0
       elif [ -n "$MODDIR" ] && [ -f "$MODDIR/blobs/tls_clienthello.bin" ]; then
         cp -f "$MODDIR/blobs/tls_clienthello.bin" "$target" 2>/dev/null && return 0
+      elif [ -f "$dir/tls_clienthello_www_google_com.bin" ]; then
+        cp -f "$dir/tls_clienthello_www_google_com.bin" "$target" 2>/dev/null && return 0
       elif [ -n "$MODDIR" ] && [ -f "$MODDIR/blobs/tls_clienthello_www_google_com.bin" ]; then
         cp -f "$MODDIR/blobs/tls_clienthello_www_google_com.bin" "$target" 2>/dev/null && return 0
+      fi
+      ;;
+    quic_initial_steamcommunity_com.bin|ACTIVE_DISCORD_UDP.bin|discord_udp.bin)
+      if [ -f "$dir/quic_initial_steamcommunity_com.bin" ]; then
+        cp -f "$dir/quic_initial_steamcommunity_com.bin" "$target" 2>/dev/null && return 0
+      elif [ -n "$MODDIR" ] && [ -f "$MODDIR/blobs/quic_initial_steamcommunity_com.bin" ]; then
+        cp -f "$MODDIR/blobs/quic_initial_steamcommunity_com.bin" "$target" 2>/dev/null && return 0
+      elif [ -f "$dir/ACTIVE_DISCORD_UDP.bin" ]; then
+        cp -f "$dir/ACTIVE_DISCORD_UDP.bin" "$target" 2>/dev/null && return 0
+      elif [ -n "$MODDIR" ] && [ -f "$MODDIR/blobs/ACTIVE_DISCORD_UDP.bin" ]; then
+        cp -f "$MODDIR/blobs/ACTIVE_DISCORD_UDP.bin" "$target" 2>/dev/null && return 0
       fi
       ;;
   esac
@@ -1035,41 +1054,6 @@ validate_strategy_blob_references() { # <args_or_conffile>
   return 0
 }
 
-generate_strategy_receipt() { # [conffile]
-  local conf="${1:-$CONFFILE}" f refs file_list old_ifs
-  [ -f "$conf" ] || return 1
-  file_list="$conf"
-  refs=$(_extract_at_paths 0 < "$conf" 2>/dev/null)
-  old_ifs="$IFS"
-  IFS='
-'
-  for f in $refs; do
-    IFS="$old_ifs"
-    if [ -f "$f" ]; then
-      file_list="$file_list $f"
-    fi
-  done
-  IFS="$old_ifs"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum $file_list 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}'
-  else
-    return 1
-  fi
-}
-
-verify_strategy_receipt() { # [conffile]
-  [ -f "$RECEIPT_FILE" ] || return 1
-  local cur
-  cur=$(generate_strategy_receipt "${1:-$CONFFILE}" 2>/dev/null) || return 1
-  [ -n "$cur" ] && [ "$cur" = "$(cat "$RECEIPT_FILE" 2>/dev/null)" ]
-}
-
-save_strategy_receipt() { # [conffile]
-  local r
-  r=$(generate_strategy_receipt "${1:-$CONFFILE}" 2>/dev/null) || return 1
-  [ -n "$r" ] && printf '%s\n' "$r" > "$RECEIPT_FILE"
-}
-
 save_working_snapshot() { # [conffile]
   local conf="${1:-$CONFFILE}"
   mkdir -p "$SNAPSHOT_DIR" 2>/dev/null
@@ -1078,9 +1062,6 @@ save_working_snapshot() { # [conffile]
   fi
   if [ -f "$ACTIVE_FILE" ]; then
     cp -f "$ACTIVE_FILE" "$SNAPSHOT_DIR/active" 2>/dev/null || true
-  fi
-  if [ -f "$RECEIPT_FILE" ]; then
-    cp -f "$RECEIPT_FILE" "$SNAPSHOT_DIR/compiled.receipt" 2>/dev/null || true
   fi
   date +%s > "$SNAPSHOT_DIR/saved_at" 2>/dev/null || true
 }
@@ -1093,9 +1074,6 @@ rollback_to_snapshot() {
   cp -f "$SNAPSHOT_DIR/nfqws2.conf" "$CONFFILE" 2>/dev/null || return 1
   if [ -f "$SNAPSHOT_DIR/active" ]; then
     cp -f "$SNAPSHOT_DIR/active" "$ACTIVE_FILE" 2>/dev/null || true
-  fi
-  if [ -f "$SNAPSHOT_DIR/compiled.receipt" ]; then
-    cp -f "$SNAPSHOT_DIR/compiled.receipt" "$RECEIPT_FILE" 2>/dev/null || true
   fi
   rm -f "$STATE_DIR/rollback_armed" 2>/dev/null || true
   return 0
@@ -1240,144 +1218,13 @@ resolve_googlevideo_cdn() { # [force]
     fi
   fi
   if [ -z "$domain" ]; then
-    domain="rr1---sn-xguxaxjvh-n8me.googlevideo.com"
+    printf 'rr1---sn-xguxaxjvh-n8me.googlevideo.com'
+    return 0
   fi
 
   printf '%s\n' "$domain" > "$GOOGLEVIDEO_CACHE_FILE" 2>/dev/null
   printf '%s' "$domain"
   return 0
-}
-
-orchestra_memory_init() {
-  mkdir -p "$STATE_DIR" 2>/dev/null
-  if [ ! -f "$ORCHESTRA_MEMORY_FILE" ]; then
-    printf '{\n  "max_entries": 3000,\n  "locked": {},\n  "blocked": {},\n  "hosts": {}\n}\n' > "$ORCHESTRA_MEMORY_FILE"
-  fi
-}
-
-_orchestra_edit_json() { # <host> <section: locked|blocked> <idx_or_empty> <as_list: 0|1>
-  local host="$1" section="$2" val="$3" as_list="${4:-0}"
-  case "$host" in
-    ''|*\"*|*\\*) return 1 ;;
-  esac
-  if [ -n "$val" ]; then
-    case "$val" in
-      ''|*[!0-9,]*) return 1 ;;
-    esac
-  fi
-  if [ -z "$section" ]; then
-    _orchestra_edit_json "$host" locked "" 0 || return 1
-    _orchestra_edit_json "$host" blocked "" 0
-    return $?
-  fi
-  case "$section" in
-    locked|blocked) ;;
-    *) return 1 ;;
-  esac
-  orchestra_memory_init
-  command -v awk >/dev/null 2>&1 || return 0
-  local tmp="$ORCHESTRA_MEMORY_FILE.tmp.$$"
-  NFQWS_ORCH_H="$host" awk -v sec="$section" -v val="$val" -v lst="$as_list" '
-    function emit_sec(   i, total) {
-      total = cnt + (val != "" ? 1 : 0)
-      if (total == 0) {
-        printf "  \"%s\": {}%s\n", sec, trail
-        return
-      }
-      printf "  \"%s\": {\n", sec
-      if (val != "") {
-        if (lst) printf "    \"%s\": [%s]%s\n", h, val, (cnt > 0 ? "," : "")
-        else     printf "    \"%s\": %s%s\n", h, val, (cnt > 0 ? "," : "")
-      }
-      for (i = 1; i <= cnt; i++) {
-        printf "    \"%s\": %s%s\n", keys[i], vals[i], (i < cnt ? "," : "")
-      }
-      printf "  }%s\n", trail
-    }
-    function parse_kv(s,   rest, q2, k) {
-      sub(/^[[:space:]]+/, "", s)
-      if (substr(s, 1, 1) != "\"") return
-      rest = substr(s, 2)
-      q2 = index(rest, "\"")
-      if (q2 <= 1) return
-      k = substr(rest, 1, q2 - 1)
-      rest = substr(rest, q2 + 1)
-      sub(/^[[:space:]]*:[[:space:]]*/, "", rest)
-      sub(/,[[:space:]]*$/, "", rest)
-      sub(/[[:space:]]+$/, "", rest)
-      if (k == "" || rest == "" || k == h) return
-      keys[++cnt] = k
-      vals[cnt] = rest
-    }
-    BEGIN { h = ENVIRON["NFQWS_ORCH_H"]; in_s = 0; cnt = 0; trail = "" }
-    !in_s && $0 ~ ("^[[:space:]]*\"" sec "\":[[:space:]]*\\{") {
-      if ($0 ~ /\}[[:space:]]*,?[[:space:]]*$/) {
-        trail = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-        inner = $0
-        sub(/^[^{]*\{/, "", inner)
-        sub(/\}[[:space:]]*,?[[:space:]]*$/, "", inner)
-        if (inner ~ /[^[:space:]]/) {
-          gsub(/,[[:space:]]*"/, "\n\"", inner)
-          n = split(inner, parts, "\n")
-          for (i = 1; i <= n; i++) parse_kv(parts[i])
-        }
-        emit_sec()
-        next
-      }
-      in_s = 1
-      next
-    }
-    in_s {
-      if ($0 ~ /^[[:space:]]*\}[[:space:]]*,?[[:space:]]*$/) {
-        trail = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-        in_s = 0
-        emit_sec()
-        next
-      }
-      parse_kv($0)
-      next
-    }
-    { print }' "$ORCHESTRA_MEMORY_FILE" > "$tmp"
-  if [ -s "$tmp" ]; then
-    mv -f "$tmp" "$ORCHESTRA_MEMORY_FILE"
-  else
-    rm -f "$tmp"
-    return 1
-  fi
-  return 0
-}
-
-_orchestra_rewrite_strategy() { # <host> <idx> <locked|blocked> <value as list>
-  [ -n "$1" ] || return 1
-  [ -n "$2" ] || return 1
-  _orchestra_edit_json "$1" "$3" "$2" "$4"
-}
-orchestra_lock_strategy()  { _orchestra_rewrite_strategy "$1" "$2" locked 0; }
-orchestra_block_strategy() { _orchestra_rewrite_strategy "$1" "$2" blocked 1; }
-
-_orchestra_drop_strategy() { # <host> [section]
-  [ -n "$1" ] || return 1
-  _orchestra_edit_json "$1" "${2:-}" "" 0
-}
-orchestra_unlock_strategy()  { _orchestra_drop_strategy "$1" locked; }
-orchestra_unblock_strategy() { _orchestra_drop_strategy "$1" blocked; }
-
-orchestra_status() {
-  orchestra_memory_init
-  local total locked blocked
-  total=$(grep -c '"strategy":' "$ORCHESTRA_MEMORY_FILE" 2>/dev/null)
-  if [ -z "$total" ]; then
-    total=0
-  fi
-  locked=$(awk '/"locked": \{/{flag=1; next} flag && /\}/{flag=0} flag && /[a-zA-Z0-9]/{cnt++} END{print cnt+0}' "$ORCHESTRA_MEMORY_FILE" 2>/dev/null)
-  if [ -z "$locked" ]; then
-    locked=0
-  fi
-  blocked=$(awk '/"blocked": \{/{flag=1; next} flag && /\}/{flag=0} flag && /[a-zA-Z0-9]/{cnt++} END{print cnt+0}' "$ORCHESTRA_MEMORY_FILE" 2>/dev/null)
-  if [ -z "$blocked" ]; then
-    blocked=0
-  fi
-  printf 'ORCHESTRA\ttotal_hosts=%s\tlocked=%s\tblocked=%s\tmax_lru=3000\n' "$total" "$locked" "$blocked"
 }
 
 
@@ -1406,8 +1253,8 @@ has_ipt_feature() {
   err=$(ipt_probe "$CMD" "$@" 2>&1)
   rc=$?
   case "$err" in
-    # a locked or busy xtables is not a verdict: probe again next time
-    *xtables*|*lock*|*'temporarily unavailable'*) return "$rc" ;;
+    # a locked, busy xtables, or missing binary is not a capability verdict: probe again next time
+    *xtables*|*lock*|*'temporarily unavailable'*|*'not found'*|*'No such file'*) return "$rc" ;;
   esac
   if [ "$rc" -eq 0 ]; then
     _ipt_cap_cache_put "$real" "$key" 1
@@ -1428,34 +1275,19 @@ has_ip() {
   command -v ip >/dev/null 2>&1
 }
 
-# Kernel release, asked at most once per shell: a firewall rebuild runs a dozen
-# cache lookups, and every uname process costs ~10 ms on a phone.
+# Kernel release + module versionCode, asked at most once per shell.
 IPT_CAP_KERNEL=""
 _ipt_cap_kernel() {
   if [ -z "$IPT_CAP_KERNEL" ]; then
-    IPT_CAP_KERNEL=$(uname -r 2>/dev/null)
+    local kern vc
+    kern=$(uname -r 2>/dev/null)
+    vc=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null | head -n1 | tr -d '\r\n')
+    [ -n "$kern" ] && IPT_CAP_KERNEL="${kern}${vc:+:$vc}"
   fi
   [ -n "$IPT_CAP_KERNEL" ]
 }
 
-_ipt_cap_cache_get() { # <command> <probe key>
-  [ -n "$MOCK_IPT_FEATURES" ] && return 1
-  local kernel value
-  _ipt_cap_kernel || return 1
-  kernel="$IPT_CAP_KERNEL"
-  [ -f "$IPT_CAP_CACHE" ] || return 1
-  value=$(while IFS='|' read -r k c p v; do
-    [ "$k" = "$kernel" ] && [ "$c" = "$1" ] && [ "$p" = "$2" ] && {
-      printf '%s' "$v"
-      break
-    }
-  done < "$IPT_CAP_CACHE")
-  [ -n "$value" ] || return 1
-  printf '%s' "$value"
-}
-
-# Same lookup without a command substitution: the caller is a hot path and a
-# subshell per probe would eat part of the gain. Sets IPT_CAP_VALUE.
+# Capability lookup without command substitution: sets IPT_CAP_VALUE.
 _ipt_cap_lookup() { # <command> <probe key>
   IPT_CAP_VALUE=""
   [ -n "$MOCK_IPT_FEATURES" ] && return 1
@@ -1473,10 +1305,17 @@ _ipt_cap_lookup() { # <command> <probe key>
 
 _ipt_cap_cache_put() { # <command> <probe key> <value>
   [ -n "$MOCK_IPT_FEATURES" ] && return 0
-  local kernel tmp
+  local kernel tmp lock w=0
   _ipt_cap_kernel || return 0
   kernel="$IPT_CAP_KERNEL"
   mkdir -p "$STATE_DIR" 2>/dev/null
+  lock="$STATE_DIR/.cap_cache.lock"
+  [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+  while ! mkdir "$lock" 2>/dev/null; do
+    w=$((w + 1))
+    [ "$w" -ge 10 ] && return 0
+    sleep 0.05 2>/dev/null || sleep 1
+  done
   tmp="$IPT_CAP_CACHE.tmp.$$"
   if [ -f "$IPT_CAP_CACHE" ]; then
     while IFS='|' read -r k c p v; do
@@ -1488,16 +1327,27 @@ _ipt_cap_cache_put() { # <command> <probe key> <value>
   if ! mv -f "$tmp" "$IPT_CAP_CACHE"; then
     rm -f "$tmp"
   fi
+  rmdir "$lock" 2>/dev/null || true
 }
 
 ipt_probe() {
   local CMD="$1"; shift
-  local err rc
-  $CMD -w -t mangle -N nfqws_test >/dev/null 2>&1
-  $CMD -w -t mangle -F nfqws_test >/dev/null 2>&1
-  err=$($CMD -w -t mangle -A nfqws_test "$@" 2>&1); rc=$?
-  $CMD -w -t mangle -F nfqws_test >/dev/null 2>&1
-  $CMD -w -t mangle -X nfqws_test >/dev/null 2>&1
+  local ch="nfqws_test_$$" err="" rc=1 attempt=1
+  $CMD -w -t mangle -N "$ch" >/dev/null 2>&1
+  $CMD -w -t mangle -F "$ch" >/dev/null 2>&1
+  while [ "$attempt" -le 3 ]; do
+    err=$($CMD -w -t mangle -A "$ch" "$@" 2>&1); rc=$?
+    [ "$rc" -eq 0 ] && break
+    case "$err" in
+      *xtables*|*lock*|*'temporarily unavailable'*)
+        sleep 0.1 2>/dev/null || sleep 1
+        attempt=$((attempt + 1))
+        ;;
+      *) break ;;
+    esac
+  done
+  $CMD -w -t mangle -F "$ch" >/dev/null 2>&1
+  $CMD -w -t mangle -X "$ch" >/dev/null 2>&1
   [ "$rc" -eq 0 ] || printf '%s' "$err" | tail -n1
   return $rc
 }
@@ -1514,11 +1364,6 @@ _ipt_set_wait_flag() { # <cmd> -> sets IPT_WAIT_CHECKED & IPT_WAIT_FLAG in curre
   elif "$cmd" -w -L -n >/dev/null 2>&1; then
     IPT_WAIT_FLAG="-w"
   fi
-}
-
-ipt_wait_flag() { # <cmd>
-  _ipt_set_wait_flag "${1:-iptables}"
-  printf '%s' "$IPT_WAIT_FLAG"
 }
 
 _ipt_lock_retry() { # <stdin_file_or_empty> <cmd> [args...]
@@ -1618,33 +1463,15 @@ ipt_restore_exec() { # <cmd: iptables|ip6tables> <rules_file>
 
 detect_limiter() {
   local C="${1:-iptables}"
-  local cached
-  cached=$(_ipt_cap_cache_get "$C" limiter)
-  [ -n "$cached" ] && { printf '%s\n' "$cached"; return 0; }
-  if has_ipt_feature $C -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:15 -j RETURN; then
-    cached=connbytes
+  if has_ipt_feature "$C" -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:15 -j RETURN; then
+    printf 'connbytes\n'
   else
-    cached=connmark_out
+    printf 'connmark_out\n'
   fi
-  _ipt_cap_cache_put "$C" limiter "$cached"
-  printf '%s\n' "$cached"
 }
 
 has_multiport() {
-  local C="$1" cached
-  cached=$(_ipt_cap_cache_get "$C" multiport)
-  case "$cached" in
-    0) return 1 ;;
-    1) return 0 ;;
-  esac
-  has_ipt_feature "$C" -p tcp -m multiport --dports 80,443 -j RETURN
-  cached=$?
-  if [ "$cached" -eq 0 ]; then
-    _ipt_cap_cache_put "$C" multiport 1
-  else
-    _ipt_cap_cache_put "$C" multiport 0
-  fi
-  return "$cached"
+  has_ipt_feature "$1" -p tcp -m multiport --dports 80,443 -j RETURN
 }
 
 _fw_counter_chain() {
@@ -1663,16 +1490,43 @@ _fw_counter_chain() {
   $CMD -w -t mangle -A "$CH" -j NFQUEUE --queue-num $NFQUEUE_NUM --queue-bypass
 }
 
+_fw_multiport_chunks() { # <comma_ports> -> space-separated <=15-slot chunks
+  printf '%s' "$1" | awk -F, '
+    {
+      chunk = ""; slots = 0
+      for (i = 1; i <= NF; i++) {
+        p = $i
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
+        if (p == "") continue
+        cost = (p ~ /[:\-]/) ? 2 : 1
+        if (slots > 0 && slots + cost > 15) {
+          printf "%s ", chunk
+          chunk = p
+          slots = cost
+        } else {
+          chunk = (chunk == "" ? p : chunk "," p)
+          slots += cost
+        }
+      }
+      if (chunk != "") printf "%s", chunk
+    }'
+}
+
 _fw_add_rule() {
   # $1: CMD, $2: CHAIN, $3: IFSPEC (-o / -i), $4: proto (tcp/udp), $5: dir (dports/sports), $6: ports, $7: extra flags, $8: target
   local CMD="$1" CH="$2" IFSPEC="$3" PROTO="$4" DIR="$5" PORTS="$6" EXTRA="$7" TARGET="$8"
   [ -z "$PORTS" ] && return 0
 
-  local applied=0
+  local applied=0 chunk chunks=""
   if [ "$HAS_MULTIPORT" = "1" ]; then
-    if $CMD -w -t mangle -A "$CH" $IFSPEC -p "$PROTO" -m multiport "--$DIR" "$PORTS" $EXTRA $TARGET 2>/dev/null; then
-      applied=1
-    fi
+    applied=1
+    chunks=$(_fw_multiport_chunks "$PORTS")
+    for chunk in $chunks; do
+      if ! $CMD -w -t mangle -A "$CH" $IFSPEC -p "$PROTO" -m multiport "--$DIR" "$chunk" $EXTRA $TARGET 2>/dev/null; then
+        applied=0
+        break
+      fi
+    done
   fi
 
   if [ "$applied" = "0" ]; then
@@ -1750,18 +1604,16 @@ _fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
   _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
   _fw_hook_exec "$use_exec" "$CMD" -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
   if [ "$use_exec" = "1" ] && [ "$ENABLE_HOTSPOT" = "1" ]; then
-    if ! ipt_exec "$CMD" -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null; then
-      ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD"
-    fi
+    while "$CMD" -w -t mangle -D FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null; do :; done
+    ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD"
   fi
   if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
     if _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_next" -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null; then
       post_next=$((post_next + 1))
     fi
+    while "$CMD" -w -t nat -D POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null; do :; done
     if [ "$use_exec" = "1" ]; then
-      if ! ipt_exec "$CMD" -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null; then
-        ipt_exec "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
-      fi
+      ipt_exec "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
     else
       "$CMD" -w -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
     fi
@@ -1784,9 +1636,15 @@ _firewall_start_restore() {
   FW_PROBE_CMD="$CMD"
   FW_BATCH_BUF=""
   # use existing builder to populate same rules
-  if ! _firewall_start _fw_batch_cmd; then
+  local build_rc=0
+  _firewall_start _fw_batch_cmd || build_rc=$?
+  if [ "$build_rc" -ne 0 ]; then
     FW_PROBE_CMD=""
     FW_BATCH_BUF=""
+    if [ "$build_rc" -eq 2 ]; then
+      _firewall_stop "$CMD" >/dev/null 2>&1 || true
+      return 2
+    fi
     return 1
   fi
   FW_PROBE_CMD=""
@@ -1861,7 +1719,7 @@ _fw_iface_rules() {
   fi
 
   # NAT fix for UDP (matches the connmark saved in mangle POSTROUTING)
-  if [ "$REAL_CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
+  if [ "$REAL_CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ] && [ -n "$UP" ]; then
     $CMD -w -t nat -A $IPT_GROUP_NAT $OUT -p udp -m connmark --mark $MARK_RENAT -j MASQUERADE
   fi
 
@@ -1878,11 +1736,22 @@ _fw_iface_rules() {
 }
 
 _fw_fwd_rules() { # <cmd> <real_cmd> <out_if> <in_if>
-  local CMD="$1" REAL_CMD="$2" OUT="$3" IN="$4"
-  local UP="$IPT_UDP_EFF" TP="$IPT_TCP_PORTS"
+  local CMD="$1"
+  local REAL_CMD="$2"
+  local OUT="$3"
+  local IN="$4"
+  local UP="$IPT_UDP_EFF"
+  local TP="$IPT_TCP_PORTS"
   _fw_add_mss_clamp "$CMD" "$REAL_CMD" $IPT_GROUP_FWD "$OUT" "$TP"
   [ -n "$UP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" udp dports "$UP" "" "$TARGET_OUT_UDP"
   [ -n "$TP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" tcp dports "$TP" "" "$TARGET_OUT_TCP"
+  if [ -n "$TP" ]; then
+    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" tcp dports "$TP" "--tcp-flags fin fin" "$JNFQ"
+    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" tcp dports "$TP" "--tcp-flags rst rst" "$JNFQ"
+    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "--tcp-flags syn,ack syn,ack" "$JNFQ"
+    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "--tcp-flags fin fin" "$JNFQ"
+    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "--tcp-flags rst rst" "$JNFQ"
+  fi
   [ -n "$UP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" udp sports "$UP" "" "$TARGET_IN_UDP"
   [ -n "$TP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "" "$TARGET_IN_TCP"
 }
@@ -2131,11 +2000,9 @@ _meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
   local C="$1" n ex uids chunk
   command -v "$C" >/dev/null 2>&1 || return 0
   $C -w -t filter -N $IPT_GROUP_MQ 2>/dev/null || return 0
-  if [ -z "$ISP_INTERFACE" ]; then
-    for ex in $IFACE_EXCLUDE; do
-      $C -w -t filter -A $IPT_GROUP_MQ -o "$ex" -j RETURN 2>/dev/null || true
-    done
-  fi
+  for ex in $IFACE_EXCLUDE; do
+    $C -w -t filter -A $IPT_GROUP_MQ -o "$ex" -j RETURN 2>/dev/null || true
+  done
   n=$(printf '%s' "$2" | tr -s ' ' ',')
   if app_mode_active && [ -s "$APP_UIDS_FILE" ] && has_ipt_feature "$C" -m owner --uid-owner 0 -j RETURN; then
     uids=$(cat "$APP_UIDS_FILE" 2>/dev/null | tr ',' '\n' | grep -E '^[0-9]+$' | sort -n -u)
@@ -2241,6 +2108,10 @@ apply_tether_offload() {
       if command -v device_config >/dev/null 2>&1; then
         device_config put tethering override_bpf_offload false 2>/dev/null || true
       fi
+      if [ ! -f "$STATE_DIR/tether_dun_orig" ]; then
+        settings get global tether_dun_required 2>/dev/null > "$STATE_DIR/tether_dun_orig" || true
+      fi
+      settings put global tether_dun_required 0 2>/dev/null || true
     fi
     bpf_offload_detach
     local udev
@@ -2292,7 +2163,7 @@ restore_tether_offload() {
 
 # check both rc: firewall_ip6tables returns 0 when IPv6 is off, masking an iptables failure
 firewall_start() {
-  local rc=0
+  local rc=0 v4_rc=0 v6_rc=0
   FW_IN_START=1
   FW_APP_UIDS=""
   FW_APP_UIDS_SET=0
@@ -2300,20 +2171,51 @@ firewall_start() {
   FW_RESTORE_DIR="$STATE_DIR/firewall-restore"
   mkdir -p "$FW_RESTORE_DIR" 2>/dev/null
   if command -v iptables-restore >/dev/null 2>&1; then
-    firewall_iptables_restore || { firewall_iptables || rc=1; }
+    firewall_iptables_restore || v4_rc=$?
+    if [ "$v4_rc" -eq 2 ]; then
+      rc=2
+    elif [ "$v4_rc" -ne 0 ]; then
+      v4_rc=0
+      firewall_iptables || v4_rc=$?
+      if [ "$v4_rc" -eq 2 ]; then rc=2; elif [ "$v4_rc" -ne 0 ]; then rc=1; fi
+    fi
   else
-    firewall_iptables || rc=1
+    firewall_iptables || v4_rc=$?
+    if [ "$v4_rc" -eq 2 ]; then rc=2; elif [ "$v4_rc" -ne 0 ]; then rc=1; fi
+  fi
+  if [ "$rc" -eq 2 ]; then
+    _firewall_stop iptables >/dev/null 2>&1 || true
+    _firewall_stop ip6tables >/dev/null 2>&1 || true
+    meta_quic_stop >/dev/null 2>&1 || true
+    FW_IN_START=0
+    FW_APP_UIDS=""
+    FW_APP_UIDS_SET=0
+    return 1
   fi
   if [ "$IPV6_ENABLED" = "0" ]; then
     _firewall_stop ip6tables >/dev/null 2>&1 || true
   elif command -v ip6tables-restore >/dev/null 2>&1; then
-    firewall_ip6tables_restore || { firewall_ip6tables || rc=1; }
+    firewall_ip6tables_restore || v6_rc=$?
+    if [ "$v6_rc" -eq 2 ]; then
+      rc=2
+    elif [ "$v6_rc" -ne 0 ]; then
+      v6_rc=0
+      firewall_ip6tables || v6_rc=$?
+      if [ "$v6_rc" -eq 2 ]; then rc=2; elif [ "$v6_rc" -ne 0 ]; then rc=1; fi
+    fi
   else
-    firewall_ip6tables || rc=1
+    firewall_ip6tables || v6_rc=$?
+    if [ "$v6_rc" -eq 2 ]; then rc=2; elif [ "$v6_rc" -ne 0 ]; then rc=1; fi
   fi
   FW_IN_START=0
   FW_APP_UIDS=""
   FW_APP_UIDS_SET=0
+  if [ "$rc" -eq 2 ]; then
+    _firewall_stop iptables >/dev/null 2>&1 || true
+    _firewall_stop ip6tables >/dev/null 2>&1 || true
+    meta_quic_stop >/dev/null 2>&1 || true
+    return 1
+  fi
   if [ "$IPV6_ENABLED" = "1" ] && ! _firewall_family_ok ip6tables; then
     # logged on start, not on every watchdog re-apply; the doctor keeps showing it
     [ -f "$DESIRED_FILE" ] || log_msg "Error: ip6tables rules failed to apply — IPv6 traffic is not intercepted"
@@ -2365,11 +2267,34 @@ _xmark_same() { # <a> <b> — both 0xVALUE/0xMASK
 # lists the chains of all tables at once, so a single pass answers whether any
 # module chain or mark rule survived.
 _firewall_family_any_active() { # <iptables|ip6tables>
-  local CMD="$1" out table line ch chains x
+  local CMD="$1" out="" table line ch chains x attempt=1
   command -v "$CMD" >/dev/null 2>&1 || return 1
-  command -v "$CMD-save" >/dev/null 2>&1 || return 1
-  out=$("$CMD-save" 2>/dev/null) || return 1
-  [ -n "$out" ] || return 1
+  if command -v "$CMD-save" >/dev/null 2>&1; then
+    while [ "$attempt" -le 3 ]; do
+      out=$("$CMD-save" 2>/dev/null)
+      [ -n "$out" ] && break
+      sleep 0.2 2>/dev/null || sleep 1
+      attempt=$((attempt + 1))
+    done
+  fi
+  if [ -z "$out" ]; then
+    # If mangle table itself does not exist in kernel (e.g. IPv6 off), family is inactive
+    "$CMD" -w -t mangle -S >/dev/null 2>&1 || return 1
+    for ch in $IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP nfqws_bench_out nfqws_bench_in; do
+      "$CMD" -w -t mangle -S "$ch" >/dev/null 2>&1 && return 0
+    done
+    if [ "$CMD" = "iptables" ]; then
+      "$CMD" -w -t nat -S "$IPT_GROUP_NAT" >/dev/null 2>&1 && return 0
+    fi
+    for ch in $IPT_GROUP_MQ nfqws_smartkill; do
+      "$CMD" -w -t filter -S "$ch" >/dev/null 2>&1 && return 0
+    done
+    # Table exists yet save was unavailable and individual checks saw nothing: verify save not failing on lock
+    if command -v "$CMD-save" >/dev/null 2>&1 && ! "$CMD-save" >/dev/null 2>&1; then
+      return 0
+    fi
+    return 1
+  fi
   table=""
   while IFS= read -r line; do
     case "$line" in
@@ -2378,7 +2303,7 @@ _firewall_family_any_active() { # <iptables|ip6tables>
         ch=${line%% *}
         ch=${ch#:}
         case "$table" in
-          mangle) chains="$IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP" ;;
+          mangle) chains="$IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP nfqws_bench_out nfqws_bench_in" ;;
           nat)    case "$CMD" in iptables) chains="$IPT_GROUP_NAT" ;; *) continue ;; esac ;;
           filter) chains="$IPT_GROUP_MQ nfqws_smartkill" ;;
           *)      continue ;;
@@ -2393,7 +2318,7 @@ _firewall_family_any_active() { # <iptables|ip6tables>
           *"-m mark --mark $MARK_PROCESSED "*"--set-xmark "*)
             x=${line##*--set-xmark }
             x=${x%% *}
-            if [ "$x" = "0x0/0x40000000" ]; then return 0; fi
+            if _xmark_same "$x" "0x0/0x40000000"; then return 0; fi
             if _xmark_same "$x" "$MARK_RENAT"; then return 0; fi
             if _xmark_same "$x" "$MARK_TTL_ICMP"; then return 0; fi
             ;;
@@ -2446,7 +2371,7 @@ bench_slot_stop() { # <i> — stop instance and clean files
     rm -f "$pidf"
   fi
   rm -f "$STATE_DIR/bench_slot.$i.conf" "$STATE_DIR/bench_slot.$i.conf.raw" \
-        "$STATE_DIR/bench_slot.$i.log" "$STATE_DIR/bench_slot.$i.orchestra.json"
+        "$STATE_DIR/bench_slot.$i.log"
   return 0
 }
 
@@ -2791,7 +2716,6 @@ system_config() {
     log_msg "conntrack: nf_conntrack_max was $cur_max, raising to 16384 (reference router value)"
     _sysctl_write_raw net.netfilter.nf_conntrack_max 16384
   fi
-  setup_cli_symlinks
   if [ "${SVC_PREVALIDATED:-0}" != "1" ]; then
     local _sbid=""
     _sbid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -2805,16 +2729,6 @@ system_config() {
 # ── Stealth & root detection hiding (bindhosts-compatible mechanisms) ─────────
 # Integrates SuSFS (try_umount, sus_path, sus_mount, kstat spoofing),
 # KernelSU native kernel umount, SELinux context cloning, and safe CLI symlinks.
-
-detect_root_manager() {
-  if [ "${APATCH:-}" = "true" ] || [ -d /data/adb/ap ]; then
-    echo "APatch"
-  elif [ "${KSU:-}" = "true" ] || [ -d /data/adb/ksu ]; then
-    echo "KernelSU"
-  else
-    echo "Magisk"
-  fi
-}
 
 find_susfs_bin() {
   local b=""
@@ -3276,6 +3190,27 @@ active_ssid() {
   printf '%s' "$s"
 }
 
+route_interface() {
+  local dev
+  dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  fi
+  printf '%s' "$dev"
+}
+
+_wl_fetch_url() { # <fetcher> <fetch_bin> <host> <outfile>
+  local fetcher="$1" fetch_bin="$2" host="$3" outfile="$4"
+  case "$fetcher" in
+    # TLS handshake, not TCP connect: some carriers let TCP through to any
+    # host and cut only TLS, so time_connect called a whitelist "normal".
+    curl) "${fetch_bin:-curl}" -s -k -o /dev/null -m 8 --connect-timeout 5 -w '%{time_appconnect}' "https://$host/" > "$outfile" 2>/dev/null ;;
+    "busybox wget") "${fetch_bin:-busybox}" wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
+    wget) wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
+    openssl) (printf 'QUIT\n' | timeout 5 openssl s_client -connect "$host:443" -quiet 2>/dev/null >/dev/null) && echo "0.1" > "$outfile" ;;
+  esac
+}
+
 # Mobile operator whitelist detection: Russian mobile carriers sometimes enforce
 # whitelists where foreign non-blocked sites cannot connect, while Russian sites do.
 WL_FOREIGN="github.com www.microsoft.com www.apple.com www.wikipedia.org www.cloudflare.com"
@@ -3302,7 +3237,7 @@ wl_probe() {
       elif command -v openssl >/dev/null 2>&1; then
         fetcher="openssl"
       else
-        log_msg "wl_probe: No suitable tool (curl/wget/openssl) found, carrier whitelist detection disabled"
+        log_msg "wl_probe: No suitable tool (curl/wget/openssl) found, carrier whitelist detection disabled" >&2
         echo unknown
         return 0
       fi
@@ -3310,21 +3245,9 @@ wl_probe() {
   esac
 
   rm -rf "$d"; mkdir -p "$d" || { echo unknown; return 0; }
-  
-  fetch_url() {
-    local host="$1" outfile="$2"
-    case "$fetcher" in
-      # TLS handshake, not TCP connect: some carriers let TCP through to any
-      # host and cut only TLS, so time_connect called a whitelist "normal".
-      curl) "${fetch_bin:-curl}" -s -k -o /dev/null -m 8 --connect-timeout 5 -w '%{time_appconnect}' "https://$host/" > "$outfile" 2>/dev/null ;;
-      "busybox wget") "${fetch_bin:-busybox}" wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
-      wget) wget -q -T 5 -t 1 --no-check-certificate -O /dev/null "https://$host/" && echo "0.1" > "$outfile" ;;
-      openssl) (printf 'QUIT\n' | timeout 5 openssl s_client -connect "$host:443" -quiet 2>/dev/null >/dev/null) && echo "0.1" > "$outfile" ;;
-    esac
-  }
 
-  for h in $WL_FOREIGN; do fetch_url "$h" "$d/f.$h" & done
-  for h in $WL_ALLOWED; do fetch_url "$h" "$d/w.$h" & done
+  for h in $WL_FOREIGN; do _wl_fetch_url "$fetcher" "$fetch_bin" "$h" "$d/f.$h" & done
+  for h in $WL_ALLOWED; do _wl_fetch_url "$fetcher" "$fetch_bin" "$h" "$d/w.$h" & done
   wait
   
   for h in "$d"/f.*; do awk '{ exit !($1 + 0 > 0) }' "$h" 2>/dev/null && f=$((f + 1)); done
@@ -3348,13 +3271,13 @@ on_wifi() {
   [ "$up" = 1 ] || return 1
   # A phone sharing mobile data has wlan* up too; Wi-Fi means the traffic
   # actually leaves through wlan. No route: keep the old interface-based answer.
-  dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+  dev=$(route_interface)
   case "$dev" in ''|wlan*|swlan*) return 0 ;; esac
   return 1
 }
 
 active_sim_slot() {
-  local sub slot="" cache c_sub c_slot c_up up now
+  local sub slot="" cache c_sub c_slot c_up up now tmp
   cache="$STATE_DIR/sim_slot"
   sub=$(settings get global multi_sim_data_call 2>/dev/null)
   case "$sub" in
@@ -3368,13 +3291,17 @@ active_sim_slot() {
     read -r c_sub c_slot c_up < "$cache" 2>/dev/null
     read -r up _ < /proc/uptime 2>/dev/null
     now=${up%%.*}
-    case "$c_sub$c_slot$c_up$now" in
-      ''|*[!0-9]*) ;;
-      *)
-        if [ "$c_sub" = "$sub" ] && [ "$now" -ge "$c_up" ] && [ $((now - c_up)) -lt 3600 ]; then
-          printf '%s' "$c_slot"
-          return 0
-        fi
+    case "$c_sub:$c_slot:$c_up:$now" in
+      *:*:*:*)
+        case "$c_sub$c_slot$c_up$now" in
+          ''|*[!0-9]*) ;;
+          *)
+            if [ -n "$c_sub" ] && [ -n "$c_slot" ] && [ -n "$c_up" ] && [ "$c_sub" = "$sub" ] && [ "$now" -ge "$c_up" ] && [ $((now - c_up)) -lt 3600 ]; then
+              printf '%s' "$c_slot"
+              return 0
+            fi
+            ;;
+        esac
         ;;
     esac
   fi
@@ -3383,7 +3310,12 @@ active_sim_slot() {
     ''|*[!0-9]*) return 1 ;;
   esac
   read -r up _ < /proc/uptime 2>/dev/null
-  printf '%s %s %s\n' "$sub" "$slot" "${up%%.*}" > "$cache" 2>/dev/null
+  tmp="$cache.tmp.$$"
+  if printf '%s %s %s\n' "$sub" "$slot" "${up%%.*}" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$cache" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  else
+    rm -f "$tmp" 2>/dev/null
+  fi
   printf '%s' "$slot"
   return 0
 }
@@ -3395,13 +3327,9 @@ smart_active() { case "$NFQWS_BASE_ARGS" in *zapret-smart.lua*) return 0 ;; esac
 
 # Network ID & label: Wi-Fi by SSID, mobile by operator code. Offline if no route.
 smart_net_id() {
-  local dev ssid op name
-  dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
-  if [ -z "$dev" ]; then
-    dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
-  fi
+  local dev ssid op name d n="${NFQWS_SYSNET:-/sys/class/net}" s
+  dev=$(route_interface)
   if [ -z "$dev" ]; then printf 'offline\t'; return 0; fi
-  # The default route already says Wi-Fi, so on_wifi() must not ask ip again.
   case "$dev" in
     wlan*|swlan*)
       if ssid=$(active_ssid) && [ -n "$ssid" ]; then
@@ -3410,6 +3338,16 @@ smart_net_id() {
       fi
       printf 'wifi\tWi‑Fi'
       return 0
+      ;;
+    tun*|tap*|wg*|awg*|vpn*|warp*|ppp*|tailscale*|ipsec*)
+      for d in "$n"/wlan* "$n"/swlan*; do
+        [ -r "$d/operstate" ] || continue
+        s=$(cat "$d/operstate" 2>/dev/null)
+        if [ "$s" = up ] && ssid=$(current_ssid) && [ -n "$ssid" ]; then
+          printf 'wifi-%s\t%s' "$(printf '%s' "$ssid" | cksum | cut -d' ' -f1)" "$ssid"
+          return 0
+        fi
+      done
       ;;
   esac
   op=$(getprop gsm.operator.numeric 2>/dev/null)
@@ -3423,6 +3361,12 @@ smart_net_id() {
         [ -n "$op_sel" ] && op="$op_sel"
         [ -n "$name_sel" ] && name="$name_sel"
       fi
+      ;;
+  esac
+  case "$op" in
+    *,*)
+      op=$(printf '%s' "$op" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") { print $i; exit } }')
+      name=$(printf '%s' "$name" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") { print $i; exit } }')
       ;;
   esac
   op=${op%%,*}
