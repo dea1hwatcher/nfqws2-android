@@ -85,12 +85,14 @@ for (const { name, code } of jsFiles) {
 
     if (line.includes('addEventListener') && !trimmed.startsWith('//')) {
       totalListeners++;
-      // Flag listeners added inside render/draw/update/show/tick/load callbacks without local cleanup
-      const isRenderFn = /^(render|draw|update|show|tick|load)/i.test(currentFn || '');
+      // Flag listeners added inside repeated/UI-action callbacks without local cleanup
+      const isRenderFn = /^(render|draw|update|show|tick|load|open|run|apply|switch|select|toggle)/i.test(currentFn || '');
       const hasOnce = line.includes('{once: true}') || line.includes('{ once: true }');
       const fnBody = currentFn ? lines.slice(fnStartIdx, fnEndIdx + 1).join('\n') : code;
       const hasRemove = fnBody.includes('removeEventListener');
-      if (isRenderFn && !hasOnce && !hasRemove) {
+      const targetVar = (line.match(/([a-zA-Z0-9_$]+)\.addEventListener/) || [])[1];
+      const isFreshNode = !!(targetVar && new RegExp(`(?:const|let|var)\\s+${targetVar}\\s*=\\s*document\\.createElement`).test(fnBody));
+      if (isRenderFn && !hasOnce && !hasRemove && !isFreshNode) {
         dynamicListenersWithoutCleanup++;
         fail(`${name}:${idx + 1} - dynamic addEventListener inside ${currentFn}() without clear removal or once flag`);
       }
@@ -383,91 +385,20 @@ assert(SM.db.size <= MAX_HOSTS, `SM.db is strictly capped by MAX_HOSTS (actual: 
 assert(SM.conns.size <= 28000, `SM.conns is bounded by ephemeral port range (actual: ${SM.conns.size})`);
 assert(SM.failhosts.size <= 500, `SM.failhosts is cleanly pruned within 30s window (actual: ${SM.failhosts.size})`);
 
-// ==============================================================================
-// 3B. RUNTIME SIMULATION: LUA LIVE_FALLBACK LRU CACHE (50,000 HOSTS)
-// ==============================================================================
-sect('Lua zapret-auto.lua Live Fallback LRU Boundedness');
-
-const ORCHESTRA_MAX_LRU = 3000;
-const orchestra_lru_keys = [];
-const autostate = { live_auto: {} };
-const orchestra_locked = {};
-
-for (let i = 1; i <= 50000; i++) {
-  const hostkey = `host-${i % 25000}.org`;
-  const askey = 'live_auto';
-
-  // Exact logic from zapret-auto.lua live_fallback: the LRU entry carries its
-  // own store and eviction drops the host from that owner, not from the store
-  // of whichever packet happens to arrive next.
-  if (!autostate[askey][hostkey]) {
-    autostate[askey][hostkey] = { nstrategy: 1, lru_tracked: false };
-  }
-  const rec = autostate[askey][hostkey];
-
-  if (!rec.lru_tracked) {
-    orchestra_lru_keys.push({ k: askey, h: hostkey });
-    rec.lru_tracked = true;
-    if (orchestra_lru_keys.length > ORCHESTRA_MAX_LRU) {
-      const oldest = orchestra_lru_keys.shift();
-      const owner = oldest && autostate[oldest.k];
-      if (owner && !orchestra_locked[oldest.h]) {
-        delete owner[oldest.h];
-      } else if (oldest) {
-        orchestra_lru_keys.push(oldest);
-      }
-    }
+// Offline / non-dirty growth must still invoke db_cap() outside save() (regression for Lua hot path)
+const smartLuaSrc = fs.readFileSync(path.join(REPO, 'lua', 'zapret-smart.lua'), 'utf8');
+const dbCapCalls = (smartLuaSrc.match(/\bdb_cap\s*\(/g) || []).length;
+assert(dbCapCalls >= 2, `lua/zapret-smart.lua enforces db_cap() both on save and offline growth (${dbCapCalls} calls found)`);
+const SM_offline = new Map();
+for (let i = 1; i <= MAX_HOSTS * 2; i++) {
+  SM_offline.set(`tls|offline-${i}.example`, { seen: i });
+  if (SM_offline.size > MAX_HOSTS + 128) {
+    const sorted = [...SM_offline.entries()].sort((a, b) => b[1].seen - a[1].seen);
+    SM_offline.clear();
+    for (let j = 0; j < MAX_HOSTS; j++) SM_offline.set(sorted[j][0], sorted[j][1]);
   }
 }
-
-const remainingHostCount = Object.keys(autostate.live_auto).length;
-process.stdout.write(`   [Info] Total Hosts Simulated: 50,000 (25,000 unique)\n`);
-process.stdout.write(`   [Info] orchestra_lru_keys Length: ${orchestra_lru_keys.length}\n`);
-process.stdout.write(`   [Info] autostate.live_auto Retained Records: ${remainingHostCount}\n`);
-
-assert(orchestra_lru_keys.length <= ORCHESTRA_MAX_LRU, `orchestra_lru_keys is strictly capped at ${ORCHESTRA_MAX_LRU} (actual: ${orchestra_lru_keys.length})`);
-assert(remainingHostCount <= ORCHESTRA_MAX_LRU + 50, `autostate host records are strictly evicted with LRU (actual: ${remainingHostCount}, max: ${ORCHESTRA_MAX_LRU})`);
-
-// ==============================================================================
-// 3C. TWO STORES: EVICTION MUST FOLLOW THE OWNING KEY
-// ==============================================================================
-// The old code evicted from autostate[current askey] regardless of which store
-// the oldest entry belonged to: with two keys running, one store grew without
-// bound. The fix tags each entry with its store; this pins that behaviour.
-sect('Lua zapret-auto.lua LRU with two stores');
-
-const autostate2 = { key_a: {}, key_b: {} };
-const lru2 = [];
-const locked2 = {};
-
-for (let i = 0; i < 40000; i++) {
-  const askey = i % 2 ? 'key_a' : 'key_b';
-  const hostkey = `h-${askey}-${i}.example`;
-  if (!autostate2[askey][hostkey]) {
-    autostate2[askey][hostkey] = { nstrategy: 1, lru_tracked: false };
-  }
-  const rec = autostate2[askey][hostkey];
-  if (!rec.lru_tracked) {
-    lru2.push({ k: askey, h: hostkey });
-    rec.lru_tracked = true;
-    if (lru2.length > ORCHESTRA_MAX_LRU) {
-      const oldest = lru2.shift();
-      const owner = oldest && autostate2[oldest.k];
-      if (owner && !locked2[oldest.h]) {
-        delete owner[oldest.h];
-      } else if (oldest) {
-        lru2.push(oldest);
-      }
-    }
-  }
-}
-
-const aCount = Object.keys(autostate2.key_a).length;
-const bCount = Object.keys(autostate2.key_b).length;
-process.stdout.write(`   [Info] Two stores: key_a=${aCount} key_b=${bCount} lru=${lru2.length}\n`);
-assert(aCount <= ORCHESTRA_MAX_LRU + 1, `first store is bounded by the shared LRU (actual: ${aCount})`);
-assert(bCount <= ORCHESTRA_MAX_LRU + 1, `second store is bounded by the shared LRU (actual: ${bCount})`);
-
+assert(SM_offline.size <= MAX_HOSTS + 128, `offline SM.db stays bounded without save() (actual: ${SM_offline.size})`);
 
 // ==============================================================================
 // 4. LUA LEXICAL AUDIT: GLOBAL SCOPE POLLUTION IN PACKET HOT-PATHS

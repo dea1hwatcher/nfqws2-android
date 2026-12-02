@@ -140,6 +140,7 @@ function rerenderAll(){
   renderLogChips();
   drawThemeUI();
   if(currentPage === 'settings') renderSettings(true);
+  if(currentPage === 'smart' && typeof renderSmart === 'function') renderSmart();
   if(currentPage === 'apps'){ renderAppModes(); drawPk(false); }
   if(currentPage === 'wifi') renderWifi();
   if(currentPage === 'test') testInit();
@@ -407,8 +408,8 @@ function renderBenchBest(name, ok, total, avg_ms, best_yt, best_dc){
   if(!el) return;
   if(!name || ok <= 0){
     el.hidden = false;
-    el.innerHTML = banner('danger', 'error', '<b>' + esc(t('Ни одна стратегия не сработала')) + '</b><br>' +
-      esc(t('Все протестированные стратегии потерпели неудачу на контрольном наборе сайтов.')));
+    el.innerHTML = banner('danger', 'error', t('Ни одна стратегия не сработала') + ': ' +
+      t('Все протестированные стратегии потерпели неудачу на контрольном наборе сайтов.'));
     return;
   }
   el.hidden = false;
@@ -504,7 +505,8 @@ async function runBench(){
       t('Включён умный режим. Перейти в Умный режим для калибровки вариантов без перезапуска службы?'),
       {ok: t('В умный режим'), cancel: t('Тестировать монолитные')});
     if(opt){
-      navigate('smart');
+      const sb = $('smart-bench-box');
+      if(sb) sb.scrollIntoView({ behavior: 'smooth' });
       return;
     }
   }
@@ -609,7 +611,7 @@ async function applyBenchStrategy(name){
   if(typeof applyStrategy === 'function'){
     await applyStrategy(name);
     if(benchBestStrat){
-      renderBenchBest(benchBestStrat.name, benchBestStrat.ok, benchBestStrat.total, benchBestStrat.avg_ms);
+      renderBenchBest(benchBestStrat.name, benchBestStrat.ok, benchBestStrat.total, benchBestStrat.avg_ms, benchBestStrat.best_yt, benchBestStrat.best_dc);
     }
   }
 }
@@ -619,7 +621,7 @@ function copyBenchReport(){
   let rep = '### ' + title + ' (nfqws2-android)\n\n';
   if(benchBestStrat){
     const bestTitle = typeof strategyName === 'function' ? strategyName(benchBestStrat.name) : benchBestStrat.name;
-    rep += `*Победитель:* ${bestTitle} (${benchBestStrat.name}) — ${benchBestStrat.ok}/${benchBestStrat.total}, ${benchBestStrat.avg_ms} мс\n\n`;
+    rep += `*${t('Победитель')}:* ${bestTitle} (${benchBestStrat.name}) — ${benchBestStrat.ok}/${benchBestStrat.total}, ${benchBestStrat.avg_ms} ${t('мс')}\n\n`;
   }
   const sorted = Object.values(benchResults).sort((a, b) => b.ok - a.ok || a.avg_ms - b.avg_ms);
   if(!sorted.length){
@@ -629,8 +631,8 @@ function copyBenchReport(){
   for(const it of sorted){
     const title = typeof strategyName === 'function' ? strategyName(it.name) : it.name;
     const reasonsDict = typeof PROBE_REASON !== 'undefined' ? PROBE_REASON : {};
-    const brkMsg = it.broken ? ` [${t('Регрессия')} -${it.broken}]` : '';
-    rep += `- ${title} (${it.name}): ${it.ok}/${it.total} (${it.avg_ms} мс)` + (it.top_fail && it.top_fail !== '-' ? ` [${t(reasonsDict[it.top_fail] || it.top_fail)}]` : '') + brkMsg + '\n';
+    const brkMsg = it.broken ? ` [${t('Регрессия -{0}', it.broken)}]` : '';
+    rep += `- ${title} (${it.name}): ${it.ok}/${it.total} (${it.avg_ms} ${t('мс')})` + (it.top_fail && it.top_fail !== '-' ? ` [${t(reasonsDict[it.top_fail] || it.top_fail)}]` : '') + brkMsg + '\n';
   }
   copyText(rep, t('Отчёт скопирован в буфер обмена'), t('Не удалось скопировать: выделите текст вручную'));
 }

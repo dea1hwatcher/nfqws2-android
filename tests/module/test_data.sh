@@ -413,6 +413,16 @@ assert_eq "" "$cat_bad_proto" "UDP catalogs contain no TCP-only desync calls"
 cat_dead_syndata=$(grep -hnE -- '--lua-desync=syndata' "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
 assert_eq "" "$cat_dead_syndata" "catalogs contain no in-section dead syndata prefixes"
 
+cat_banned=$(grep -hnE -- '--lua-desync=(http_method_obfuscate|http_version_downgrade|discord_urgent_sni|tlsrec)(:|$| )' "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
+assert_eq "" "$cat_banned" "catalogs contain no removed or broken desync modules"
+
+bad_md5=$(grep -hv '^[[:space:]]*#' "$REPO_DIR"/defaults/*.conf "$REPO_DIR"/strategies/*.conf "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null \
+  | tr ' \t"' '\n\n\n' | grep '^--lua-desync=' | grep ':tcp_md5' | grep -v ':tcp_nop_del' || true)
+assert_eq "" "$bad_md5" "every :tcp_md5 invocation includes :tcp_nop_del to preserve 40B options budget"
+
+bad_ttl0=$(grep -hnE -- ':(ip_ttl|ip6_ttl)=0(:|$| |")' "$REPO_DIR"/defaults/*.conf "$REPO_DIR"/strategies/*.conf "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
+assert_eq "" "$bad_ttl0" "configs and catalogs contain no invalid ip_ttl=0 or ip6_ttl=0"
+
 # ── installer ─────────────────────────────────────────────────────────────────
 section "installer covers the shipped binaries"
 

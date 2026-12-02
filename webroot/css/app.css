@@ -25,6 +25,11 @@ pre.appear > * { animation: none; }
   font-size: var(--ts-label-small); line-height: var(--lh-label-small); font-weight: var(--w-emph); white-space: nowrap;
   font-variant-numeric: tabular-nums; }
 .pill.tonal { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); }
+.pill.ok { background: color-mix(in srgb, var(--status-ok) 18%, transparent); color: var(--status-ok); }
+.pill.bad { background: color-mix(in srgb, var(--status-bad) 18%, transparent); color: var(--status-bad); }
+.pill.info { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.find-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.find-bar .search-bar { flex: 1 1 200px; min-width: 0; }
 .list-item .li-actions { gap: 0; margin-right: -8px; }
 .list-item .li-actions .icon-btn { color: var(--md-sys-color-on-surface-variant); }
 .list-item.selected .li-actions .icon-btn { color: var(--md-sys-color-on-secondary-container); }
@@ -45,8 +50,8 @@ pre.appear > * { animation: none; }
 #strategy-list,
 #catalog-list {
   flex: 1 1 auto;
-  min-height: 0;
-  max-height: calc(86vh - 240px);
+  min-height: 120px;
+  max-height: none;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -81,6 +86,7 @@ pre.appear > * { animation: none; }
   font-family: var(--md-font-code); font-size: 13px; line-height: 1.6; letter-spacing: 0; word-spacing: 0;
   white-space: pre; tab-size: 4; overflow: auto; font-variant-ligatures: none; }
 .code-edit > pre { pointer-events: none; overflow: hidden; color: var(--md-sys-color-on-surface); }
+.ce-hl { white-space: pre; }
 .code-edit > textarea { background: transparent; resize: none; outline: none; appearance: none;
   color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--md-sys-color-on-surface); }
 .code-edit > textarea::placeholder { -webkit-text-fill-color: var(--md-sys-color-on-surface-variant); color: var(--md-sys-color-on-surface-variant); }

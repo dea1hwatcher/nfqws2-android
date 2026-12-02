@@ -48,7 +48,6 @@ async function appsInit(){
 }
 function renderAppModes(){
   const cur = S.app_mode || 'off';
-  const uids = S.app_uids || 0;
   setHTML('amode-list', APP_MODES.map(([v, label]) =>
     '<label class="list-item clickable state' + (v === cur ? ' selected' : '') + '">' +
       '<input type="radio" class="radio" name="amode" value="' + v + '"' + (v === cur ? ' checked' : '') +
@@ -268,7 +267,4 @@ async function togglePkgKey(key, p, want){
   await drawPk(false);
   await stat(true);
   renderAppModes();
-}
-function togglePkg(p, want){
-  return togglePkgKey(p, p, want);
 }

@@ -76,7 +76,7 @@ SANDBOX=""
 # signalled, so suites running in parallel are never disturbed.
 sweep_test_orphans() {
   local line pid path
-  ps -ef 2>/dev/null | while IFS= read -r line; do
+  (ps -ef 2>/dev/null || ps 2>/dev/null) | while IFS= read -r line; do
     case "$line" in
       *"/mod/bin/nfqws2 "*|*"/mod/bin/nfqws2-ctl "*|*"/mod/service.sh "*) ;;
       *) continue ;;
@@ -119,7 +119,6 @@ sandbox_init() {
   cp "$REPO_DIR/module.prop"           "$MODDIR/module.prop"
   cp "$REPO_DIR/defaults/nfqws2.conf"  "$MODDIR/defaults/nfqws2.conf"
   cp "$REPO_DIR/defaults/calls-bypass.conf" "$MODDIR/defaults/calls-bypass.conf" 2>/dev/null || true
-  cp "$REPO_DIR/defaults/smart-train.list" "$MODDIR/defaults/smart-train.list" 2>/dev/null || true
   # -R on the directories: one process per tree instead of one per file, which
   # matters a lot when every spawn costs a few hundred milliseconds.
   cp -R "$REPO_DIR"/strategies/.       "$MODDIR/strategies/"

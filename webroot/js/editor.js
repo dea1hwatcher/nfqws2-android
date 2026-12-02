@@ -203,18 +203,58 @@ const HL_LIMIT = 150000;
 let editorCtx = null, editorReturnFocus = null, hlFrame = 0, editorSaving = false;
 let editorSearchQuery = '', editorMatches = [], editorMatchIndex = -1;
 
+function wrapTextMatchesInDom(root, matches, curIdx){
+  if(!root || !matches || !matches.length || typeof document === 'undefined') return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const ops = [];
+  let pos = 0, mi = 0, node;
+  while(mi < matches.length && (node = walker.nextNode())){
+    const val = node.nodeValue || '';
+    const nodeStart = pos, nodeEnd = pos + val.length;
+    pos = nodeEnd;
+    while(mi < matches.length && matches[mi].end <= nodeStart) mi++;
+    if(mi >= matches.length || matches[mi].start >= nodeEnd) continue;
+    const frag = document.createDocumentFragment();
+    let cursor = 0, j = mi;
+    while(j < matches.length && matches[j].start < nodeEnd){
+      const m = matches[j];
+      const s = Math.max(0, m.start - nodeStart);
+      const e = Math.min(val.length, m.end - nodeStart);
+      if(s > cursor) frag.appendChild(document.createTextNode(val.slice(cursor, s)));
+      if(e > s){
+        const mark = document.createElement('mark');
+        mark.className = 'ce-match' + (j === curIdx ? ' ce-match-cur' : '');
+        mark.textContent = val.slice(s, e);
+        frag.appendChild(mark);
+      }
+      cursor = Math.max(cursor, e);
+      if(m.end <= nodeEnd) j++;
+      else break;
+    }
+    if(cursor < val.length) frag.appendChild(document.createTextNode(val.slice(cursor)));
+    ops.push([node, frag]);
+    mi = j;
+  }
+  for(const [n, f] of ops){
+    if(n.parentNode) n.parentNode.replaceChild(f, n);
+  }
+}
+
 function applySearchHighlights(html, query, curIdx){
-  if(!query) return html;
-  const qEsc = esc(query);
-  const escaped = qEsc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp('(<[^>]+>)|(' + escaped + ')', 'gi');
-  let matchCount = 0;
-  return html.replace(re, (m, tag, textMatch) => {
-    if(tag) return tag;
-    const isCur = matchCount === curIdx;
-    matchCount++;
-    return '<mark class="ce-match' + (isCur ? ' ce-match-cur' : '') + '">' + textMatch + '</mark>';
-  });
+  if(!query || typeof document === 'undefined') return html;
+  const box = document.createElement('div');
+  box.innerHTML = html;
+  const text = box.textContent || '';
+  const qLower = query.toLowerCase(), tLower = text.toLowerCase();
+  const matches = [];
+  let idx = 0;
+  while((idx = tLower.indexOf(qLower, idx)) !== -1){
+    matches.push({ start: idx, end: idx + qLower.length });
+    idx += qLower.length;
+    if(matches.length > 5000) break;
+  }
+  wrapTextMatchesInDom(box, matches, curIdx);
+  return box.innerHTML;
 }
 
 function highlightEditor(){
@@ -224,9 +264,10 @@ function highlightEditor(){
   const on = !!lang && !ta.readOnly && ta.value.length <= HL_LIMIT;
   box.classList.toggle('plain', !on);
   if(!on){ pre.textContent = ''; return; }
-  let html = highlight(ta.value, lang) + ' ';
-  if(editorSearchQuery) html = applySearchHighlights(html, editorSearchQuery, editorMatchIndex);
-  pre.innerHTML = html;
+  pre.innerHTML = highlight(ta.value, lang) + ' ';
+  if(editorSearchQuery && editorMatches.length){
+    wrapTextMatchesInDom(pre, editorMatches, editorMatchIndex);
+  }
   pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
 }
 function updateEditorDirty(){
@@ -407,6 +448,7 @@ function openSlideEditor(type, key){
     hint: t('Имена пакетов по одному на строку, например com.example.app.'), load: ['get-list', 'apps']});
 }
 async function openEditorWith(o){
+  o.original = o.dirty ? null : (o.load ? null : o.text);
   editorCtx = o;
   closeEditorSearch();
   const ta = $('panel-editor-text');
@@ -441,7 +483,14 @@ async function openEditorWith(o){
       toast(errText(r, 'Не удалось открыть файл'));
       return;
     }
-    ta.value = o.b64 ? unb64(r.out.replace(/\s+/g, '')) : r.out;
+    try { ta.value = o.b64 ? unb64(r.out.replace(/\s+/g, '')) : r.out; }
+    catch(e){
+      teardownEditor(true);
+      editorCtx = null;
+      scheduleSync();
+      toast(t('Не удалось открыть файл'));
+      return;
+    }
     ta.readOnly = false;
     $('panel-save-btn').disabled = false;
     const dedupBtnAfter = $('panel-dedup-btn');

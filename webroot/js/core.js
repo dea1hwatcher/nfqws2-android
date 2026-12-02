@@ -6,10 +6,16 @@ const $ = id => document.getElementById(id);
 let S = {}, seq = 0, pkgs = [];
 const q = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
 const b64 = s => btoa(unescape(encodeURIComponent(s)));
-const unb64 = s => { try { return decodeURIComponent(escape(atob(s))); } catch(e) { return atob(s); } };
+const unb64 = s => {
+  const clean = String(s || '').replace(/\s+/g, '');
+  try { return decodeURIComponent(escape(atob(clean))); }
+  catch(e) { try { return atob(clean); } catch(e2) { return ''; } }
+};
 function b64toBlob(b64Data, contentType){
   contentType = contentType || 'application/x-tar';
-  const bin = atob(String(b64Data || '').replace(/\s+/g, ''));
+  let bin = '';
+  try { bin = atob(String(b64Data || '').replace(/\s+/g, '')); }
+  catch(e) { return new Blob([], { type: contentType }); }
   const len = bin.length;
   const bytes = new Uint8Array(len);
   for(let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
@@ -300,7 +306,13 @@ function makeEmitter(){
 }
 /* spawn stdout arrives inconsistently, so output frames itself: each line ends with \x1e, exit code last */
 const REC = '\x1e', RC_TAG = '__nfq_rc=';
-const frameCmd = cmd => '{ ' + cmd + '\nprintf \'\\n' + RC_TAG + '%s\\n\' "$?"; } | awk \'{ printf "%s\\036\\n", $0; fflush() }\'';
+const frameCmd = (cmd, ms) => {
+  const secs = ms > 0 ? Math.max(1, Math.ceil(ms / 1000)) : 0;
+  const body = secs > 0
+    ? 'if command -v timeout >/dev/null 2>&1; then _nfq_cmd=' + q(cmd) + ' timeout ' + secs + ' sh -c \'eval "$_nfq_cmd"\'; else ' + cmd + '; fi'
+    : cmd;
+  return '{ ' + body + '\nprintf \'\\n' + RC_TAG + '%s\\n\' "$?"; } | awk \'{ printf "%s\\036\\n", $0; fflush() }\'';
+};
 function spawnRun(cmd, ms, onLine){
   return new Promise(res => {
     const id = '__sp' + (++seq), out = [], err = [];
@@ -332,7 +344,7 @@ function spawnRun(cmd, ms, onLine){
     window[id] = child;
     tm = setTimeout(() => fin(-1, t('Таймаут')), ms);
     // KernelSU joins args with spaces and adds no quoting: send one command string, empty arg list
-    try { window.ksu.spawn(frameCmd(cmd), '[]', '{}', id); } catch(e) { fin(1, String(e)); }
+    try { window.ksu.spawn(frameCmd(cmd, ms), '[]', '{}', id); } catch(e) { fin(1, String(e)); }
   });
 }
 function execRun(cmd, ms){
@@ -915,12 +927,6 @@ function toggleDevMode(){
   onLongPress(b, null, toggleDevMode);
   b.addEventListener('click', () => navigate('settings'));
 })();
-['app-title', 'brand-logo'].forEach(id => {
-  const el = $(id);
-  if(el) onLongPress(el, null, () => {
-    if($('app-bar').classList.contains('top')) toggleDevMode();
-  });
-});
 
 /* ── Android 12+ stretch overscroll effect ──────────────────────────────── */
 const stretch = {el: null, pull: 0, y: 0};

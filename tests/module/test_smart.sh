@@ -124,10 +124,10 @@ assert_contains "$ctl_out" '"active":1' "the smart strategy is active"
 assert_contains "$ctl_out" '"id":"mobile-25001","label":"MTS","sites":3,"ok":11,"err":14,"current":1' "a network: sites with successes, successes and errors in total"
 assert_contains "$ctl_out" '"nodpi":["down.example"]' "a site that is not a DPI problem is listed apart"
 assert_not_contains "$ctl_out" '"host":"down.example"' "and not among the sites with errors"
-sed -i '1s/^#v4/#v3/' "$SMART_DIR/mobile-25001.tsv"
+sed '1s/^#v4/#v3/' "$SMART_DIR/mobile-25001.tsv" > "$SMART_DIR/mobile-25001.tsv.tmp" && mv -f "$SMART_DIR/mobile-25001.tsv.tmp" "$SMART_DIR/mobile-25001.tsv"
 ctl smart-status
 assert_contains "$ctl_out" '"nodpi":[]' "a «not DPI» mark from an older file is not shown (it came from false errors)"
-sed -i '1s/^#v3/#v4/' "$SMART_DIR/mobile-25001.tsv"
+sed '1s/^#v3/#v4/' "$SMART_DIR/mobile-25001.tsv" > "$SMART_DIR/mobile-25001.tsv.tmp" && mv -f "$SMART_DIR/mobile-25001.tsv.tmp" "$SMART_DIR/mobile-25001.tsv"
 assert_contains "$ctl_out" '"id":"wifi-1","label":"Home","sites":0,"ok":0,"err":0,"current":0' "a network without data shows zeros"
 assert_contains "$ctl_out" '{"n":8,"name":"hardcorp74 #1","ok":2,"err":3,"sites":1}' "variants come with names, successes, errors and sites on them"
 assert_contains "$ctl_out" '{"n":1,"name":"MartinBacker #1","ok":4,"err":5,"sites":2}' "they add up across sites"
@@ -408,7 +408,7 @@ assert_contains "$(grep -o 'slot=tls:pass=14:base=[0-9,-]*:first=[0-9]*' "$REPO_
 assert_contains "$(grep 'strategy=35' "$REPO_DIR/strategies/smart.conf" | grep 'fake:blob=tls_clienthello')" "tcp_ts=-600000" "eduncey #4: the fake ClientHello is fooled too"
 
 section "CircumVolve smart.conf integration and version bump"
-assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=32" "SMART_CONF_VER bumped to 32"
+assert_contains "$(grep '^SMART_CONF_VER=' "$REPO_DIR/strategies/smart.conf")" "SMART_CONF_VER=33" "SMART_CONF_VER bumped to 33"
 assert_contains "$(grep '^#@bench-quic' "$REPO_DIR/strategies/smart.conf")" "6-13" "smart.conf defines #@bench-quic including 6-13"
 assert_contains "$(grep '^SMART_UDP=' "$REPO_DIR/strategies/smart.conf")" -- '--in-range=-n15' "SMART_UDP widened to -n15 for full Chrome QUIC 1-RTT window"
 assert_contains "$(grep '^#@tls 61 ' "$REPO_DIR/strategies/smart.conf")" "34:17" "TLS variant 61 adds geneva_c split 34:17"
@@ -465,10 +465,16 @@ elif command -v luajit >/dev/null 2>&1; then
     -e "dofile('zapret-lib.lua') dofile('zapret-antidpi.lua') dofile('zapret-auto.lua') dofile('z2k-circumvolve.lua') dofile('z2k-quic-crypto.lua') dofile('$TESTS_DIR/lua/test_circumvolve.lua')" 2>&1)
   assert_contains "$out_c" "PASS" "tests/lua/test_circumvolve.lua passes"
   printf '%s\n' "$out_c" | grep -E '^   FAIL|^luajit:' || true
+else
+  section "Lua orchestrator & CircumVolve tests"
+  printf '   SKIP  no NFQWS2_TEST_BIN or luajit on host; Lua suites skipped\n'
 fi
 
 section "smart.conf HTTP strategies 61..66 and clean multidisorder fooling"
 smart_conf_text=$(cat "$REPO_DIR/strategies/smart.conf")
+for s in 54 55 56; do
+  assert_contains "$smart_conf_text" "strategy=$s" "smart.conf includes Google strategy=$s"
+done
 for s in 61 62 63 64 65 66; do
   assert_contains "$smart_conf_text" "strategy=$s" "smart.conf includes HTTP strategy=$s"
 done

@@ -2,9 +2,13 @@
 # Mock iptables-save / ip6tables-save: печатает таблицы из хранилища мока
 # iptables в формате save — «*таблица», «:цепочка», «-A цепочка правило», COMMIT.
 # Без -t печатаются все таблицы, как у настоящего iptables-save.
-# MOCK_IPT_SAVE_FAIL=1 — save недоступен/падает.
+# MOCK_IPT_SAVE_FAIL=1 / MOCK_IPT_FAIL=1 / MOCK_IP6_FAIL=1 — save недоступен/падает.
 [ -n "${MOCK_IPT_SAVE_FAIL:-}" ] && exit 1
+[ "${MOCK_IPT_FAIL:-0}" != "0" ] && exit 1
 BIN="${0%-save}"
+case "${BIN##*/}" in
+  ip6tables) [ "${MOCK_IP6_FAIL:-0}" != "0" ] && exit 1 ;;
+esac
 STORE="${MOCK_IPT_STORE:?MOCK_IPT_STORE not set}/${BIN##*/}"
 TABLES=""
 while [ $# -gt 0 ]; do

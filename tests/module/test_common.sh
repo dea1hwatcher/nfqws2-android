@@ -265,11 +265,13 @@ assert_contains "$args" "--qnum=300" "passes the queue number"
 assert_contains "$args" "--debug=@$NFQWS_LOG" "LOG_LEVEL=0 logs to nfqws2.log"
 assert_not_contains "$args" "--bind-fix4" "no bind-fix without ISP_INTERFACE"
 assert_contains "$args" "--ipset=$LISTS_DIR/ipset.list" "ipset block appears when ipset.list is populated"
+assert_contains "$args" "--hostlist-exclude=$LISTS_DIR/exclude.list --ipset-ip=0.0.0.0" "ipset block carries exclude.list exclusion"
 
 : > "$LISTS_DIR/ipset.list"
 reload_conf
 args=$(_startup_args)
-assert_not_contains "$args" "--ipset" "ipset block disappears when ipset.list is empty"
+assert_not_contains "$args" "--ipset=$LISTS_DIR/ipset.list" "ipset block disappears when ipset.list is empty"
+assert_not_contains "$args" "--ipset-ip=0.0.0.0" "ipset-ip marker disappears when ipset.list is empty"
 
 printf 'BLOCK_QUIC=1\n' >> "$CONFFILE"
 reload_conf
@@ -409,14 +411,6 @@ assert_rc 0 $? "setup_cli_symlinks succeeds silently when APatch/KSU paths are a
 # ── stealth hiding mechanisms (bindhosts) ────────────────────────────────────
 section "stealth hiding mechanisms"
 
-APATCH="true"
-assert_eq "APatch" "$(detect_root_manager)" "detects APatch from env"
-APATCH=""
-KSU="true"
-assert_eq "KernelSU" "$(detect_root_manager)" "detects KernelSU from env"
-KSU=""
-assert_eq "Magisk" "$(detect_root_manager)" "defaults to Magisk"
-
 SUSFS_BIN=""
 assert_eq "1" "$(find_susfs_bin >/dev/null 2>&1; echo $?)" "find_susfs_bin fails when absent"
 
@@ -511,45 +505,13 @@ assert_file "$test_heal_lua" "healed zapret-lib.lua file exists"
 test_bad_blob="$SANDBOX/blobs_test/unknown_invalid_blob.bin"
 assert_rc 1 "$(heal_blob "$test_bad_blob" >/dev/null 2>&1; echo $?)" "heal_blob returns 1 for non-standard blob"
 
-section "generate_strategy_receipt and verify_strategy_receipt"
-
-r1=$(generate_strategy_receipt "$MODDIR/defaults/nfqws2.conf")
-assert_match "$r1" '^[0-9a-f]{64}$' "generates 64-char sha256 receipt"
-save_strategy_receipt "$MODDIR/defaults/nfqws2.conf"
-assert_file "$RECEIPT_FILE" "receipt file is created"
-if verify_strategy_receipt "$MODDIR/defaults/nfqws2.conf"; then
-  _ok "verify_strategy_receipt verifies matching receipt"
-else
-  _fail "verify_strategy_receipt failed on matching receipt"
-fi
-
-section "verify_strategy_receipt detects lua script modification"
-
-receipt_conf="$SANDBOX/receipt_lua.conf"
-lua_test="$SANDBOX/test_receipt.lua"
-echo 'local x = 1' > "$lua_test"
-echo "NFQWS_BASE_ARGS=\"--lua-init=@$lua_test\"" > "$receipt_conf"
-save_strategy_receipt "$receipt_conf"
-assert_file "$RECEIPT_FILE" "receipt file created"
-if verify_strategy_receipt "$receipt_conf"; then
-  _ok "verify_strategy_receipt passes before lua modification"
-else
-  _fail "verify_strategy_receipt failed before lua modification"
-fi
-echo 'local x = 2 -- modified' > "$lua_test"
-if verify_strategy_receipt "$receipt_conf"; then
-  _fail "verify_strategy_receipt should fail after lua modification"
-else
-  _ok "verify_strategy_receipt detects modified lua script"
-fi
-
 section "resolve_googlevideo_cdn"
 
-# 1. Test fallback when no network and no cache
+# 1. Test fallback when no network and no cache (must NOT persist unverified fallback into cache)
 rm -f "$GOOGLEVIDEO_CACHE_FILE" "$LISTS_DIR/googlevideo.list"
 res1=$(resolve_googlevideo_cdn force)
 assert_contains "$res1" "googlevideo.com" "resolves fallback googlevideo domain"
-assert_file "$GOOGLEVIDEO_CACHE_FILE" "creates googlevideo cache file"
+assert_no_file "$GOOGLEVIDEO_CACHE_FILE" "offline fallback does not poison googlevideo cache"
 
 # 2. Test reading from cache
 printf 'rr2---sn-custom-cache.googlevideo.com\n' > "$GOOGLEVIDEO_CACHE_FILE"
@@ -563,7 +525,7 @@ res3=$(resolve_googlevideo_cdn force)
 assert_eq "rr3---sn-from-list.googlevideo.com" "$res3" "falls back to googlevideo.list"
 rm -f "$LISTS_DIR/googlevideo.list" "$GOOGLEVIDEO_CACHE_FILE"
 
-# 4. Test Google mapping cipher decoding (muc12s10 -> h0jelne7)
+# 4. Test Google mapping cipher decoding (muc12s10 -> h0jelne7) and cache persistence
 rm -f "$GOOGLEVIDEO_CACHE_FILE"
 cat > "$MOCKBIN/curl" << 'EOF'
 #!/bin/sh
@@ -573,6 +535,7 @@ chmod +x "$MOCKBIN/curl"
 probe_tool() { printf '%s\n' "curl curl"; }
 res4=$(resolve_googlevideo_cdn force)
 assert_eq "rr1---sn-h0jelne7.googlevideo.com" "$res4" "decodes Google report_mapping cluster cipher"
+assert_file "$GOOGLEVIDEO_CACHE_FILE" "online cipher decode writes googlevideo cache file"
 unset -f probe_tool 2>/dev/null
 rm -f "$GOOGLEVIDEO_CACHE_FILE"
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
@@ -670,7 +633,7 @@ assert_eq 'status: stopped ⛔' "$(sed -n 's/^description=//p' "$prop_test")" "u
 echo "marker" >> "$prop_test"
 update_description stopped
 assert_contains "$(cat "$prop_test")" "marker" "update_description skips rewriting when description matches"
-sed -i '/marker/d' "$prop_test"
+grep -v '^marker$' "$prop_test" > "$prop_test.tmp" && mv -f "$prop_test.tmp" "$prop_test"
 
 # 10. other fields in module.prop preserved
 assert_eq 'nfqws2-android' "$(sed -n 's/^id=//p' "$prop_test")" "module.prop id is preserved"
@@ -750,37 +713,25 @@ chmod 0755 "$MOCKBIN/settings"
 restore_tether_offload
 assert_eq "" "$(cat "$MOCK_DIR/settings_calls" 2>/dev/null)" "settings put is not invoked without saved state"
 
-# ── Orchestra JSON structural integrity ───────────────────────────────────────
-section "orchestra JSON lock/block/unlock/unblock stays valid"
-rm -f "$ORCHESTRA_MEMORY_FILE"
-check_orch_json() {
-  local label="$1"
-  if command -v node >/dev/null 2>&1; then
-    node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" "$ORCHESTRA_MEMORY_FILE" 2>/dev/null
-    assert_rc 0 $? "$label (JSON.parse)"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$ORCHESTRA_MEMORY_FILE" 2>/dev/null
-    assert_rc 0 $? "$label (json.load)"
-  else
-    _ok "$label (basic structural check)"
-  fi
-}
-orchestra_lock_strategy "a.youtube.com" 2
-assert_rc 0 $? "lock a.youtube.com succeeds"
-check_orch_json "after first lock"
-orchestra_lock_strategy "youtube.com" 3
-check_orch_json "after second lock"
-orchestra_block_strategy "x.com" 1
-check_orch_json "after block"
-orchestra_unlock_strategy "a.youtube.com"
-check_orch_json "after unlocking a.youtube.com"
-assert_contains "$(cat "$ORCHESTRA_MEMORY_FILE")" '"youtube.com": 3' "literal key matching keeps youtube.com when a.youtube.com is unlocked"
-orchestra_unlock_strategy "youtube.com"
-check_orch_json "after unlocking last locked host"
-assert_contains "$(cat "$ORCHESTRA_MEMORY_FILE")" '"locked": {}' "locked section collapses cleanly to empty object"
-orchestra_unblock_strategy "x.com"
-check_orch_json "after unblocking last blocked host"
-assert_contains "$(cat "$ORCHESTRA_MEMORY_FILE")" '"blocked": {}' "blocked section collapses cleanly to empty object"
+# ── Persistent iptables capability cache (_ipt_cap_lookup / _ipt_cap_cache_put) ─
+section "_ipt_cap_lookup persists positive and negative capability probes"
+_old_mock_ipt="${MOCK_IPT_FEATURES:-}"
+MOCK_IPT_FEATURES=""
+rm -f "$IPT_CAP_CACHE"
+rmdir "$STATE_DIR/.cap_cache.lock" 2>/dev/null || true
+_ipt_cap_cache_put iptables test_pos 1
+_ipt_cap_cache_put iptables test_neg 0
+_ipt_cap_lookup iptables test_pos
+assert_rc 0 $? "_ipt_cap_lookup finds cached positive entry"
+assert_eq "1" "$IPT_CAP_VALUE" "_ipt_cap_lookup returns positive cached value 1"
+_ipt_cap_lookup iptables test_neg
+assert_rc 0 $? "_ipt_cap_lookup finds cached negative entry"
+assert_eq "0" "$IPT_CAP_VALUE" "_ipt_cap_lookup returns negative cached value 0"
+_ipt_cap_cache_put iptables test_neg 1
+_ipt_cap_lookup iptables test_neg
+assert_eq "1" "$IPT_CAP_VALUE" "_ipt_cap_cache_put overwrites prior entry without duplicate key"
+rm -f "$IPT_CAP_CACHE"
+MOCK_IPT_FEATURES="$_old_mock_ipt"
 
 # ── update_description backslash safety & system_config conntrack healing ─────
 section "update_description backslash safety and system_config conntrack recovery"

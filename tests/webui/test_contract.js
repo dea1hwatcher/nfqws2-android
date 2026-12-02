@@ -87,7 +87,9 @@ if (status) {
   // And the other direction: nothing should be computed and shipped without a
   // consumer. `tls_strategies`/`udp_strategies` used to cost two norm_args
   // pipelines on every single call and were never displayed.
-  const unread = Object.keys(status).filter(k => !readKeys.has(k));
+  // Diagnostic/CLI-contract fields (`limiter`, `app_uids`) are verified by test_ctl.sh.
+  const DIAGNOSTIC_KEYS = new Set(['limiter', 'app_uids']);
+  const unread = Object.keys(status).filter(k => !readKeys.has(k) && !DIAGNOSTIC_KEYS.has(k));
   empty(unread, 'no field is emitted without being read');
 
   // `c` is the counts object in renderListFiles() or apps.js:
@@ -119,7 +121,9 @@ if (status) {
 
   // Fields the WebUI compares or does arithmetic on must be numbers.
   const numeric = ['pkt_limit_out', 'pkt_limit_in', 'block_quic', 'autostart', 'watchdog',
-    'wakelock_on', 'ipv6', 'log_level', 'qdrop', 'queue', 'app_uids', 'uptime', 'tcp_mss_clamp'];
+    'wakelock_on', 'ipv6', 'log_level', 'qdrop', 'queue', 'app_uids', 'uptime', 'uptime_ms',
+    'home_wifi', 'enable_hotspot', 'net_strategy', 'vpn_pause', 'wl_pause', 'meta_quic',
+    'calls_bypass', 'tcp_mss_clamp', 'smart', 'has_rollback'];
   const notNumbers = numeric.filter(k => typeof status[k] !== 'number');
   empty(notNumbers, 'every field the WebUI compares numerically is a JSON number');
 
@@ -127,8 +131,7 @@ if (status) {
   truthy(typeof status.pid === 'string', 'pid is a string');
   truthy(typeof status.version === 'string', 'version is a string');
   truthy(typeof status.mode === 'string', 'mode is a string');
-  truthy(Array.isArray(Object.values(status.counts).filter(v => typeof v !== 'number')) === false
-    || Object.values(status.counts).every(v => typeof v === 'number'),
+  truthy(status.counts && Object.values(status.counts).every(v => typeof v === 'number'),
     'every counter is a number');
 
   // Version shown in the WebUI must match module.prop.
@@ -162,11 +165,17 @@ for (const m of ctlSrc.matchAll(/^\s{2}([a-z0-9_| -]+)\)/gm)) {
 }
 truthy(ctlCommands.size > 20, `the ctl dispatches ${ctlCommands.size} commands`);
 
-// ctl(['name', ...]) — the array form the WebUI uses for most calls.
+// ctl(['name', ...]) and dynamic wrapper forms (ternaries, args variables, act('...')).
 const sent = new Set();
 for (const m of webrootSrc.matchAll(/\bctl\(\s*\[\s*'([a-z0-9-]+)'/g)) sent.add(m[1]);
 for (const m of webrootSrc.matchAll(/\bctlx\(\s*\[\s*'([a-z0-9-]+)'/g)) sent.add(m[1]);
 for (const m of webrootSrc.matchAll(/withBusy\(\s*\[\s*'([a-z0-9-]+)'/g)) sent.add(m[1]);
+const cleanWebrootSrc = webrootSrc.replace(/\.concat\([^;)]*\)/g, '');
+for (const m of cleanWebrootSrc.matchAll(/\b(?:ctl|ctlx|withBusy)\(([^;]{0,160}?)\)/g)) {
+  for (const a of m[1].matchAll(/\[\s*'([a-z0-9-]+)'/g)) sent.add(a[1]);
+}
+for (const m of webrootSrc.matchAll(/(?:const|let|var)\s+args\s*=[^;]*\[\s*'([a-z0-9-]+)'/g)) sent.add(m[1]);
+for (const m of webrootSrc.matchAll(/\bact\(\s*'([a-z0-9-]+)'/g)) sent.add(m[1]);
 empty([...sent].filter(c => !ctlCommands.has(c)),
   `every command the WebUI sends exists in the ctl (${sent.size} checked)`);
 

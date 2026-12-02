@@ -59,7 +59,10 @@ else
   JOBS=$(nproc 2>/dev/null || echo 4)
   [ "$JOBS" -gt 8 ] 2>/dev/null && JOBS=8
 fi
+PIDS=""
 NSUITE=0
+
+_count_words() { echo $#; }
 
 queue_suite() { # <label> <command...>
   NSUITE=$((NSUITE + 1))
@@ -70,8 +73,14 @@ queue_suite() { # <label> <command...>
     return
   fi
   ( if "$@" > "$WORK/$_n.out" 2>&1; then echo 0 > "$WORK/$_n.rc"; else echo 1 > "$WORK/$_n.rc"; fi ) &
-  # Limit concurrent suites; each uses a browser or sandbox
-  while [ "$(jobs -p | wc -l)" -ge "$JOBS" ]; do sleep 1; done
+  PIDS="$PIDS $!"
+  # Limit concurrent suites using POSIX PID tracking (avoids dash jobs -p subshell quirks)
+  while [ "$(_count_words $PIDS)" -ge "$JOBS" ]; do
+    set -- $PIDS
+    _oldest="$1"; shift
+    PIDS="$*"
+    wait "$_oldest" 2>/dev/null || true
+  done
 }
 
 queue_skip() { # <label> <reason>
@@ -165,6 +174,7 @@ if [ -z "$NODE_BIN" ]; then
   queue_skip "webui: monet palette" "node not found"
   queue_skip "webui: dpi detector" "node not found"
   queue_skip "webui: export & backup" "node not found"
+  queue_skip "webui: memory & leak audit" "node not found"
   queue_skip "webui: ctl contract" "node not found"
   queue_skip "webui: rendered geometry" "node not found"
 else

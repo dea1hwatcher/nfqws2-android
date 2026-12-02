@@ -434,7 +434,7 @@ chmod 0755 "$MOCKBIN/curl"
 svc start >/dev/null 2>&1
 # config B differs from the config the snapshot holds: the rollback has to bring
 # A back, and the failing start must not have overwritten the snapshot with B
-sed -i 's/^TCP_PORTS=.*/TCP_PORTS="9"/' "$CONFFILE"
+sed 's/^TCP_PORTS=.*/TCP_PORTS="9"/' "$CONFFILE" > "$CONFFILE.tmp" && mv -f "$CONFFILE.tmp" "$CONFFILE"
 : > "$SERVICE_LOG"
 svc replace
 assert_rc 1 "$svc_rc" "a restart that breaks traffic fails"
@@ -463,7 +463,7 @@ conf_reset
 printf 'WATCHDOG=0\n' >> "$CONFFILE"
 svc start >/dev/null 2>&1
 save_working_snapshot "$CONFFILE"
-sed -i 's/^TCP_PORTS=.*/TCP_PORTS="80,443,1984"/' "$CONFFILE"
+sed 's/^TCP_PORTS=.*/TCP_PORTS="80,443,1984"/' "$CONFFILE" > "$CONFFILE.tmp" && mv -f "$CONFFILE.tmp" "$CONFFILE"
 svc replace >/dev/null 2>&1
 assert_eq "0" "$(grep -c 'TCP_PORTS="80,443,1984"' "$SNAPSHOT_DIR/nfqws2.conf" 2>/dev/null || true)" \
   "the newly started config does not overwrite the working snapshot before 5s"
@@ -569,8 +569,8 @@ assert_contains "$post_rules" "-j CONNMARK --set-xmark 0x80000000/0x80000000" "P
 post_chain=$(ipt_rules nfqws_post)
 assert_contains "$post_chain" "-m mark --mark 0x40000000/0x40000000 -j RETURN" "nfqws_post avoids requeuing desync packets"
 
-wflag=$(ipt_wait_flag iptables)
-assert_rc 0 $? "ipt_wait_flag returns 0"
+_ipt_set_wait_flag iptables
+assert_eq "-w" "$IPT_WAIT_FLAG" "_ipt_set_wait_flag sets -w"
 
 ipt_exec iptables -t mangle -C POSTROUTING -j nfqws_post 2>/dev/null
 assert_rc 0 $? "ipt_exec can probe existing rule"
@@ -963,7 +963,7 @@ cat > "$SANDBOX/wd_sleep/sleep" <<EOF
 if [ "\$1" = "20" ]; then
   n=\$(cat "$SANDBOX/wd_sleep/n" 2>/dev/null || echo 0)
   n=\$((n + 1)); printf '%s\n' "\$n" > "$SANDBOX/wd_sleep/n"
-  [ "\$n" -ge 2 ] && sed -i 's/^WATCHDOG=.*/WATCHDOG=0/' "$CONFFILE"
+  [ "\$n" -ge 2 ] && { sed 's/^WATCHDOG=.*/WATCHDOG=0/' "$CONFFILE" > "$CONFFILE.tmp" && mv -f "$CONFFILE.tmp" "$CONFFILE"; }
   exit 0
 fi
 exit 0
@@ -994,10 +994,10 @@ fi
 exit 28
 X
 chmod 0755 "$MOCKBIN/curl"
-sed -i 's/^TCP_PORTS=.*/TCP_PORTS="9"/' "$CONFFILE"
+sed 's/^TCP_PORTS=.*/TCP_PORTS="9"/' "$CONFFILE" > "$CONFFILE.tmp" && mv -f "$CONFFILE.tmp" "$CONFFILE"
 : > "$SERVICE_LOG"
 svc restart >/dev/null 2>&1
-# restart exits non-zero from replace_daemon rollback OR keeps rolled-back working config without blind stop;start!
+assert_rc 1 "$svc_rc" "restart returns non-zero when replace_daemon rolls back"
 assert_file "$PIDFILE" "rolled-back daemon stays running after failed replace"
 assert_not_contains "$(cat "$CONFFILE")" 'TCP_PORTS="9"' "restart does not re-apply broken config on top of rollback"
 rm -f "$MOCKBIN/curl"
@@ -1056,6 +1056,39 @@ firewall_start >/dev/null 2>&1
 assert_rc 0 "$?" "firewall_start succeeds via iptables fallback when iptables-restore fails"
 assert_contains "$(ipt_rules POSTROUTING mangle iptables)" "-j nfqws_post" "fallback path hooks nfqws_post into POSTROUTING"
 mv -f "$MOCKBIN/iptables-restore.orig" "$MOCKBIN/iptables-restore"
+firewall_stop >/dev/null 2>&1
+
+section "Empty TCP_PORTS or UDP_PORTS disables only that protocol (#154)"
+conf_reset
+printf 'IPV6_ENABLED=0\nUDP_PORTS=""\n' >> "$CONFFILE"
+load_conf >/dev/null 2>&1
+ipt_reset
+firewall_start >/dev/null 2>&1
+assert_rc 0 "$?" "firewall_start succeeds with empty UDP_PORTS"
+assert_not_contains "$(ipt_rules nfqws_post mangle iptables)" "-p udp " "no UDP rules in nfqws_post when UDP_PORTS is empty"
+assert_contains "$(ipt_rules nfqws_post mangle iptables)" "-p tcp " "TCP rules stay active when UDP_PORTS is empty"
+assert_eq "" "$(ipt_rules nfqws_nat nat iptables)" "no UDP NAT masquerade rule when UDP_PORTS is empty"
+firewall_stop >/dev/null 2>&1
+
+conf_reset
+printf 'IPV6_ENABLED=0\nTCP_PORTS=""\n' >> "$CONFFILE"
+load_conf >/dev/null 2>&1
+ipt_reset
+firewall_start >/dev/null 2>&1
+assert_rc 0 "$?" "firewall_start succeeds with empty TCP_PORTS"
+assert_not_contains "$(ipt_rules nfqws_post mangle iptables)" "-p tcp " "no TCP rules in nfqws_post when TCP_PORTS is empty"
+assert_contains "$(ipt_rules nfqws_post mangle iptables)" "-p udp " "UDP rules stay active when TCP_PORTS is empty"
+firewall_stop >/dev/null 2>&1
+
+section "Hotspot NAT forwarding captures TCP control flags (syn,ack / fin / rst)"
+conf_reset
+printf 'IPV6_ENABLED=0\nENABLE_HOTSPOT=1\n' >> "$CONFFILE"
+load_conf >/dev/null 2>&1
+ipt_reset
+firewall_start >/dev/null 2>&1
+fwd_rules=$(ipt_rules nfqws_fwd mangle iptables)
+assert_contains "$fwd_rules" "--tcp-flags syn,ack syn,ack" "nfqws_fwd queues incoming SYN/ACK for hotspot clients"
+assert_contains "$fwd_rules" "--tcp-flags rst rst" "nfqws_fwd queues TCP RST packets for hotspot clients"
 firewall_stop >/dev/null 2>&1
 
 harness_finish

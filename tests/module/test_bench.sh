@@ -36,7 +36,8 @@ printf 'www.youtube.com\nx.com\n' > "$LISTS_DIR/probe_bench.list"
 
 # Strategy with multiline NFQWS_EXTRA_ARGS from WebUI: benchmark must measure
 # it properly without breaking quotes in nfqws2.conf.
-sed -i 's#^NFQWS_EXTRA_ARGS=.*#NFQWS_EXTRA_ARGS="$MODE_LIST\n                 --dpi-desync=split2"#' "$MODDIR/strategies/exp.conf"
+sed 's#^NFQWS_EXTRA_ARGS=.*#NFQWS_EXTRA_ARGS="$MODE_LIST\n                 --dpi-desync=split2"#' \
+  "$MODDIR/strategies/exp.conf" > "$MODDIR/strategies/exp.conf.tmp" && mv -f "$MODDIR/strategies/exp.conf.tmp" "$MODDIR/strategies/exp.conf"
 
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh

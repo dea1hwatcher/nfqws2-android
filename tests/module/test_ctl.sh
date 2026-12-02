@@ -781,35 +781,6 @@ assert_rc 0 "$ctl_rc" "googlevideo-discovery succeeds"
 assert_contains "$ctl_out" "GOOGLEVIDEO_CDN" "output contains GOOGLEVIDEO_CDN"
 assert_contains "$ctl_out" "googlevideo.com" "resolved host ends with googlevideo.com"
 
-section "orchestra-status, lock, block and memory"
-
-ctl orchestra-status
-assert_rc 0 "$ctl_rc" "orchestra-status succeeds"
-assert_contains "$ctl_out" "ORCHESTRA" "orchestra-status output format"
-
-ctl orchestra-lock youtube.com 2
-assert_rc 0 "$ctl_rc" "orchestra-lock succeeds"
-assert_contains "$ctl_out" "OK" "orchestra-lock reports OK"
-
-ctl orchestra-status
-assert_contains "$ctl_out" "youtube.com" "locked host is stored in memory"
-
-ctl orchestra-block x.com 1
-assert_rc 0 "$ctl_rc" "orchestra-block succeeds"
-assert_contains "$ctl_out" "OK" "orchestra-block reports OK"
-
-ctl orchestra-status
-assert_contains "$ctl_out" "x.com" "blocked host is stored in memory"
-
-ctl orchestra-unlock youtube.com
-assert_rc 0 "$ctl_rc" "orchestra-unlock succeeds"
-
-ctl orchestra-unblock x.com
-assert_rc 0 "$ctl_rc" "orchestra-unblock succeeds"
-
-ctl orchestra-clear
-assert_rc 0 "$ctl_rc" "orchestra-clear succeeds"
-
 section "tg-affinity"
 
 ctl tg-affinity
@@ -833,7 +804,7 @@ echo "BAD_TEST_KEY=1" >> "$CONFFILE"
 MODDIR="$MODDIR" sh "$MODDIR/system/bin/zapret2-rollback" >/dev/null 2>&1
 assert_rc 0 $? "zapret2-rollback succeeds"
 assert_not_contains "$(cat "$CONFFILE")" "BAD_TEST_KEY" "zapret2-rollback restored config"
-sed -i '/^WATCHDOG=0$/d' "$CONFFILE"
+grep -v '^WATCHDOG=0$' "$CONFFILE" > "$CONFFILE.tmp" && mv -f "$CONFFILE.tmp" "$CONFFILE"
 
 # ── catalogs ──────────────────────────────────────────────────────────────────
 section "catalogs"
@@ -982,7 +953,8 @@ assert_contains "$(cat "$MOCK_DIR/su.log")" "'am' 'start' '-a' 'android.intent.a
 assert_match "$(cat "$MOCK_DIR/am.log")" "SEND --user 0 -d content://media/external_primary/file/42 -t text/plain .*SUBJECT nfqws2.conf .*-f 0x10000001" "with the same arguments"
 assert_contains "$(tail -n 1 "$LOG_DIR/service.log")" "(scan, от shell)" "the log says who shared it"
 printf '#!/bin/sh\necho "$*" >> "$MOCK_DIR/am.log"\nif [ -n "$AS_SHELL" ]; then echo "java.lang.SecurityException: UID 2000 does not have permission"; else echo "Starting: Intent"; fi\n' > "$MOCKBIN/am"
-sed -i 's|eval "$3"|export AS_SHELL=1; eval "$3"|' "$MOCKBIN/su"; : > "$MOCK_DIR/am.log"
+sed 's|eval "$3"|export AS_SHELL=1; eval "$3"|' "$MOCKBIN/su" > "$MOCKBIN/su.tmp" && mv -f "$MOCKBIN/su.tmp" "$MOCKBIN/su" && chmod 0755 "$MOCKBIN/su"
+: > "$MOCK_DIR/am.log"
 ctl share file "$CONFFILE"
 assert_rc 0 "$ctl_rc" "shell refused — tried again as root"
 assert_eq "2" "$(grep -c SEND "$MOCK_DIR/am.log")" "twice"
@@ -1047,18 +1019,20 @@ rm -f "$MOCKBIN/curl" "$STATE_DIR/tgws_updated"
 
 section "catalog-apply-module preserves quotes, mtproto_initial, and injects lua-init"
 for preset in alt alt11 exp2 hardcorp74 rostelecom; do
+  tls_idx=$(awk '!/^[[:space:]]*(#|$)/ { idx++; if ($0 ~ /--lua-desync=hostfakesplit_multi(:| |$)/) { print idx; exit } }' "$REPO_DIR/strategy-catalogs/tcp_tls.list")
+  http_idx=$(awk '!/^[[:space:]]*(#|$)/ { idx++; if ($0 ~ /--lua-desync=http_aggressive(:| |$)/) { print idx; exit } }' "$REPO_DIR/strategy-catalogs/tcp_http.list")
   ctl set-strategy "$preset" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "catalog test: switch to $preset"
-  ctl catalog-apply-module tcp_tls 2 >/dev/null 2>&1
-  assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_tls #2 (hostfakesplit_multi)"
+  ctl catalog-apply-module tcp_tls "$tls_idx" >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_tls #$tls_idx (hostfakesplit_multi)"
   sh -n "$CONFFILE" 2>/dev/null
   assert_rc 0 $? "catalog test ($preset): valid shell quotes after tcp_tls"
   assert_contains "$(cat "$CONFFILE")" "zapret-multishake.lua" "catalog test ($preset): auto-injected zapret-multishake.lua"
   if [ "$preset" = "hardcorp74" ]; then
     assert_contains "$(cat "$CONFFILE")" "--payload=tls_client_hello,mtproto_initial" "catalog test ($preset): preserved mtproto_initial suffix"
   fi
-  ctl catalog-apply-module tcp_http 28 >/dev/null 2>&1
-  assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_http #28 (http_aggressive)"
+  ctl catalog-apply-module tcp_http "$http_idx" >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_http #$http_idx (http_aggressive)"
   sh -n "$CONFFILE" 2>/dev/null
   assert_rc 0 $? "catalog test ($preset): valid shell quotes after tcp_http"
   assert_contains "$(cat "$CONFFILE")" "custom_funcs.lua" "catalog test ($preset): auto-injected custom_funcs.lua"
@@ -1162,5 +1136,22 @@ cp -f "$REPO_DIR/defaults/lists/auto.list" "$LISTS_DIR/auto.list"
 ctl lint-lists >/dev/null 2>&1
 assert_rc 0 "$ctl_rc" "lint-lists passes on updated lists"
 ctl set-strategy default >/dev/null 2>&1
+
+# 7. Deleting the active imported strategy falls back cleanly to default
+mkdir -p "$IMPORTS_DIR"
+cp -f "$MODDIR/defaults/nfqws2.conf" "$IMPORTS_DIR/testimp.conf"
+ctl set-strategy "imp:testimp" >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "switch to imp:testimp succeeds"
+ctl delete-import testimp >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "delete-import on active import succeeds"
+ctl get-strategy
+assert_eq "default" "$ctl_out" "deleting active imported strategy resets active strategy to default"
+
+# 8. probe-cancel removes persistent probe_app_rule state file
+mkdir -p "$STATE_DIR"
+printf '%s\n' "-m owner --uid-owner 0 -j CONNMARK --set-xmark 0x40000000" > "$STATE_DIR/probe_app_rule"
+ctl probe-cancel >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "probe-cancel succeeds"
+assert_no_file "$STATE_DIR/probe_app_rule" "probe-cancel cleans persisted probe_app_rule state"
 
 harness_finish

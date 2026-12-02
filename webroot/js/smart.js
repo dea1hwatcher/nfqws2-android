@@ -32,17 +32,29 @@ function renderSmartSwitch(){
 async function setSmartMode(on){
   if(smartSwitchBusy) return;
   if(on === smartModeOn()){ renderSmartSwitch(); return; }
-  if(!on && !await mdConfirm(t('Выключить умный режим?'),
-    t('Служба вернётся к стратегии по умолчанию и перезапустится. Выученное сохранится.'),
-    {ok: t('Выключить'), iconName: 'auto'})){ renderSmartSwitch(); return; }
+  if(!on){
+    const msg = S.running
+      ? t('Служба вернётся к стратегии по умолчанию и перезапустится. Выученное сохранится.')
+      : t('Служба вернётся к стратегии по умолчанию (сейчас служба остановлена). Выученное сохранится.');
+    if(!await mdConfirm(t('Выключить умный режим?'), msg, {ok: t('Выключить'), iconName: 'auto'})){
+      renderSmartSwitch();
+      return;
+    }
+  }
   smartSwitchBusy = true;
+  const sw = $('smart-toggle');
+  if(sw) sw.disabled = true;
   try {
+    if(smartBenchRunning && typeof toggleSmartBench === 'function'){
+      await toggleSmartBench();
+    }
     await applyStrategy(on ? 'smart' : 'default');
     await stat(true);
     if(SMS) SMS.active = isSmartMode() ? 1 : 0;
     if(!smartBenchRunning) await smartLoad();
   } finally {
     smartSwitchBusy = false;
+    if(sw) sw.disabled = false;
     renderSmartSwitch();
   }
 }
@@ -73,20 +85,25 @@ function smartLearnState(m){
   return {value: t('Идёт'), sub: t('открыто сайтов: {0}', (m.bg || {}).n || 0), on: true};
 }
 
+let smartLoadToken = 0;
+
 async function smartInit(){
+  renderSmartSwitch();
   await smartLoad();
 }
 
 async function smartLoad(){
   if(smartBenchRunning) return;
+  const tok = ++smartLoadToken;
   const r = await ctlx(smartView ? ['smart-status', smartView] : ['smart-status']);
+  if(tok !== smartLoadToken || smartBenchRunning) return;
   try { SMS = JSON.parse(r.out); } catch(e){ SMS = null; }
   // Selected network was deleted — fall back to active network
   if(SMS && smartView && !(SMS.nets || []).some(n => n.id === smartView)){ smartView = null; return smartLoad(); }
   renderSmart();
   clearTimeout(smartTimer);
   // Refresh status every 20s while page is visible
-  if(SMS && currentPage === 'smart' && document.visibilityState === 'visible'){
+  if(currentPage === 'smart' && document.visibilityState === 'visible'){
     smartTimer = setTimeout(() => {
       if(currentPage === 'smart' && document.visibilityState === 'visible') smartLoad();
     }, 20000);
@@ -215,10 +232,6 @@ function renderSmart(){
   setHTML('smart-body', parts.join(''), false);
 }
 
-async function smartOffer(){
-  if(currentPage === 'smart') smartLoad();
-}
-
 function smartPickNet(anchor){
   if(!SMS || !SMS.nets) return;
   openMenu(anchor, (SMS.nets || []).map(n => ({
@@ -228,9 +241,7 @@ function smartPickNet(anchor){
   })));
 }
 
-let smartSheetKind = '';
-function smartSheet(title, html, kind){
-  smartSheetKind = kind || '';
+function smartSheet(title, html){
   const tEl = $('smart-sheet-title');
   const bEl = $('smart-sheet-body');
   if(tEl) tEl.textContent = title;
@@ -256,12 +267,17 @@ async function smartSites(grp){
   if(!SMS) return;
   smartSheet(t('Выученные сайты'), '<div class="list-item"><span class="spinner"></span><span class="li-text"><span class="li-secondary">' + esc(t('Загрузка…')) + '</span></span></div>');
   const list = await smartSitesList(grp);
+  if(openSheetId !== 'smart-sheet') return;
   smartSheet(t('Выученные сайты'), smartSiteRows(list));
 }
 
 async function smartLearnToggle(on){
   const r = await withBusy(['set', 'SMART_LEARN', on ? '1' : '0']);
-  if(r.code){ toast(errText(r, 'Не удалось сохранить')); return; }
+  if(r.code){
+    toast(errText(r, 'Не удалось сохранить'));
+    renderSmart();
+    return;
+  }
   if(SMS) SMS.learn = on ? 1 : 0;
   renderSmart();
   toast(on ? t('Фоновое обучение включено') : t('Фоновое обучение выключено'));
@@ -304,7 +320,8 @@ async function smartImport(files){
   if(!f) return;
   if(!await mdConfirm(t('Загрузить обучение?'),
     t('Сайты из файла, которых здесь ещё нет, добавятся к выученному в текущей сети. Своё выученное останется. Служба перезапустится.'), {ok: t('Загрузить'), iconName: 'upload'})) return;
-  const text = await f.text();
+  let text = '';
+  try { text = await f.text(); } catch(e){ toast(t('Не удалось прочитать файл')); return; }
   const r = await withBusy(['smart-import-b64', b64(text)], 60000);
   if(r.code){ toast(errText(r, 'Не удалось загрузить')); return; }
   toast(t('Добавлено сайтов: {0}', (r.out || '0').trim()));

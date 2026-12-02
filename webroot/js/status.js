@@ -121,6 +121,7 @@ function renderStrategyList(animate){
   });
 }
 async function openStrategySheet(){
+  switchStratTab('presets');
   pendingStrategy = currentStrategy;
   renderStrategyList(false);
   $('strategy-apply').innerHTML = icon('check', 's18') + esc(S.running ? t('Применить и перезапустить') : t('Применить'));
@@ -163,7 +164,6 @@ async function applyStrategy(val){
     toast(t('Стратегия «{0}» применится при следующем запуске', strategyName(val)));
     stat();
   }
-  if(val === 'smart' && currentPage !== 'smart') smartOffer();
 }
 function editStrategy(name){
   openEditorWith({target: 'strategy', key: name, title: strategyName(name) + '.conf', lang: 'conf', b64: true,
@@ -182,11 +182,9 @@ async function resetStrategy(name){
     name === currentStrategy ? {label: t('Применить'), fn: () => applyStrategy(name)} : null);
 }
 
-let currentStratTab = 'presets';
 let currentCatalogCategory = 'tcp_tls';
 
 function switchStratTab(tab){
-  currentStratTab = tab;
   const isPresets = tab === 'presets';
   const tabPre = $('strat-tab-presets'), tabCat = $('strat-tab-catalogs');
   if(tabPre) tabPre.classList.toggle('on', isPresets);
@@ -519,11 +517,12 @@ function renderStatus(force){
   if(typeof renderStrategyRow === 'function') renderStrategyRow();
   $('hero-status').className = 'hero' + (j.running ? ' running' : (paused ? ' paused' : ''));
   $('st').textContent = j.running ? t('Служба работает') : (paused ? t('Пауза') : t('Служба остановлена'));
-  const limiter = j.limiter;
   $('sub').textContent = paused
     ? (j.paused === '@vpn' || j.paused === 'vpn'
         ? t('Активен VPN. Обход возобновится при отключении VPN.')
-        : t('Домашняя Wi‑Fi «{0}». Обход возобновится, когда телефон уйдёт из этой сети.', j.paused))
+        : (j.paused === '@wl'
+            ? t('Обход на паузе из-за белых списков оператора. Возобновится автоматически.')
+            : t('Домашняя Wi‑Fi «{0}». Обход возобновится, когда телефон уйдёт из этой сети.', j.paused)))
     : '';
   $('queue-num').textContent = j.running ? (j.queue || '—') : '—';
   const qd = $('qdrop-num');
@@ -589,7 +588,7 @@ async function stat(quiet){
 
 /* Quiet auto-refresh while the screen is visible, skipped while busy */
 const POLL_PAGES = {control: 1, lists: 1};
-const statusPollTimer = setInterval(() => {
+setInterval(() => {
   if(document.visibilityState !== 'visible' || !POLL_PAGES[currentPage]) return;
   if(busyCount || svcBusy || editorCtx || openSheetId) return;
   stat(true);

@@ -31,6 +31,19 @@ const PROTO_NAMES = {
   4: 'QUIC'
 };
 
+const TLS_DIFF_TEXT = {
+  tls13_blocked: 'TLS 1.3 заблокирован ТСПУ, TLS 1.2 доступен',
+  tls12_blocked: 'TLS 1.2 заблокирован ТСПУ, TLS 1.3 доступен',
+  both_ok: 'Оба протокола (TLS 1.2 и 1.3) доступны',
+  sni_case_bypass: 'ТСПУ фильтрует строковый SNI (открывается в верхнем регистре)',
+  both_blocked: 'Оба протокола (TLS 1.2 и 1.3) заблокированы'
+};
+
+const QUIC_STATUS_TEXT = {
+  blocked: 'QUIC (HTTP/3) глушится провайдером, HTTPS доступен',
+  ok: 'QUIC (HTTP/3) доступен'
+};
+
 let testRunning = false;
 let testCancelled = false;
 let webViewAbortCtrl = null;
@@ -44,7 +57,6 @@ let quicStatusResult = null;
 let tlsDiffResult = null;
 let discoveredGoogleVideoCdn = null;
 let testDomainTimer = null;
-let testLastCheckedDomain = '';
 
 function cleanDomainInput(val){
   return (val || '').trim().toLowerCase()
@@ -63,7 +75,6 @@ function clearTestDomain(){
   if(status){ status.textContent = ''; status.className = 'helper'; }
   const action = $('test-domain-action');
   if(action){ action.hidden = true; action.innerHTML = ''; }
-  testLastCheckedDomain = '';
   if(testDomainTimer) clearTimeout(testDomainTimer);
 }
 
@@ -79,7 +90,6 @@ function onTestDomainInput(val){
   if(!domain){
     if(status){ status.textContent = ''; status.className = 'helper'; }
     if(action){ action.hidden = true; action.innerHTML = ''; }
-    testLastCheckedDomain = '';
     return;
   }
 
@@ -90,7 +100,6 @@ function onTestDomainInput(val){
 
 async function checkTestDomain(domain){
   if(!domain) return;
-  testLastCheckedDomain = domain;
   const status = $('test-domain-status');
   const action = $('test-domain-action');
 
@@ -258,9 +267,11 @@ async function refreshNetInfo(){
 function renderTestWarn(){
   let w = '';
   if(S.running === false) w += banner('', 'info', S.paused
-    ? (S.paused === 'vpn'
+    ? (S.paused === '@vpn' || S.paused === 'vpn'
         ? t('Служба на паузе из-за активного VPN: проверяется прямое соединение, без обхода.')
-        : t('Служба на паузе в домашней Wi‑Fi: проверяется прямое соединение, без обхода.'))
+        : (S.paused === '@wl'
+            ? t('Служба на паузе из-за белых списков оператора: проверяется прямое соединение, без обхода.')
+            : t('Служба на паузе в домашней Wi‑Fi: проверяется прямое соединение, без обхода.')))
     : t('Служба остановлена: проверяется прямое соединение, без обхода.'));
   setHTML('test-warn', w, false);
 }
@@ -308,7 +319,7 @@ function renderTcp16Row(i, provider, ip, port, status, detail){
   const isDetected = status === 'detected';
   const stClass = isClean ? 'ok' : (isDetected ? 'bad' : 'info');
   const icName = isClean ? 'check' : (isDetected ? 'warn' : 'close');
-  const trailText = isClean ? `${detail || 'OK'}` : (isDetected ? `БЛОК @ ${detail}` : t('Недоступен'));
+  const trailText = isClean ? `${detail || 'OK'}` : (isDetected ? t('Блок @ {0}', detail) : t('Недоступен'));
   return '<div class="list-item two-line" id="tcprow' + i + '">' +
     '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
     '<span class="li-text">' +
@@ -433,12 +444,6 @@ async function runTest(){
 
   resetTestResults();
 
-  await stat(true);
-  renderTestWarn();
-  await refreshNetInfo();
-  if(testCancelled || runToken !== testRunToken) return;
-  loadGoogleVideoCdn(runToken);
-
   const hosts = [];
   let tool = '';
 
@@ -483,17 +488,23 @@ async function runTest(){
     } else if(p[0] === 'QUIC_STATUS') {
       const idx = p[1], host = p[2], verdict = p[3], desc = p[4];
       quicStatusResult = quicStatusResult || {};
-      quicStatusResult[host] = { verdict, desc };
+      quicStatusResult[host] = { verdict, desc: QUIC_STATUS_TEXT[verdict] ? t(QUIC_STATUS_TEXT[verdict]) : t(desc || '') };
       renderQuicIndicator();
     } else if(p[0] === 'TLS_DIFF') {
       const idx = p[1], host = p[2], verdict = p[3], desc = p[4];
       tlsDiffResult = tlsDiffResult || {};
-      tlsDiffResult[host] = { verdict, desc };
+      tlsDiffResult[host] = { verdict, desc: TLS_DIFF_TEXT[verdict] ? t(TLS_DIFF_TEXT[verdict]) : t(desc || '') };
       renderQuicIndicator();
     }
   };
 
   try {
+    await stat(true);
+    renderTestWarn();
+    await refreshNetInfo();
+    if(testCancelled || runToken !== testRunToken) return;
+    loadGoogleVideoCdn(runToken);
+
     const args = ['probe-dpi', currentTestTab];
     if(targetDomain) args.push(targetDomain);
     const r = await ctlx(args, 180000, onLine);
@@ -582,6 +593,7 @@ async function runTestWebView(targetDomain){
         if(webViewAbortCtrl) webViewAbortCtrl.signal.removeEventListener('abort', onParentAbort);
       }
     }
+    webResults[i] = { host: h, list: out };
     finishTestRow(i, out);
   }
 }
@@ -753,7 +765,7 @@ async function applyRecommendedStrategy(name){
     await applyStrategy(name);
     renderRecommendation();
     if(typeof renderBenchBest === 'function' && typeof benchBestStrat !== 'undefined' && benchBestStrat){
-      renderBenchBest(benchBestStrat.name, benchBestStrat.ok, benchBestStrat.total, benchBestStrat.avg_ms);
+      renderBenchBest(benchBestStrat.name, benchBestStrat.ok, benchBestStrat.total, benchBestStrat.avg_ms, benchBestStrat.best_yt, benchBestStrat.best_dc);
     }
   }
 }
@@ -782,7 +794,7 @@ function renderQuicIndicator(){
   tlsKeys.forEach(k => {
     const v = tlsDiffResult[k].verdict;
     if(v === 'tls13_blocked' || v === 'tls12_blocked' || v === 'both_blocked' || v === 'sni_case_bypass'){
-      tlsDiffSummary = t(tlsDiffResult[k].desc);
+      tlsDiffSummary = TLS_DIFF_TEXT[v] ? t(TLS_DIFF_TEXT[v]) : t(tlsDiffResult[k].desc);
       if(v === 'sni_case_bypass') isCaseBypass = true;
     }
   });
@@ -822,57 +834,61 @@ function renderQuicIndicator(){
 function copyTestReport(){
   let rep = '### DPI Detector (nfqws2-android)\n\n';
   if(netInfoData){
-    rep += `**Сеть:** IP: ${netInfoData.ip || '—'} (${netInfoData.loc || '—'}), Провайдер: ${netInfoData.isp || '—'} (${netInfoData.asn || '—'})\n`;
-    rep += `**Обход:** ${netInfoData.status === 'running' ? 'Активен' : 'Остановлен'}, Стратегия: ${netInfoData.strategy || '—'}, DNS: ${netInfoData.dns || '—'}\n\n`;
+    rep += `**${t('Сеть')}:** IP: ${netInfoData.ip || '—'} (${netInfoData.loc || '—'}), ${t('Провайдер: {0}', (netInfoData.isp || '—') + ' (' + (netInfoData.asn || '—') + ')')}\n`;
+    rep += `**${t('Обход')}:** ${netInfoData.status === 'running' ? t('Активен') : t('Остановлен')}, ${t('Стратегия')}: ${netInfoData.strategy || '—'}, DNS: ${netInfoData.dns || '—'}\n\n`;
   }
   const rec = lastRecommendation || analyzeProbeResults(webResults, tcp16Results, dnsResults);
   if(rec){
-    rep += `#### Анализ и автоподбор стратегии:\n`;
-    rep += `- Вердикт: ${rec.title}\n`;
-    rep += `- Рекомендованная стратегия: ${rec.strategy}\n`;
-    rep += `- Обоснование: ${rec.reason}\n`;
+    rep += `#### ${t('Анализ и автоподбор стратегии')}:\n`;
+    rep += `- ${t('Вердикт')}: ${rec.title}\n`;
+    rep += `- ${t('Рекомендованная стратегия')}: ${rec.strategy}\n`;
+    rep += `- ${t('Обоснование')}: ${rec.reason}\n`;
     if(rec.dnsWarning) rep += `- DNS: ${rec.dnsWarning}\n`;
     rep += '\n';
   }
   if(Object.keys(webResults).length > 0){
-    rep += '#### Сайты и сервисы:\n';
+    rep += `#### ${t('Сайты и сервисы')}:\n`;
     for(const k of Object.keys(webResults)){
       const item = webResults[k];
       const ok = item.list.filter(x => x.ok);
-      const fails = [...new Set(item.list.filter(x => !x.ok).map(x => PROBE_REASON[x.reason] || x.reason))];
-      rep += `- ${item.host}: ${ok.length}/${item.list.length}` + (ok.length ? ` (${Math.round(ok.reduce((a,x)=>a+x.ms,0)/ok.length)} мс)` : '') + (fails.length ? ` [${fails.join(', ')}]` : '') + '\n';
+      const fails = [...new Set(item.list.filter(x => !x.ok && !x.skip).map(x => t(PROBE_REASON[x.reason] || PROBE_REASON.other)))];
+      rep += `- ${item.host}: ${ok.length}/${item.list.length}` + (ok.length ? ` (${Math.round(ok.reduce((a,x)=>a+x.ms,0)/ok.length)} ${t('мс')})` : '') + (fails.length ? ` [${fails.join(', ')}]` : '') + '\n';
     }
     rep += '\n';
   }
   if(Object.keys(tcp16Results).length > 0){
-    rep += '#### TCP 16-20KB блокировка (CDN и хостинги):\n';
+    rep += `#### ${t('Блокировки TCP 16-20KB')}:\n`;
     for(const k of Object.keys(tcp16Results)){
       const it = tcp16Results[k];
-      rep += `- ${it.provider} (${it.ip}): ${it.status === 'clean' ? 'CLEAN (' + it.detail + ')' : (it.status === 'detected' ? 'DETECTED @ ' + it.detail : 'UNREACHABLE')}\n`;
+      rep += `- ${it.provider} (${it.ip}): ${it.status === 'clean' ? 'OK (' + it.detail + ')' : (it.status === 'detected' ? t('Блок @ {0}', it.detail) : t('Недоступен'))}\n`;
     }
     rep += '\n';
   }
   if(Object.keys(dnsResults).length > 0){
-    rep += '#### DNS и перехват:\n';
+    rep += `#### ${t('DNS и перехват')}:\n`;
     for(const k of Object.keys(dnsResults)){
       const it = dnsResults[k];
-      rep += `- ${it.name} (${it.ip}): UDP=${it.udp}, DoH=${it.doh}, Перехват=${it.hijacked === 'yes' ? 'ДА (' + it.detail + ')' : 'НЕТ'}\n`;
+      rep += `- ${it.name} (${it.ip}): UDP=${it.udp}, DoH=${it.doh}, ${t('Перехват')}=${it.hijacked === 'yes' ? t('ДА') + ' (' + it.detail + ')' : t('НЕТ')}\n`;
     }
     rep += '\n';
   }
   if(discoveredGoogleVideoCdn || (quicStatusResult && Object.keys(quicStatusResult).length > 0) || (tlsDiffResult && Object.keys(tlsDiffResult).length > 0)){
-    rep += '#### QUIC и региональные CDN:\n';
+    rep += `#### ${t('QUIC и региональные CDN')}:\n`;
     if(discoveredGoogleVideoCdn){
       rep += `- YouTube / GoogleVideo CDN: ${discoveredGoogleVideoCdn}\n`;
     }
     if(quicStatusResult){
       for(const h of Object.keys(quicStatusResult)){
-        rep += `- QUIC ${h}: ${quicStatusResult[h].verdict} (${quicStatusResult[h].desc})\n`;
+        const qItem = quicStatusResult[h];
+        const qText = QUIC_STATUS_TEXT[qItem.verdict] ? t(QUIC_STATUS_TEXT[qItem.verdict]) : t(qItem.desc || '');
+        rep += `- QUIC ${h}: ${qItem.verdict} (${qText})\n`;
       }
     }
     if(tlsDiffResult){
       for(const h of Object.keys(tlsDiffResult)){
-        rep += `- TLS Diff ${h}: ${tlsDiffResult[h].verdict} (${tlsDiffResult[h].desc})\n`;
+        const tItem = tlsDiffResult[h];
+        const tText = TLS_DIFF_TEXT[tItem.verdict] ? t(TLS_DIFF_TEXT[tItem.verdict]) : t(tItem.desc || '');
+        rep += `- TLS Diff ${h}: ${tItem.verdict} (${tText})\n`;
       }
     }
     rep += '\n';
@@ -1030,7 +1046,7 @@ function renderPageHostsList(domain, done){
       : '<span class="pill ok" style="padding:1px 6px;">OK · ' + esc(it.ms) + ' ' + esc(t('мс')) + '</span>';
 
     html += '<label class="list-item two-line" style="cursor:pointer;">' +
-      '<input type="checkbox" class="cb" id="ph-cb-' + idx + '" ' + (it.checked ? 'checked' : '') +
+      '<input type="checkbox" class="checkbox" id="ph-cb-' + idx + '" ' + (it.checked ? 'checked' : '') +
         ' onchange="dcPageHosts[' + idx + '].checked = this.checked; updateAddHostsBtn()">' +
       '<span class="li-text" style="margin-left:8px;">' +
         '<span class="li-primary truncate">' + esc(it.host) + '</span>' +

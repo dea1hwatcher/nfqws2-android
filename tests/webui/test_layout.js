@@ -57,6 +57,7 @@ window.ksu = { exec: function(cmd, opts, cb){
   else if (cmd.indexOf('get-list') >= 0 && cmd.indexOf('apps') >= 0) out = 'com.termux\\ncom.example.one';
   else if (cmd.indexOf('get-list') >= 0) out = 'example.com';
   else if (cmd.indexOf('list-apps') >= 0) out = 'com.termux\\ncom.example.one\\ncom.example.two\\ncom.other';
+  else if (cmd.indexOf('smart-status') >= 0) out = '{"active":1,"view":"wifi-1","offline":0,"learn":1,"nets":[{"id":"wifi-1","label":"Home","sites":0,"ok":0,"err":0,"current":1}],"variants":{},"problems":[]}';
   else if (cmd.indexOf('list-imports') >= 0) out = ${JSON.stringify(HOSTILE_IMPORT)};
   else if (cmd.indexOf('get-conf') >= 0) out = 'A=1';
   setTimeout(function(){ if (window[id]) window[id](0, out, ''); }, 0);
@@ -350,11 +351,25 @@ const VIEWPORTS = [
     await page.waitForTimeout(300);
     eq(1, await page.evaluate(() => document.querySelectorAll('#impList .li-primary').length),
       'the hostile import name is rendered as a row');
-    await page.evaluate(() => {
-      const b = document.querySelector('#impList button[aria-label="Удалить импорт"]');
-      if (b) b.click();
+    const menuOpened = await page.evaluate(() => {
+      const b = document.querySelector('#impList button[aria-haspopup="menu"]');
+      if (!b) return false;
+      b.click();
+      return true;
     });
-    await page.waitForTimeout(300);
+    truthy(menuOpened, 'the import actions menu button is present and clickable');
+    await page.waitForTimeout(150);
+    const deleteClicked = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('.menu button.mi')];
+      const del = items.find(el => /Удалить/.test(el.textContent));
+      if (!del) return false;
+      del.click();
+      return true;
+    });
+    truthy(deleteClicked, 'the import actions menu has a Delete item');
+    await page.waitForTimeout(250);
+    await page.evaluate(() => { if (typeof dialogResolve === 'function') dialogResolve(false); });
+    await page.waitForTimeout(100);
     eq(undefined, await page.evaluate(() => window.__pwned),
       'clicking the delete button does not run the name as code');
 
@@ -414,8 +429,8 @@ const VIEWPORTS = [
       // #mode is filled by renderMode(), which runs when the lists page is shown.
       document.querySelectorAll('.page').forEach(s => s.classList.toggle('active', s.dataset.page === 'lists'));
       await wait();
-      if (typeof listsInit === 'function') await listsInit();
-      else if (typeof renderMode === 'function') { renderMode(); if (typeof renderListFiles === 'function') renderListFiles(); }
+      if (typeof renderMode === 'function') renderMode();
+      if (typeof renderListFiles === 'function') renderListFiles();
       await wait();
       window.__calls = [];
       const chip = document.querySelector('#mode-select');
@@ -444,26 +459,30 @@ const VIEWPORTS = [
     // Stopping the calibration run has to cancel it on the device: a local flag
     // alone would leave the ctl process probing with the uid-0 include rule up.
     const bench = await page.evaluate(async () => {
-      const originalCtlx = ctlx, originalPage = currentPage;
+      const originalCtlx = ctlx, originalPage = currentPage, originalSMS = SMS;
       const started = [];
       ctlx = args => {
         started.push(args[0]);
         return args[0] === 'probe-cancel' ? Promise.resolve({ code: 0, out: '', err: '' }) : new Promise(() => {});
       };
+      if (!SMS) SMS = { active: 1, view: 'wifi-1', offline: 0, learn: 1, nets: [{ id: 'wifi-1', label: 'Home', sites: 0, ok: 0, err: 0, current: 1 }], variants: {}, problems: [] };
       currentPage = 'smart';
       renderSmart();
       toggleSmartBench();                       // start, never resolves
       await new Promise(r => setTimeout(r, 0));
       await toggleSmartBench();                 // stop
       const badge = smartBenchBadgeText;
+      const domBadge = document.getElementById('smart-bench-badge')?.textContent?.trim() || '';
       ctlx = originalCtlx;
+      SMS = originalSMS;
       currentPage = originalPage;
       renderSmart();
-      return { started, badge };
+      return { started, badge, domBadge };
     });
     truthy(bench.started.indexOf('smart-bench') >= 0 && bench.started.indexOf('probe-cancel') >= 0,
       `stopping the calibration run cancels it on the device (saw: ${bench.started.join(', ') || 'no call'})`);
     eq('Остановлено', bench.badge, 'and the badge says so');
+    eq('Остановлено', bench.domBadge, 'and the DOM badge renders the stopped status');
 
     const swatch = await page.evaluate(async () => {
       const wait = () => new Promise(r => setTimeout(r, 120));

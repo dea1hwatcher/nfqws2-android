@@ -185,7 +185,20 @@ sect('css classes are used');
 const usedClasses = new Set();
 for (const m of markup.matchAll(/class="([^"]*)"/g)) m[1].split(/\s+/).forEach(c => c && usedClasses.add(c));
 for (const m of script.matchAll(/class=\\?"([^"]*)/g)) m[1].split(/[\s'+]+/).forEach(c => c && usedClasses.add(c));
-for (const m of script.matchAll(/className\s*=\s*'([^']*)'/g)) m[1].split(/\s+/).forEach(c => c && usedClasses.add(c));
+for (const m of script.matchAll(/\bclassName\s*=[^;]+/g)) {
+  for (const q of m[0].matchAll(/'([^']+)'/g)) q[1].split(/\s+/).forEach(c => /^[a-z][a-z0-9-]*$/i.test(c) && usedClasses.add(c));
+}
+for (const m of script.matchAll(/Cls\s*=[^;]+/g)) {
+  for (const q of m[0].matchAll(/'([^']+)'/g)) q[1].split(/\s+/).forEach(c => /^[a-z][a-z0-9-]*$/i.test(c) && usedClasses.add(c));
+}
+for (const m of script.matchAll(/\bicon\(\s*[^,]+,\s*'([^']+)'/g)) {
+  m[1].split(/\s+/).forEach(c => c && usedClasses.add(c));
+}
+for (const pfx of ['enter-', 'leave-']) {
+  if (script.includes(`'${pfx}'`)) {
+    for (const dir of ['fade', 'forward', 'back']) if (script.includes(`'${dir}'`)) usedClasses.add(pfx + dir);
+  }
+}
 for (const m of script.matchAll(/classList\.(?:add|remove|toggle)\(([^)]*)\)/g)) {
   for (const q of m[1].matchAll(/'([\w-]+)'/g)) usedClasses.add(q[1]);
 }
@@ -198,11 +211,38 @@ for (const m of script.matchAll(/return\s+'([a-zA-Z0-9_-]+)'/g)) usedClasses.add
 // that is actually used (t-title-medium) stays and needs no exception.
 //
 // Only class names, not pseudo-elements (::after) or decimal values.
+// Strip string literals and url(...) first so asset extensions aren't mistaken for classes,
+// and use (?<![\d:]) so chained compound selectors (.btn.tonal, .icon.s24) match every class.
+const cleanCss = styleBlock.replace(/url\([^)]*\)|"[^"]*"|'[^']*'/g, '');
 const cssClasses = new Set(
-  [...styleBlock.matchAll(/(?<![:\w])\.([a-z][a-z0-9-]*)/gi)].map(m => m[1]));
+  [...cleanCss.matchAll(/(?<![\d:])\.([a-z][a-z0-9-]*)/gi)].map(m => m[1]));
 const deadClasses = [...cssClasses]
   .filter(c => !usedClasses.has(c)).sort();
 eq('', deadClasses.join(','), `every CSS class is reachable (${cssClasses.size} classes checked)`);
+
+// Also verify reverse direction: classes referenced in HTML/JS exist in CSS
+const staticHtmlClasses = new Set();
+for (const m of markup.matchAll(/\bclass="([^"]*)"/g)) m[1].split(/\s+/).forEach(c => c && staticHtmlClasses.add(c));
+const missingCssFromHtml = [...staticHtmlClasses].filter(c => !cssClasses.has(c)).sort();
+eq('', missingCssFromHtml.join(','), `every HTML class is defined in CSS (${staticHtmlClasses.size} checked)`);
+
+const staticJsClasses = new Set();
+for (const m of script.matchAll(/\bclass="([^"]*)"/g)) {
+  for (const seg of m[1].split(/'\s*\+[^+]+\+\s*'/)) {
+    for (const c of seg.trim().split(/\s+/)) {
+      if (c && /^[a-z][a-z0-9-]*$/i.test(c) && !c.endsWith('-')) staticJsClasses.add(c);
+    }
+  }
+}
+const missingCssFromJs = [...staticJsClasses].filter(c => !cssClasses.has(c)).sort();
+eq('', missingCssFromJs.join(','), `every static JS class is defined in CSS (${staticJsClasses.size} checked)`);
+
+sect('tabular-nums on dynamic counters');
+for (const sel of ['slider-num', 'li-value', 'li-trail', 'hstat-value', 'pill', 'esb-count', 't-label-large', 't-label-medium']) {
+  const escSel = sel.replace(/-/g, '\\-');
+  const ruleRe = new RegExp(`\\.${escSel}[^{]*\\{[^}]*font-variant-numeric:\\s*tabular-nums`, 's');
+  truthy(ruleRe.test(styleBlock), `.${sel} declares font-variant-numeric: tabular-nums`);
+}
 
 // ── ids the script looks up ───────────────────────────────────────────────────
 sect('element ids');
@@ -332,6 +372,19 @@ for (const file of fs.readdirSync(jsDir)) {
     const tail = src.slice(m.index + m[0].length, m.index + m[0].length + 10).trimStart();
     if (tail.startsWith('+') || key.includes("')")) continue;
     if (!i18nKeys.has(key)) missingKeys.push(file + ': ' + key.replace(/\n/g, '\\n'));
+  }
+}
+for (const m of markup.matchAll(/\bdata-t(?:\s+[^>]*)?>([^<]+)</g)) {
+  const txt = m[1].trim().replace(/\s+/g, ' ');
+  if (/[А-Яа-яЁё]/.test(txt) && !i18nKeys.has(txt)) missingKeys.push('index.html[data-t]: ' + txt);
+}
+for (const m of markup.matchAll(/<([a-z0-9-]+)\b([^>]*\bdata-ta="([^"]+)"[^>]*)>/gi)) {
+  const tag = m[0];
+  for (const attr of m[3].split(',')) {
+    const mv = tag.match(new RegExp('\\b' + attr.trim() + '="([^"]*)"'));
+    if (!mv) continue;
+    const val = mv[1].trim().replace(/\s+/g, ' ');
+    if (/[А-Яа-яЁё]/.test(val) && !i18nKeys.has(val)) missingKeys.push(`index.html[data-ta=${attr.trim()}]: ${val}`);
   }
 }
 eq(0, missingKeys.length,

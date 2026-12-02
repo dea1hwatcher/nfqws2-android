@@ -53,10 +53,13 @@ function importMenu(anchor, name){
 async function openImport(name){
   const r = await withBusy(['get-import-merged-b64', name]);
   if(r.code){ toast(errText(r, 'Импорт не найден')); return; }
+  let text = '';
+  try { text = unb64(r.out.trim()); }
+  catch(e){ toast(t('Импорт не найден')); return; }
   openEditorWith({
     target: 'conf', title: name, lang: 'conf',
     hint: t('Предпросмотр импорта с вашими настройками Android. «Сохранить» заменит nfqws2.conf.'),
-    text: unb64(r.out.trim()), dirty: true
+    text, dirty: true
   });
 }
 async function renameImport(name){
@@ -65,12 +68,21 @@ async function renameImport(name){
   const r = await withBusy(['rename-import', name, v]);
   toast(r.code ? errText(r, 'Не удалось переименовать') : t('Переименовано'));
   loadImports();
+  if(!r.code){
+    if(typeof checkConfModified === 'function') checkConfModified();
+    if(typeof loadStrategies === 'function') loadStrategies();
+    if(typeof stat === 'function') stat(true);
+  }
 }
 async function delImport(name){
   if(!await mdConfirm(t('Удалить «{0}»?', name), t('Файл импорта будет удалён безвозвратно.'), {ok: t('Удалить'), danger: true})) return;
-  await withBusy(['delete-import', name]);
+  const r = await withBusy(['delete-import', name]);
+  if(r.code){ toast(errText(r, 'Не удалось удалить')); return; }
   toast(t('Удалено'));
   loadImports();
+  if(typeof checkConfModified === 'function') checkConfModified();
+  if(typeof loadStrategies === 'function') loadStrategies();
+  if(typeof stat === 'function') stat(true);
 }
 /* The second line of import-add-b64 lists options this nfqws2 build lacks; the module strips them or it would not start */
 function importRemoved(r){
@@ -88,7 +100,10 @@ async function importFiles(files){
   for(const f of files){
     const ext = (f.name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
     if(!IMPORT_EXTS.includes(ext)){ fail++; errs.push(f.name + ': ' + t('расширение не подходит ({0})', IMPORT_EXTS.join(' '))); continue; }
-    const r = await withBusy(['import-add-b64', b64(f.name.replace(/\.[^.]+$/, '')), b64(await f.text())]);
+    let fileText = '';
+    try { fileText = await f.text(); }
+    catch(e){ fail++; errs.push(f.name + ': ' + t('отклонён')); continue; }
+    const r = await withBusy(['import-add-b64', b64(f.name.replace(/\.[^.]+$/, '')), b64(fileText)]);
     if(!r.code){ ok++; const rm = importRemoved(r); if(rm) errs.push(f.name + ': ' + rm); }
     else { fail++; errs.push(f.name + ': ' + errText(r, 'отклонён')); }
   }

@@ -1088,6 +1088,79 @@ do
 	later(2)
 	rated("cross2.example", 0.5, nil, "203.0.113.20")
 	check(errs("cross2.example") == 0, "cross-network slowdown suppresses throttling false error")
+
+	-- check_net() clears slow_recent when switching networks
+	later(400)
+	SMART.slow_recent = { ["198.51.100"] = fclock }
+	writefile(HOME .. "/state/smart_net", "wifi-switched\n")
+	later(6)
+	packet(conn("netswitch.example"))
+	check(next(SMART.slow_recent) == nil, "check_net() clears SM.slow_recent on network switch")
+
+	-- step_needs_ts() recognizes ip6_hopbyhop2 and ip6_destopt2 as existing fooling
+	later(400)
+	local function ext6_plan()
+		return {
+			{ func = "capture_tf", func_instance = "f_hbh2", arg = { strategy = "1", tcp_ts = "-1000", ip6_hopbyhop2 = "1" }, payload_filter = "all", range = {} },
+			{ func = "capture_tf", func_instance = "f_dst2", arg = { strategy = "2", tcp_ts = "-1000", ip6_destopt2 = "1" }, payload_filter = "all", range = {} },
+		}
+	end
+	local c_hbh2 = conn("hbh2.example")
+	SMART.db["ext6|hbh2.example"] = { cur = 1, ok = {}, err = {}, cool = {}, cooln = {}, win = {}, seen = clock }
+	last_args = nil
+	smart(nil, { target = {}, track = c_hbh2, outgoing = true, l7payload = "tls_client_hello",
+		dis = { tcp = { th_flags = 0, th_sport = c_hbh2.port, th_dport = 443, options = {} }, payload = string.rep("x", 100) },
+		arg = { slot = "ext6", home = HOME, pass = "2" }, func_instance = "smart_ext6", plan = ext6_plan() })
+	check(last_args and last_args.tcp_ts == "-1000" and last_args.ip_autottl == nil,
+		"step_needs_ts skips autottl fallback when ip6_hopbyhop2 fooling is present")
+	local c_dst2 = conn("dst2.example")
+	SMART.db["ext6|dst2.example"] = { cur = 2, ok = {}, err = {}, cool = {}, cooln = {}, win = {}, seen = clock }
+	last_args = nil
+	smart(nil, { target = {}, track = c_dst2, outgoing = true, l7payload = "tls_client_hello",
+		dis = { tcp = { th_flags = 0, th_sport = c_dst2.port, th_dport = 443, options = {} }, payload = string.rep("x", 100) },
+		arg = { slot = "ext6", home = HOME, pass = "2" }, func_instance = "smart_ext6", plan = ext6_plan() })
+	check(last_args and last_args.tcp_ts == "-1000" and last_args.ip_autottl == nil,
+		"step_needs_ts skips autottl fallback when ip6_destopt2 fooling is present")
+
+	-- slow16k records 1 error (not 2) on a single stalled connection even if subsequent connections open
+	later(400)
+	SMART.rate, SMART.raten, SMART.slow_recent = nil, 0, {}
+	local cs16 = conn("slow16once.example")
+	packet(cs16)
+	packet(cs16, { incoming = true, seq = 14800, len = 1400 })
+	later(3)
+	packet(conn("slow16once.example"))
+	later(3)
+	packet(conn("slow16once.example"))
+	local r16 = rec("slow16once.example")
+	check(errs("slow16once.example") == 1 and r16 and r16.last_cause == "slow16k",
+		"slow16k stall counts exactly 1 error and sets last_cause=slow16k (got " .. tostring(errs("slow16once.example")) .. ")")
+
+	-- smart() benchmark matches raw_host even when desync.arg.key maps host to a group key
+	later(400)
+	writefile(HOME .. "/state/smart_bench", "1 99999\n")
+	later(6)
+	writefile(HOME .. "/state/smart_bench.0", "cdn.discordapp.com 3 " .. clock .. "\n")
+	local c_raw = conn("cdn.discordapp.com")
+	called = {}
+	smart(nil, { target = {}, track = c_raw, outgoing = true, l7payload = "tls_client_hello",
+		dis = { tcp = { th_flags = 0, th_sport = c_raw.port, th_dport = 443 }, payload = string.rep("x", 100) },
+		arg = { slot = "tls", key = "discord", home = HOME, pass = "4" }, func_instance = "smart_tls_key", plan = plan() })
+	local seen_raw = readall(HOME .. "/state/smart_bench.seen") or ""
+	check(called[1] == "s3" and seen_raw:find("cdn.discordapp.com\ttls\t4\t3", 1, true) ~= nil,
+		"smart() raw_host benchmark runs requested variant even with arg.key remap")
+	os.remove(HOME .. "/state/smart_bench"); os.remove(HOME .. "/state/smart_bench.0")
+	writefile(HOME .. "/state/smart_net", "wifi-home\n"); later(6)
+
+	-- MAX_HOSTS (3000) offline db_cap enforcement
+	for i = 1, 3050 do
+		SMART.db["tls|cap" .. i .. ".example"] = { cur = 1, ok = {}, err = {}, cool = {}, cooln = {}, win = {}, seen = clock + i }
+	end
+	SMART.dirty = false
+	packet(conn("capnew.example"))
+	local dbn = 0
+	for _ in pairs(SMART.db) do dbn = dbn + 1 end
+	check(dbn <= 3000, "SMART.db is capped at MAX_HOSTS (3000) even when offline/non-dirty (actual: " .. dbn .. ")")
 end
 
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")
