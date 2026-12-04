@@ -1,7 +1,7 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-12-02",
-  "module": "nfqws2-android v3.2.2",
+  "updated": "2026-12-04",
+  "module": "nfqws2-android v3.2.4",
   "projects": [
     {
       "id": "zapret2",
@@ -12,7 +12,7 @@
       "ref": "d384ae2c08cec5ef7fd824a312df5f2de6e2ab7d",
       "label": "v1.0.9+ (01.12)",
       "date": "2026-12-01T22:46:24+03:00",
-      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.9+ d384ae2c0: LUAEXPORT=1, --interpreter, package.loadlib в sandbox); lua/zapret-lib.lua и zapret-auto.lua без изменений с v1.0.8"
+      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.9+ d384ae2c0: LUAEXPORT=1, --interpreter, package.loadlib в sandbox); фиксы rst() и stopif() в lua/zapret-antidpi.lua и zapret-auto.lua дотянуты до d384ae2c0; коммит 4d635a68 (02.12) затронул только docs/compile/builder-linux"
     },
     {
       "id": "ext",
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "2b0356d2c51fc5aab9aa3cd597dfd48a4af466c9",
-      "label": "v0.11.25 (01.12)",
-      "date": "2026-12-01T18:30:05Z",
-      "use": "hardcorp74.conf, консолидированный lists/ipset_as.list, project-athens.com → user.list (0.11.20–0.11.25: правки роутерного меню/tgws/warpscout, стратегии без изменений)"
+      "ref": "20fc9bcc68800b4c4564be07083c1917685e4fcb",
+      "label": "20fc9bc (03.12)",
+      "date": "2026-12-03T14:11:27Z",
+      "use": "hardcorp74.conf, консолидированный lists/ipset_as.list, project-athens.com → user.list (коммиты до 20fc9bc PR #44 проверены: дубли блобов quic_initial2/tls_clienthello2 уже есть, MODE_AUTO/MODE_LIST/lists_dedup исправлены ранее, агрегированный ipset_as.list сохранён)"
     },
     {
       "id": "flowseal",
@@ -43,10 +43,10 @@
       "repo": "Flowseal/zapret-discord-youtube",
       "branch": "main",
       "track": "commits",
-      "ref": "7ae24b4cb97b25bdeea8ddd20c5abeae1dab0dda",
-      "label": "7ae24b4 (01.12)",
-      "date": "2026-12-01T09:46:50+03:00",
-      "use": "Пресеты alt/alt3-5/alt8-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, youtube_ws/youtube_ws2, lua/wssize-compensate.lua и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления exclude.list, ipset_exclude.list и DoH-домены в user.list (.service/hosts осознанно не переносится)"
+      "ref": "7c8937de28e0cf6534e565f2ee3820450018e7f0",
+      "label": "v2.0.0 (03.12)",
+      "date": "2026-12-03T11:32:56Z",
+      "use": "Пресеты alt/alt3-5/alt7-14/exp/fake_tls_auto*/fake-tls-auto-alt4/simple_fake*, youtube_ws/youtube_ws2, lua/wssize-compensate.lua, lua/wssize-retry.lua и lua/quic-upgrade.lua, 4 блоба Google QUIC/TLS, обновления lists/google.list, exclude.list, ipset_exclude.list и DoH-домены в user.list (.service/hosts и --wf-tcp-empty не переносятся)"
     },
     {
       "id": "zapret2-next",
@@ -66,10 +66,10 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "0d6d7306cd8f5609dbef3ab6d3163a8f0fe56f39",
-      "label": "v5.100 (30.11)",
-      "date": "2026-11-30T18:37:40+05:00",
-      "use": "Кандидаты умного режима для Google (43-46, Yt #51 и Yv36/Yv37/gVideo12 как 54-56), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase)"
+      "ref": "ea8b63fc6b8fa226d9c6781beb03d238245b46ba",
+      "label": "v5.102+ (02.12)",
+      "date": "2026-12-02T19:43:54Z",
+      "use": "Кандидаты умного режима для Google (43-46, Yt #51 и Yv36/Yv37/gVideo12 как 54-56), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase, koronapay.com, wowhead.com, curseforge.com)"
     },
     {
       "id": "nfqws2-keenetic",
@@ -77,10 +77,10 @@
       "repo": "nfqws/nfqws2-keenetic",
       "branch": "master",
       "track": "releases",
-      "ref": "v1.4.2",
-      "label": "v1.4.2",
-      "date": "2026-12-01T15:21:56Z",
-      "use": "Патч TLS-сборки для CI, fastpath reassembly, независимое отключение пустых TCP_PORTS/UDP_PORTS (#154), барьер exclude.list перед ipset-профилями, доработка hotspot NAT-ответов, обновления defaults/nfqws2.conf и exclude.list (v1.4.1–v1.4.2)"
+      "ref": "v1.4.4",
+      "label": "v1.4.4",
+      "date": "2026-12-03T08:42:00Z",
+      "use": "Патч TLS-сборки для CI, fastpath reassembly, независимое отключение пустых TCP_PORTS/UDP_PORTS (#154), барьер exclude.list перед ipset-профилями, доработка hotspot NAT-ответов, перенос http_req перед circular и udp_out=4:udp_in=1 в UDP/QUIC (5d60c506) в defaults/nfqws2.conf, перенос cloudflareok.com/cloudflareportal.com из user.list в exclude.list"
     },
     {
       "id": "tachyon",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "158fc20a457c9abf505260a4ca50b21e080eb07a",
-      "label": "158fc20",
-      "date": "2026-11-12T22:27:23Z",
-      "use": "STUN Discord voice ports 3478-3481, desync рецепты GoogleVideo"
+      "ref": "3e7d44a1e0251b126caf79c2c15a00d5c8ed181a",
+      "label": "v2.0.0 (03.12)",
+      "date": "2026-12-03T21:34:01Z",
+      "use": "STUN Discord voice ports 3478-3481, desync рецепты GoogleVideo (ветка 2.0/3e7d44a1 проверена: только OpenWrt UI и tachyon-core)"
     },
     {
       "id": "bindhosts",
@@ -110,10 +110,10 @@
       "repo": "Omn1z/nfqws2-keenetic-strategy-selector",
       "branch": "main",
       "track": "commits",
-      "ref": "0c65d06f840255420e6897a19bcaea8215f3f52c",
-      "label": "v1.9.2 (01.12)",
-      "date": "2026-12-01T06:37:06Z",
-      "use": "Алгоритмы автотестирования, защита tcp_ts-фейков и сортировки стратегий обхода DPI; аудит AmneziaWG fw4 dual-tunnel (роутерные правила)."
+      "ref": "a33c6d1bfe2266996b75ffcf141a352351273fee",
+      "label": "v1.9.3 (02.12)",
+      "date": "2026-12-02T21:48:33Z",
+      "use": "Алгоритмы автотестирования, защита tcp_ts-фейков и сортировки стратегий обхода DPI; аудит AmneziaWG fw4 dual-tunnel и v1.9.3 0x40000000/stall/reap (паритет уже есть в service.sh)."
     },
     {
       "id": "nfqws-menu-openwrt",
