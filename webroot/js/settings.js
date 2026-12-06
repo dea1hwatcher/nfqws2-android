@@ -141,7 +141,8 @@ function rerenderAll(){
   drawThemeUI();
   if(currentPage === 'settings') renderSettings(true);
   if(currentPage === 'smart' && typeof renderSmart === 'function') renderSmart();
-  if(currentPage === 'smart' && typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
+  if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
+  if(typeof renderBenchFastToggle === 'function') renderBenchFastToggle();
   if(currentPage === 'apps'){ renderAppModes(); drawPk(false); }
   if(currentPage === 'wifi') renderWifi();
   if(currentPage === 'test') testInit();
@@ -224,7 +225,7 @@ async function setHomeWifi(on){
 }
 
 /* Backup */
-const UI_KEYS = ['m3_seed', 'm3_mode', 'm3_amoled', 'm3_monochrome', 'm3_no_animations', 'm3_animations', 'nfq_lang', 'nfq_dev', 'nfq_bench_strats'];
+const UI_KEYS = ['m3_seed', 'm3_mode', 'm3_amoled', 'm3_monochrome', 'm3_no_animations', 'm3_animations', 'nfq_lang', 'nfq_dev', 'nfq_bench_strats', 'nfq_bench_fast'];
 async function createBackup(){
   const targetDir = await promptSaveDir('Сохранить копию');
   if(!targetDir) return;
@@ -278,6 +279,7 @@ function applyRestoredUi(raw){
   initStrategySelector();
   if(typeof loadBenchSelection === 'function') loadBenchSelection();
   if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
+  if(typeof renderBenchFastToggle === 'function') renderBenchFastToggle();
   rerenderAll();
 }
 async function restoreBackupFromFile(file){
@@ -328,8 +330,26 @@ let benchResults = {};
 let benchTotalStrats = 0;
 let benchBestStrat = null;
 let benchSelected = null;
+let benchFast = true;
 let pendingBenchSet = new Set();
 let benchSelectQuery = '';
+
+function isBenchFast(){
+  if(typeof store === 'undefined') return benchFast;
+  return store.get('nfq_bench_fast') !== '0';
+}
+function renderBenchFastToggle(){
+  benchFast = isBenchFast();
+  const el = $('bench-fast-toggle');
+  if(el) el.checked = benchFast;
+}
+function setBenchFast(on){
+  benchFast = !!on;
+  if(typeof store !== 'undefined'){
+    if(benchFast) store.del('nfq_bench_fast');
+    else store.set('nfq_bench_fast', '0');
+  }
+}
 
 function loadBenchSelection(){
   if(typeof store === 'undefined'){ benchSelected = null; return; }
@@ -345,6 +365,7 @@ function loadBenchSelection(){
   }
 }
 loadBenchSelection();
+if(typeof document !== 'undefined'){ renderBenchFastToggle(); renderBenchSelectSummary(); }
 
 function getAvailableBenchNames(){
   return (typeof strategies !== 'undefined' && Array.isArray(strategies) && strategies.length)
@@ -395,6 +416,7 @@ function renderBenchSelectSummary(){
 
 async function initBenchSelector(){
   loadBenchSelection();
+  renderBenchFastToggle();
   renderBenchSelectSummary();
   if(getAvailableBenchNames().length <= 1 && typeof loadStrategies === 'function'){
     await loadStrategies();
@@ -628,11 +650,15 @@ function applyBenchSelect(){
 }
 
 function updateBenchButtons(running){
-  const selRow = $('bench-select-row');
-  if(selRow){
-    selRow.classList.toggle('is-disabled', !!running);
-    selRow.setAttribute('aria-disabled', running ? 'true' : 'false');
-  }
+  ['bench-select-row', 'bench-fast-row'].forEach(id => {
+    const row = $(id);
+    if(row){
+      row.classList.toggle('is-disabled', !!running);
+      row.setAttribute('aria-disabled', running ? 'true' : 'false');
+    }
+  });
+  const ft = $('bench-fast-toggle');
+  if(ft) ft.disabled = !!running;
   const el = $('bench-btn');
   if(!el) return;
   el.disabled = false;
@@ -646,11 +672,15 @@ function updateBenchButtons(running){
 }
 
 function updateBenchButtonsStopping(){
-  const selRow = $('bench-select-row');
-  if(selRow){
-    selRow.classList.add('is-disabled');
-    selRow.setAttribute('aria-disabled', 'true');
-  }
+  ['bench-select-row', 'bench-fast-row'].forEach(id => {
+    const row = $(id);
+    if(row){
+      row.classList.add('is-disabled');
+      row.setAttribute('aria-disabled', 'true');
+    }
+  });
+  const ft = $('bench-fast-toggle');
+  if(ft) ft.disabled = true;
   const el = $('bench-btn');
   if(!el) return;
   el.disabled = true;
@@ -817,8 +847,11 @@ async function runBench(){
       t('Включён умный режим. Перейти в Умный режим для калибровки вариантов без перезапуска службы?'),
       {ok: t('В умный режим'), cancel: t('Тестировать монолитные')});
     if(opt){
-      const sb = $('smart-bench-box');
-      if(sb) sb.scrollIntoView({ behavior: 'smooth' });
+      if(typeof navigate === 'function') navigate('smart');
+      setTimeout(() => {
+        const sb = $('smart-bench-box');
+        if(sb) sb.scrollIntoView({ behavior: 'smooth' });
+      }, 150);
       return;
     }
   }
@@ -830,6 +863,7 @@ async function runBench(){
 
   updateBenchButtons(true);
 
+  let gotBest = false;
   const onLine = l => {
     if(benchCancelled) return;
     const p = l.split('\t');
@@ -875,7 +909,16 @@ async function runBench(){
         const it = benchResults[strat];
         existing.outerHTML = renderBenchRow(it.idx, it.name, it.ok, it.total, it.avg_ms, it.top_fail, false, it.yt_ok, it.dc_ok, broken);
       }
+    } else if(p[0] === 'BENCH_VERIFY') {
+      const strat = p[2] || '';
+      const badge = $('bench-badge');
+      if(badge && strat){
+        badge.hidden = false;
+        badge.className = 'pill tonal';
+        badge.textContent = t('Проверка лидера: {0}', typeof strategyName === 'function' ? strategyName(strat) : strat);
+      }
     } else if(p[0] === 'BENCH_BEST') {
+      gotBest = true;
       const strat = p[1], ok = +p[2] || 0, total = +p[3] || 0, avg_ms = +p[4] || 0;
       const best_yt = p[5] && p[5] !== '-' ? p[5] : null;
       const best_dc = p[6] && p[6] !== '-' ? p[6] : null;
@@ -891,21 +934,29 @@ async function runBench(){
     }
   };
 
+  let res = null;
   try {
     const sel = typeof getEffectiveBenchStrategies === 'function' ? getEffectiveBenchStrategies() : null;
-    await ctlx(sel && sel.length ? ['bench-strategies', '', sel.join(',')] : ['bench-strategies'], 600000, onLine);
+    const args = ['bench-strategies', isBenchFast() ? '--fast' : '--full'];
+    if(sel && sel.length) args.push('--strategies=' + sel.join(','));
+    res = await ctlx(args, 2400000, onLine, { idleMs: 180000, maxMs: 2400000 });
   } finally {
     benchRunning = false;
-    if(benchCancelled){
+    const failed = !benchCancelled && ((res && res.code !== 0) || !gotBest);
+    const timedOut = failed && res && (res.code === -1 || res.code === 124 || res.code === 143 || /таймаут|timeout/i.test(res.err || ''));
+    if(benchCancelled || failed){
       const badge = $('bench-badge');
       if(badge){
-        badge.className = 'pill tonal';
-        badge.textContent = t('Проверка остановлена');
+        badge.hidden = false;
+        badge.className = failed ? 'pill warn' : 'pill tonal';
+        badge.textContent = benchCancelled
+          ? t('Проверка остановлена')
+          : (timedOut ? t('Превышено время ожидания') : t('Тестирование прервано'));
       }
       document.querySelectorAll('#bench-list .list-item').forEach(el => {
         if(el.querySelector('.spinner')){
           const liSec = el.querySelector('.li-secondary');
-          if(liSec) liSec.textContent = t('Прервано');
+          if(liSec) liSec.textContent = timedOut ? t('Таймаут') : t('Прервано');
           const liTrail = el.querySelector('.li-trail');
           if(liTrail) liTrail.textContent = '—';
           const st = el.querySelector('.status');
@@ -915,6 +966,13 @@ async function runBench(){
           }
         }
       });
+      if(failed){
+        if(timedOut) ctlx(['probe-cancel'], 8000).catch(() => {});
+        const msg = timedOut
+          ? t('Тестирование прервано по таймауту')
+          : (typeof errText === 'function' ? errText(res || {}, 'Тестирование не удалось') : t('Тестирование не удалось'));
+        toast(msg);
+      }
     }
     updateBenchButtons(false);
   }

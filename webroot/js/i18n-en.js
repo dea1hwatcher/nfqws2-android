@@ -709,6 +709,12 @@ EN = {
   "QUIC и региональные CDN": "QUIC & regional CDN",
   "Служба на паузе из-за белых списков оператора: проверяется прямое соединение, без обхода.": "Service is paused due to carrier whitelists: testing direct connection without bypass.",
   "Обход на паузе из-за белых списков оператора. Возобновится автоматически.": "Bypass paused due to carrier whitelists. Will resume automatically.",
+  "TLS 1.3 скрининг и полная проверка топ-3": "TLS 1.3 screening + full check of top 3",
+  "Быстрый режим": "Fast mode",
+  "Проверка лидера: {0}": "Verifying leader: {0}",
+  "Превышено время ожидания": "Timed out",
+  "Тестирование прервано": "Benchmark interrupted",
+  "Тестирование прервано по таймауту": "Benchmark timed out",
   "Служба вернётся к стратегии по умолчанию (сейчас служба остановлена). Выученное сохранится.": "The service will switch back to the default strategy (currently stopped). Learned data is kept."
 };
 

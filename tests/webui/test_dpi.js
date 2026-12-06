@@ -43,6 +43,7 @@ const sandbox = {
   stat: async () => {},
   setHTML: (id, html) => {},
   ctlx: async () => ({ code: 0, out: '' }),
+  errText: (r, fallback) => ((r && r.err || '').trim() || t(fallback)),
   toast: () => {},
   copyText: (text) => { if (sandbox.navigator.clipboard && sandbox.navigator.clipboard.writeText) sandbox.navigator.clipboard.writeText(text); },
   S: { running: true, paused: false },
@@ -318,7 +319,17 @@ vm.runInContext(`
   ];
   currentStrategy = 'alt';
 `, sandbox);
-sandbox.ctlx = async args => { benchCalls.push(args); return { code: 0, out: '' }; };
+const benchToasts = [];
+sandbox.toast = m => benchToasts.push(m);
+sandbox.ctlx = async (args, ms, onLine, opts) => {
+  benchCalls.push({ args, ms, opts });
+  if (args[0] === 'bench-strategies' && typeof onLine === 'function') {
+    onLine('BENCH_START\t2');
+    onLine('BENCH_RUN\t0\talt\t2');
+    onLine('BENCH_BEST\talt\t2\t2\t50\t-\t-');
+  }
+  return { code: 0, out: '' };
+};
 
 // Selecting subset narrows runBench() CLI call and persists to store
 sandbox.saveBenchSelection(['alt', 'exp', 'nonexistent']);
@@ -329,19 +340,42 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
 
 (async () => {
   await vm.runInContext('runBench()', sandbox);
-  const subCall = benchCalls.find(c => c[0] === 'bench-strategies');
-  truthy(!!subCall && subCall[1] === '' && subCall[2] === 'alt,exp', 'runBench sends selected strategies CSV');
+  const subCall = benchCalls.find(c => c.args[0] === 'bench-strategies');
+  truthy(!!subCall && subCall.args[1] === '--fast' && subCall.args[2] === '--strategies=alt,exp',
+    'runBench sends --fast and --strategies=<csv> by default');
+  truthy(subCall && subCall.opts && subCall.opts.idleMs > 0 && subCall.opts.maxMs >= 1800000,
+    'runBench passes idle-activity watchdog timeout rather than a 10-minute cliff');
 
-  // Selecting all normalizes to null and omits filter arg
+  // Selecting all normalizes to null and omits filter arg; toggling fast mode off sends --full
   sandbox.saveBenchSelection(['default', 'alt', 'exp']);
   eq(null, sandbox.getEffectiveBenchStrategies(), 'all selected normalizes to null');
   sandbox.renderBenchSelectSummary();
   eq('Все доступные (3)', sandbox.$('bench-select-summary').textContent, 'summary displays total when all selected');
 
   benchCalls.length = 0;
+  sandbox.setBenchFast(false);
   await vm.runInContext('runBench()', sandbox);
-  const allCall = benchCalls.find(c => c[0] === 'bench-strategies');
-  truthy(!!allCall && allCall.length === 1, 'runBench sends plain bench-strategies when all selected');
+  const allCall = benchCalls.find(c => c.args[0] === 'bench-strategies');
+  truthy(!!allCall && allCall.args.length === 2 && allCall.args[1] === '--full',
+    'runBench sends plain --full without --strategies when all selected and fast mode is off');
+  sandbox.setBenchFast(true);
+
+  // Timeout handling: clears spinner state, shows toast, and fires probe-cancel
+  benchCalls.length = 0;
+  benchToasts.length = 0;
+  sandbox.ctlx = async args => {
+    benchCalls.push({ args });
+    if (args[0] === 'bench-strategies') return { code: -1, out: '', err: 'Таймаут' };
+    return { code: 0, out: 'OK' };
+  };
+  await vm.runInContext('runBench()', sandbox);
+  eq(false, vm.runInContext('benchRunning', sandbox), 'benchRunning resets to false on timeout');
+  eq('Превышено время ожидания', sandbox.$('bench-badge').textContent, 'badge displays timeout state rather than freezing silently');
+  truthy(benchCalls.some(c => c.args[0] === 'probe-cancel'), 'timeout triggers probe-cancel cleanup');
+  truthy(benchToasts.includes('Тестирование прервано по таймауту'), 'timeout notifies user via toast');
+
+  // Restore clean ctlx mock for remaining checks
+  sandbox.ctlx = async () => ({ code: 0, out: '' });
 
   // Quick selection helpers: Clear all disables Apply; Current selects active strategy
   vm.runInContext('pendingBenchSet = new Set(["default", "alt"]); benchSelectAll(false);', sandbox);

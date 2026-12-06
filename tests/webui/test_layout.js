@@ -514,8 +514,16 @@ const VIEWPORTS = [
     const benchSel = await page.evaluate(async () => {
       const wait = ms => new Promise(r => setTimeout(r, ms));
       const origPage = currentPage;
-      navigate('smart');
+      navigate('control');
       await wait(120);
+      const ctrlPage = document.querySelector('section.page[data-page="control"]');
+      const smartPage = document.querySelector('section.page[data-page="smart"]');
+      const benchBlock = document.getElementById('bench-block');
+      const swsEl = document.getElementById('sws');
+      const underSws = !!(ctrlPage && benchBlock && swsEl && ctrlPage.contains(benchBlock)
+        && (swsEl.compareDocumentPosition(benchBlock) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const notInSmart = !!(smartPage && benchBlock && !smartPage.contains(benchBlock));
+      const fastChecked = !!document.getElementById('bench-fast-toggle')?.checked;
       const beforeSummary = document.getElementById('bench-select-summary')?.textContent?.trim() || '';
       const row = document.getElementById('bench-select-row');
       if (!row) return { error: 'missing bench-select-row' };
@@ -541,9 +549,12 @@ const VIEWPORTS = [
       renderBenchSelectSummary();
       navigate(origPage || 'control');
       await wait(60);
-      return { beforeSummary, sheetOpen, sheetOverflow, filteredRows, afterSummary, closedListHtml, savedRaw };
+      return { underSws, notInSmart, fastChecked, beforeSummary, sheetOpen, sheetOverflow, filteredRows, afterSummary, closedListHtml, savedRaw };
     });
-    truthy(!benchSel.error, benchSel.error || 'bench-select-row exists in Smart page');
+    truthy(!benchSel.error, benchSel.error || 'bench-select-row exists in Control page');
+    truthy(benchSel.underSws, '#bench-block sits on the Control page below #sws (hotspot switch)');
+    truthy(benchSel.notInSmart, '#bench-block is no longer inside Smart page');
+    truthy(benchSel.fastChecked, 'Fast mode toggle is enabled by default');
     truthy(/^Все доступные/.test(benchSel.beforeSummary), `initial summary shows all strategies (${benchSel.beforeSummary})`);
     truthy(benchSel.sheetOpen, 'clicking #bench-select-row opens #bench-select-sheet');
     eq(0, benchSel.sheetOverflow, '#bench-select-sheet renders without horizontal overflow');

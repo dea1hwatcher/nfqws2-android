@@ -21,6 +21,7 @@ WL_PIDFILE="$STATE_DIR/wlwatch.pid"
 WL_FILE="$STATE_DIR/whitelist"                  # carrier whitelisting active timestamp
 DESIRED_FILE="$STATE_DIR/desired"
 ARGS_FILE="$STATE_DIR/last.args"
+FW_SIG_FILE="$STATE_DIR/fw_sig"
 APP_UIDS_FILE="$STATE_DIR/app_uids"
 SERVICE_LOG="$LOG_DIR/service.log"
 NFQWS_LOG="$LOG_DIR/nfqws2.log"
@@ -157,7 +158,7 @@ sync_lists_and_blobs() {
   done
 
   if [ -d "$MODDIR/strategy-catalogs" ]; then
-    mkdir -p "$CONFDIR/strategy-catalogs" 2>/dev/null
+    [ -d "$CONFDIR/strategy-catalogs" ] || mkdir -p "$CONFDIR/strategy-catalogs" 2>/dev/null
     for f in "$MODDIR/strategy-catalogs"/*; do
       [ -f "$f" ] || continue
       local bname="${f##*/}"
@@ -728,6 +729,10 @@ net_kbytes() {
 }
 
 stat_inject() {
+  if [ "${NFQWS_NO_STAT:-0}" = "1" ]; then
+    cat
+    return 0
+  fi
   local name
   name="${STAT_NAME:-$(head -n 1 "$ACTIVE_FILE" 2>/dev/null | tr -d '\r\n')}"
   name=$(printf '%s' "${name:-default}" | sed 's/[^A-Za-z0-9_.-]/_/g')
@@ -857,8 +862,8 @@ dry_run_check() { # <args...>
   return 0
 }
 
-validate_conf_file() { # <conf_file>
-  local f="$1" err out rc
+validate_conf_file() { # <conf_file> [args_out_file]
+  local f="$1" args_out="${2:-}" err out rc
   [ -f "$f" ] || { echo "Файл не найден: $f"; return 1; }
   err=$(validate_conf "$f" 2>&1) || { echo "$err"; return 1; }
   err=$(validate_strategy_blob_references "$f" 2>&1) || { echo "$err"; return 1; }
@@ -870,6 +875,9 @@ validate_conf_file() { # <conf_file>
     local args
     args=$(_startup_args)
     dry_run_check "$args" || exit 1
+    if [ -n "$args_out" ]; then
+      printf '%s\n' "$args" > "$args_out" 2>/dev/null || true
+    fi
   )
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -887,10 +895,17 @@ get_strategy_packet_limits() { # [conffile]
   local f="${1:-$CONFFILE}"
   local t_out="" t_in="" u_out="" u_in=""
   if [ -f "$f" ]; then
-    t_out=$(grep -m1 -E '^[#[:space:]]*NFQWS2_TCP_PKT_OUT=' "$f" 2>/dev/null | sed 's/.*=//; s/[^0-9]//g')
-    t_in=$(grep -m1 -E '^[#[:space:]]*NFQWS2_TCP_PKT_IN=' "$f" 2>/dev/null | sed 's/.*=//; s/[^0-9]//g')
-    u_out=$(grep -m1 -E '^[#[:space:]]*NFQWS2_UDP_PKT_OUT=' "$f" 2>/dev/null | sed 's/.*=//; s/[^0-9]//g')
-    u_in=$(grep -m1 -E '^[#[:space:]]*NFQWS2_UDP_PKT_IN=' "$f" 2>/dev/null | sed 's/.*=//; s/[^0-9]//g')
+    set -- $(awk '
+      /^[#[:space:]]*NFQWS2_TCP_PKT_OUT=/ && to == "" { v = $0; sub(/.*=/, "", v); gsub(/[^0-9]/, "", v); to = v }
+      /^[#[:space:]]*NFQWS2_TCP_PKT_IN=/  && ti == "" { v = $0; sub(/.*=/, "", v); gsub(/[^0-9]/, "", v); ti = v }
+      /^[#[:space:]]*NFQWS2_UDP_PKT_OUT=/ && uo == "" { v = $0; sub(/.*=/, "", v); gsub(/[^0-9]/, "", v); uo = v }
+      /^[#[:space:]]*NFQWS2_UDP_PKT_IN=/  && ui == "" { v = $0; sub(/.*=/, "", v); gsub(/[^0-9]/, "", v); ui = v }
+      END { printf "%s %s %s %s\n", (to == "" ? "-" : to), (ti == "" ? "-" : ti), (uo == "" ? "-" : uo), (ui == "" ? "-" : ui) }
+    ' "$f" 2>/dev/null)
+    [ "${1:-}" != "-" ] && t_out="$1"
+    [ "${2:-}" != "-" ] && t_in="$2"
+    [ "${3:-}" != "-" ] && u_out="$3"
+    [ "${4:-}" != "-" ] && u_in="$4"
   fi
   printf '%s %s %s %s' "${t_out:-$PKT_LIMIT_OUT}" "${t_in:-$PKT_LIMIT_IN}" "${u_out:-$PKT_LIMIT_OUT}" "${u_in:-$PKT_LIMIT_IN}"
 }
@@ -1389,10 +1404,20 @@ _ipt_set_wait_flag() { # <cmd> -> sets IPT_WAIT_CHECKED & IPT_WAIT_FLAG in curre
   fi
   IPT_WAIT_CHECKED=1
   IPT_WAIT_FLAG=""
+  if _ipt_cap_lookup "$cmd" "wait_flag"; then
+    if [ "$IPT_CAP_VALUE" != "none" ]; then
+      IPT_WAIT_FLAG="$IPT_CAP_VALUE"
+    fi
+    return 0
+  fi
   if "$cmd" -w 1 -L -n >/dev/null 2>&1; then
     IPT_WAIT_FLAG="-w"
+    _ipt_cap_cache_put "$cmd" "wait_flag" "-w"
   elif "$cmd" -w -L -n >/dev/null 2>&1; then
     IPT_WAIT_FLAG="-w"
+    _ipt_cap_cache_put "$cmd" "wait_flag" "-w"
+  elif "$cmd" -L -n >/dev/null 2>&1; then
+    _ipt_cap_cache_put "$cmd" "wait_flag" "none"
   fi
 }
 
@@ -1459,29 +1484,29 @@ ipt_restore_exec() { # <cmd: iptables|ip6tables> <rules_file>
   local restore_bin="${cmd}-restore"
   command -v "$restore_bin" >/dev/null 2>&1 || return 1
 
-  local wait_arg=""
+  local wait_arg="" checked_var="IPT_RESTORE_WAIT_CHECKED_v4" val_var="IPT_RESTORE_WAIT_v4"
   if [ "$cmd" = "ip6tables" ]; then
-    if [ -z "${IPT_RESTORE_WAIT_CHECKED_v6:-}" ]; then
-      IPT_RESTORE_WAIT_CHECKED_v6=1
-      IPT_RESTORE_WAIT_v6=""
-      if "$restore_bin" -w 1 < /dev/null >/dev/null 2>&1; then
-        IPT_RESTORE_WAIT_v6="-w 5"
-      elif "$restore_bin" -w < /dev/null >/dev/null 2>&1; then
-        IPT_RESTORE_WAIT_v6="-w"
+    checked_var="IPT_RESTORE_WAIT_CHECKED_v6"
+    val_var="IPT_RESTORE_WAIT_v6"
+  fi
+  eval "wait_arg=\${$val_var:-}"
+  if eval "[ -z \"\${$checked_var:-}\" ]"; then
+    eval "$checked_var=1"
+    wait_arg=""
+    if _ipt_cap_lookup "$restore_bin" "wait_arg"; then
+      if [ "$IPT_CAP_VALUE" != "none" ]; then
+        wait_arg="$IPT_CAP_VALUE"
       fi
+    elif "$restore_bin" -w 1 < /dev/null >/dev/null 2>&1; then
+      wait_arg="-w 5"
+      _ipt_cap_cache_put "$restore_bin" "wait_arg" "-w 5"
+    elif "$restore_bin" -w < /dev/null >/dev/null 2>&1; then
+      wait_arg="-w"
+      _ipt_cap_cache_put "$restore_bin" "wait_arg" "-w"
+    elif "$restore_bin" < /dev/null >/dev/null 2>&1; then
+      _ipt_cap_cache_put "$restore_bin" "wait_arg" "none"
     fi
-    wait_arg="$IPT_RESTORE_WAIT_v6"
-  else
-    if [ -z "${IPT_RESTORE_WAIT_CHECKED_v4:-}" ]; then
-      IPT_RESTORE_WAIT_CHECKED_v4=1
-      IPT_RESTORE_WAIT_v4=""
-      if "$restore_bin" -w 1 < /dev/null >/dev/null 2>&1; then
-        IPT_RESTORE_WAIT_v4="-w 5"
-      elif "$restore_bin" -w < /dev/null >/dev/null 2>&1; then
-        IPT_RESTORE_WAIT_v4="-w"
-      fi
-    fi
-    wait_arg="$IPT_RESTORE_WAIT_v4"
+    eval "$val_var=\"\$wait_arg\""
   fi
 
   if [ -n "$wait_arg" ]; then
@@ -1612,9 +1637,112 @@ _fw_hook_exec() {
   fi
 }
 
+_fw_hook_main_chains_batch() { # <cmd: iptables|ip6tables>
+  local CMD="$1" save_out hook_in hook_tmp rc=0 base_dir
+  command -v "$CMD-save" >/dev/null 2>&1 || return 1
+  command -v "$CMD-restore" >/dev/null 2>&1 || return 1
+  save_out=$("$CMD-save" 2>/dev/null) || return 1
+  [ -n "$save_out" ] || return 1
+  hook_in=$(printf '%s\n' "$save_out" | awk \
+    -v cmd="$CMD" \
+    -v post="$IPT_GROUP_POST" -v pre="$IPT_GROUP_PRE" -v fwd="$IPT_GROUP_FWD" -v natc="$IPT_GROUP_NAT" \
+    -v bout="$BENCH_CHAIN_OUT" -v bin="$BENCH_CHAIN_IN" \
+    -v hotspot="$ENABLE_HOTSPOT" -v natfix="$NAT_FIX" -v ttlicmp="$FILTER_TTL_ICMP" \
+    -v mp="$MARK_PROCESSED" -v mrenat="$MARK_RENAT" -v mttl="$MARK_TTL_ICMP" '
+    function nx(s,   p, a, b) {
+      p = index(s, "/")
+      if (p > 0) { a = substr(s, 1, p - 1); b = substr(s, p + 1) } else { a = s; b = "" }
+      sub(/^0x/, "", a); while (length(a) > 1 && substr(a, 1, 1) == "0") a = substr(a, 2)
+      if (b != "") {
+        sub(/^0x/, "", b); while (length(b) > 1 && substr(b, 1, 1) == "0") b = substr(b, 2)
+        return a "/" b
+      }
+      return a
+    }
+    function nx_eq(raw, ref) {
+      if (index(ref, "/") > 0 && index(raw, "/") == 0) return nx(raw) == nx(substr(ref, 1, index(ref, "/") - 1))
+      return nx(raw) == nx(ref)
+    }
+    function get_flag(line, pat,   idx, rest) {
+      idx = index(line, pat)
+      if (idx == 0) return ""
+      rest = substr(line, idx + length(pat))
+      sub(/[[:space:]].*$/, "", rest)
+      return rest
+    }
+    BEGIN { post_pos = 1; pre_pos = 1 }
+    /^\*/ { t = substr($0, 2); next }
+    t == "mangle" && /^-A / {
+      ch = $2
+      if (ch == "POSTROUTING") {
+        if ($0 ~ ("-j " post "([[:space:]]|$)")) {
+          r = $0; sub(/^-A /, "-D ", r); m_del[++mdn] = r; next
+        }
+        mk = get_flag($0, "-m mark --mark ")
+        xm = get_flag($0, "--set-xmark ")
+        if (mk != "" && xm != "" && nx_eq(mk, mp)) {
+          if (nx_eq(xm, "0x0/0x40000000") || nx_eq(xm, mrenat) || nx_eq(xm, mttl)) {
+            r = $0; sub(/^-A /, "-D ", r); m_del[++mdn] = r; next
+          }
+        }
+        if ($0 ~ ("-j " bout "([[:space:]]|$)")) post_pos = 2
+      } else if (ch == "PREROUTING") {
+        if ($0 ~ ("-j " pre "([[:space:]]|$)")) {
+          r = $0; sub(/^-A /, "-D ", r); m_del[++mdn] = r; next
+        }
+        if ($0 ~ ("-j " bin "([[:space:]]|$)")) pre_pos = 2
+      } else if (ch == "FORWARD" && hotspot == "1") {
+        if ($0 ~ ("-j " fwd "([[:space:]]|$)")) {
+          r = $0; sub(/^-A /, "-D ", r); m_del[++mdn] = r; next
+        }
+      }
+    }
+    t == "nat" && cmd == "iptables" && natfix == "1" && /^-A POSTROUTING / {
+      if ($0 ~ ("-j " natc "([[:space:]]|$)")) {
+        r = $0; sub(/^-A /, "-D ", r); n_del[++ndn] = r; next
+      }
+    }
+    END {
+      print "*mangle"
+      for (i = 1; i <= mdn; i++) print m_del[i]
+      post_next = post_pos + 1
+      print "-I POSTROUTING " post_pos " -j " post
+      print "-I PREROUTING " pre_pos " -j " pre
+      if (hotspot == "1") print "-I FORWARD 1 -j " fwd
+      if (cmd == "iptables" && natfix == "1") {
+        print "-I POSTROUTING " post_next " -m mark --mark " mp " -j CONNMARK --set-xmark " mrenat
+        post_next++
+      }
+      if (ttlicmp == "1") {
+        print "-I POSTROUTING " post_next " -m mark --mark " mp " -j CONNMARK --set-xmark " mttl
+        post_next++
+      }
+      print "-I POSTROUTING " post_next " -m mark --mark " mp " -j MARK --set-xmark 0x0/0x40000000"
+      print "COMMIT"
+      if (cmd == "iptables" && natfix == "1") {
+        print "*nat"
+        for (i = 1; i <= ndn; i++) print n_del[i]
+        print "-I POSTROUTING 1 -j " natc
+        print "COMMIT"
+      }
+    }')
+  [ -n "$hook_in" ] || return 1
+  base_dir="${FW_RESTORE_DIR:-${STATE_DIR:-/tmp}}"
+  mkdir -p "$base_dir" 2>/dev/null
+  hook_tmp="$base_dir/fw_hook_${CMD}.$$.input"
+  printf '%s\n' "$hook_in" > "$hook_tmp"
+  ipt_restore_exec "$CMD" "$hook_tmp"
+  rc=$?
+  rm -f "$hook_tmp"
+  return "$rc"
+}
+
 _fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
   local CMD="$1"
   local use_exec="${2:-0}"
+  if [ "$use_exec" = "1" ] && _fw_hook_main_chains_batch "$CMD"; then
+    return 0
+  fi
   local post_pos=1
   local pre_pos=1
   local post_next
@@ -1962,51 +2090,118 @@ _firewall_start() {
 }
 
 
-_firewall_stop_batch() { # <iptables|ip6tables>
-  local CMD="$1" t chains in
+_firewall_stop_batch() { # <iptables|ip6tables> [include_mq=0|1]
+  local CMD="$1" include_mq="${2:-0}" save_out in r_rc stop_tmp
   if ! command -v "$CMD-save" >/dev/null 2>&1 || ! command -v "$CMD-restore" >/dev/null 2>&1; then
     return 1
   fi
-  for t in mangle nat; do
-    if [ "$t" = mangle ]; then
-      chains="$IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP"
-    else
-      [ "$CMD" = iptables ] || continue
-      chains="$IPT_GROUP_NAT"
-    fi
-    in=$("$CMD-save" -t "$t" 2>/dev/null) || return 1
-    in=$(printf '%s\n' "$in" | awk -v t="$t" -v list=" $chains " '
-      function ours(c) { return index(list, " " c " ") > 0 }
-      /^:/ { c = substr($1, 2); if (ours(c)) own[++m] = c; next }
-      /^-A / && !ours($2) {
-        for (i = 3; i < NF; i++) if ($i == "-j" && ours($(i + 1))) { sub(/^-A /, "-D "); del[++n] = $0; break }
+  save_out=$("$CMD-save" 2>/dev/null) || return 1
+  [ -n "$save_out" ] || return 0
+  case "$save_out" in
+    *":$BENCH_CHAIN_OUT "*|*":$BENCH_CHAIN_IN "*) _FW_SAW_BENCH=1 ;;
+  esac
+  in=$(printf '%s\n' "$save_out" | awk -v cmd="$CMD" -v inc_mq="$include_mq" \
+    -v mchains=" $IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP " \
+    -v natc="$IPT_GROUP_NAT" -v mqc="$IPT_GROUP_MQ" \
+    -v mp="$MARK_PROCESSED" -v mrenat="$MARK_RENAT" -v mttl="$MARK_TTL_ICMP" '
+    function nx(s,   p, a, b) {
+      p = index(s, "/")
+      if (p > 0) { a = substr(s, 1, p - 1); b = substr(s, p + 1) } else { a = s; b = "" }
+      sub(/^0x/, "", a); while (length(a) > 1 && substr(a, 1, 1) == "0") a = substr(a, 2)
+      if (b != "") {
+        sub(/^0x/, "", b); while (length(b) > 1 && substr(b, 1, 1) == "0") b = substr(b, 2)
+        return a "/" b
       }
-      END {
-        if (!n && !m) exit
-        print "*" t
-        for (i = 1; i <= n; i++) print del[i]
-        for (i = 1; i <= m; i++) print "-F " own[i]
-        for (i = 1; i <= m; i++) print "-X " own[i]
+      return a
+    }
+    function nx_eq(raw, ref) {
+      if (index(ref, "/") > 0 && index(raw, "/") == 0) return nx(raw) == nx(substr(ref, 1, index(ref, "/") - 1))
+      return nx(raw) == nx(ref)
+    }
+    function get_flag(line, pat,   idx, rest) {
+      idx = index(line, pat)
+      if (idx == 0) return ""
+      rest = substr(line, idx + length(pat))
+      sub(/[[:space:]].*$/, "", rest)
+      return rest
+    }
+    function is_ours(tbl, ch) {
+      if (tbl == "mangle") return index(mchains, " " ch " ") > 0
+      if (tbl == "nat" && cmd == "iptables") return ch == natc
+      if (tbl == "filter" && inc_mq == "1") return ch == mqc
+      return 0
+    }
+    /^\*/ {
+      t = substr($0, 2)
+      if (!(t in tseen)) { tseen[t] = 1; torder[++nt] = t }
+      next
+    }
+    /^:/ {
+      c = substr($1, 2)
+      if (is_ours(t, c)) {
+        mc[t] = mc[t] + 1
+        own[t, mc[t]] = c
+      }
+      next
+    }
+    /^-A / && !is_ours(t, $2) {
+      matched = 0
+      for (i = 3; i < NF; i++) {
+        if ($i == "-j" && is_ours(t, $(i + 1))) { matched = 1; break }
+      }
+      if (!matched && t == "mangle" && $2 == "POSTROUTING") {
+        mk = get_flag($0, "-m mark --mark ")
+        xm = get_flag($0, "--set-xmark ")
+        if (mk != "" && xm != "" && nx_eq(mk, mp)) {
+          if (nx_eq(xm, "0x0/0x40000000") || nx_eq(xm, mrenat) || nx_eq(xm, mttl)) {
+            matched = 1
+          }
+        }
+      }
+      if (matched) {
+        sub(/^-A /, "-D ")
+        nd[t] = nd[t] + 1
+        del[t, nd[t]] = $0
+      }
+    }
+    END {
+      for (ti = 1; ti <= nt; ti++) {
+        tbl = torder[ti]
+        n = nd[tbl] + 0; m = mc[tbl] + 0
+        if (!n && !m) continue
+        print "*" tbl
+        for (i = 1; i <= n; i++) print del[tbl, i]
+        for (i = 1; i <= m; i++) print "-F " own[tbl, i]
+        for (i = 1; i <= m; i++) print "-X " own[tbl, i]
         print "COMMIT"
-      }')
-    [ -n "$in" ] || continue
-    local stop_tmp="${STATE_DIR:-/tmp}/fw_stop.$$.input"
-    mkdir -p "${STATE_DIR:-/tmp}" 2>/dev/null
-    printf '%s\n' "$in" > "$stop_tmp"
-    ipt_restore_exec "$CMD" "$stop_tmp"
-    local r_rc=$?
-    rm -f "$stop_tmp"
-    [ "$r_rc" -eq 0 ] || return 1
-  done
-  return 0
+      }
+    }')
+  [ -n "$in" ] || return 0
+  stop_tmp="${STATE_DIR:-/tmp}/fw_stop.$$.input"
+  mkdir -p "${STATE_DIR:-/tmp}" 2>/dev/null
+  printf '%s\n' "$in" > "$stop_tmp"
+  ipt_restore_exec "$CMD" "$stop_tmp"
+  r_rc=$?
+  rm -f "$stop_tmp"
+  return "$r_rc"
 }
 
-_firewall_stop() {
-  local CMD="$1"
+_firewall_stop() { # <iptables|ip6tables> [include_mq=0|1]
+  local CMD="$1" include_mq="${2:-0}"
+  rm -f "$FW_SIG_FILE" 2>/dev/null
+  if _firewall_stop_batch "$CMD" "$include_mq"; then
+    if [ "$include_mq" = "1" ]; then
+      if [ "$CMD" = "iptables" ]; then
+        _FW_BATCH_STOP_V4=1
+      else
+        _FW_BATCH_STOP_V6=1
+      fi
+    fi
+    return 0
+  fi
   while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_RENAT 2>/dev/null; do :; done
   while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_TTL_ICMP 2>/dev/null; do :; done
   while $CMD -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
-  _firewall_stop_batch "$CMD" && return 0
   while $CMD -w -t mangle -D POSTROUTING -j $IPT_GROUP_POST 2>/dev/null; do :; done
   while $CMD -w -t mangle -D PREROUTING -j $IPT_GROUP_PRE 2>/dev/null; do :; done
   while $CMD -w -t mangle -D FORWARD -j $IPT_GROUP_FWD 2>/dev/null; do :; done
@@ -2071,6 +2266,7 @@ meta_quic_stop() {
   local C
   for C in iptables ip6tables; do
     command -v "$C" >/dev/null 2>&1 || continue
+    $C -w -t filter -S $IPT_GROUP_MQ >/dev/null 2>&1 || continue
     while $C -w -t filter -D OUTPUT -j $IPT_GROUP_MQ 2>/dev/null; do :; done
     while $C -w -t filter -D FORWARD -j $IPT_GROUP_MQ 2>/dev/null; do :; done
     $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
@@ -2100,12 +2296,20 @@ bpf_offload_detach() {
     fi
     tc_bin="tc"
   fi
-  local d out spec
-  for d in $(ls /sys/class/net 2>/dev/null); do
+  local _np d _ost out spec
+  for _np in /sys/class/net/*; do
+    [ -e "$_np" ] || continue
+    d="${_np##*/}"
     case "$d" in
       rndis*|usb*|ncm*|wlan*|ap*|softap*|eth*|bt-pan*|pan*) ;;
       *) continue ;;
     esac
+    if [ -r "$_np/operstate" ]; then
+      _ost=$(cat "$_np/operstate" 2>/dev/null)
+      case "$_ost" in
+        down|dormant|notpresent) continue ;;
+      esac
+    fi
     out=$("$tc_bin" filter show dev "$d" ingress 2>/dev/null)
     case "$out" in
       *schedcls_tether_*)
@@ -2253,11 +2457,43 @@ firewall_start() {
   fi
   meta_quic_start
   apply_tether_offload
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "$(firewall_signature)" > "$FW_SIG_FILE" 2>/dev/null || true
+  else
+    rm -f "$FW_SIG_FILE" 2>/dev/null
+  fi
   return $rc
 }
 
+firewall_signature() {
+  local lim ap="" app_sig="" caps=""
+  lim=$(get_strategy_packet_limits "$CONFFILE")
+  if [ "$AUTO_PORTS" = "1" ]; then
+    ap="$(collect_capture_ports tcp)|$(collect_capture_ports udp)"
+  fi
+  if app_mode_active; then
+    app_sig=$(stat -c '%Y:%s' "$CONFDIR/apps.list" 2>/dev/null || wc -c < "$CONFDIR/apps.list" 2>/dev/null || echo 1)
+  fi
+  if [ -n "$MOCK_IPT_FEATURES" ]; then
+    caps="m:$MOCK_IPT_FEATURES"
+  fi
+  printf '%s\n' "v6=$IPV6_ENABLED|tp=$TCP_PORTS|up=$UDP_PORTS|q=$NFQUEUE_NUM|po=$PKT_LIMIT_OUT|pi=$PKT_LIMIT_IN|lim=$lim|bq=$BLOCK_QUIC|nf=$NAT_FIX|am=$APP_MODE:$app_sig|cb=$CALLS_BYPASS|mq=$META_QUIC_REJECT|ti=$FILTER_TTL_ICMP|hs=$ENABLE_HOTSPOT|ap=$AUTO_PORTS:$ap|mc=$TCP_MSS_CLAMP|ii=$ISP_INTERFACE|ie=$IFACE_EXCLUDE|$caps"
+}
+
 _firewall_family_ok() {
-  local CMD="$1"
+  local CMD="$1" out
+  if command -v "$CMD-save" >/dev/null 2>&1; then
+    out=$("$CMD-save" -t mangle 2>/dev/null)
+    if [ -n "$out" ]; then
+      printf '%s\n' "$out" | awk -v p="$IPT_GROUP_POST" -v q="$IPT_GROUP_PRE" '
+        /^-A POSTROUTING / && $0 ~ ("-j " p "([[:space:]]|$)") { pj = 1 }
+        /^-A PREROUTING /  && $0 ~ ("-j " q "([[:space:]]|$)") { qj = 1 }
+        $0 ~ ("^-A " p " ") && ($0 ~ /NFQUEUE|nfqws_qout/) { pr = 1 }
+        $0 ~ ("^-A " q " ") && ($0 ~ /NFQUEUE|nfqws_qin/)  { qr = 1 }
+        END { exit (pj && qj && pr && qr) ? 0 : 1 }'
+      return $?
+    fi
+  fi
   "$CMD" -w -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null || return 1
   "$CMD" -w -t mangle -C PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null || return 1
   "$CMD" -w -t mangle -S "$IPT_GROUP_POST" 2>/dev/null | grep -qE -- 'NFQUEUE|nfqws_qout' || return 1
@@ -2266,9 +2502,15 @@ _firewall_family_ok() {
 
 firewall_stop() {
   local rc=0
-  _firewall_stop iptables || rc=1
-  _firewall_stop ip6tables || rc=1
-  meta_quic_stop
+  rm -f "$FW_SIG_FILE" 2>/dev/null
+  _FW_BATCH_STOP_V4=0
+  _FW_BATCH_STOP_V6=0
+  _FW_SAW_BENCH=0
+  _firewall_stop iptables 1 || rc=1
+  _firewall_stop ip6tables 1 || rc=1
+  if [ "$_FW_BATCH_STOP_V4" != "1" ] || [ "$_FW_BATCH_STOP_V6" != "1" ]; then
+    meta_quic_stop
+  fi
   if [ "${SVC_REPLACING:-0}" != "1" ]; then
     restore_tether_offload
   fi
@@ -2401,7 +2643,7 @@ bench_slot_stop() { # <i> — stop instance and clean files
     rm -f "$pidf"
   fi
   rm -f "$STATE_DIR/bench_slot.$i.conf" "$STATE_DIR/bench_slot.$i.conf.raw" \
-        "$STATE_DIR/bench_slot.$i.log"
+        "$STATE_DIR/bench_slot.$i.log" "$STATE_DIR/bench_slot.$i.ready."*
   return 0
 }
 
@@ -2426,19 +2668,29 @@ bench_purge() { # Purge leftover slot instances and iptables chains
     i=$((i + 1))
   done
   bench_chains_down
+  bench_wakelock_release
 }
 
 # Return 0 if benchmark left chains or pidfiles behind
 bench_leftovers() {
-  local i=0 c
-  for c in iptables ip6tables; do
-    command -v "$c" >/dev/null 2>&1 || continue
-    "$c" -w -t mangle -S "$BENCH_CHAIN_OUT" >/dev/null 2>&1 && return 0
-    "$c" -w -t mangle -S "$BENCH_CHAIN_IN" >/dev/null 2>&1 && return 0
-  done
+  local i=0 c out
   while [ "$i" -lt "$BENCH_SLOTS_MAX" ]; do
     [ -f "$STATE_DIR/bench_slot.$i.pid" ] && return 0
     i=$((i + 1))
+  done
+  for c in iptables ip6tables; do
+    command -v "$c" >/dev/null 2>&1 || continue
+    if command -v "$c-save" >/dev/null 2>&1; then
+      out=$("$c-save" -t mangle 2>/dev/null)
+      if [ -n "$out" ]; then
+        case "$out" in
+          *":$BENCH_CHAIN_OUT "*|*":$BENCH_CHAIN_IN "*) return 0 ;;
+        esac
+        continue
+      fi
+    fi
+    "$c" -w -t mangle -S "$BENCH_CHAIN_OUT" >/dev/null 2>&1 && return 0
+    "$c" -w -t mangle -S "$BENCH_CHAIN_IN" >/dev/null 2>&1 && return 0
   done
   return 1
 }
@@ -2446,7 +2698,7 @@ bench_leftovers() {
 # Some ROMs freeze the app cgroup the root process started in; move it to the
 # root cgroup (v2), which is not frozen. Best-effort.
 # -w first: dash reports a redirect open() error before 2>/dev/null applies.
-protect_process() {   # $1 - PID; default: current process
+unfreeze_process() { # [pid]
   local p="${1:-$$}"
   [ -z "$p" ] && return 0
   [ -d "/proc/$p" ] || return 0
@@ -2461,6 +2713,14 @@ protect_process() {   # $1 - PID; default: current process
   if [ -w /dev/cpuset/cgroup.procs ] 2>/dev/null; then
     echo "$p" > /dev/cpuset/cgroup.procs 2>/dev/null
   fi
+  return 0
+}
+
+protect_process() {   # $1 - PID; default: current process
+  local p="${1:-$$}"
+  [ -z "$p" ] && return 0
+  [ -d "/proc/$p" ] || return 0
+  unfreeze_process "$p"
   if command -v renice >/dev/null 2>&1; then
     renice -n -20 -p "$p" >/dev/null 2>&1 || renice -20 "$p" >/dev/null 2>&1 || true
   fi
@@ -2533,6 +2793,18 @@ acquire_wakelock() {
 release_wakelock() {
   [ -w /sys/power/wake_unlock ] 2>/dev/null || return 0
   echo "nfqws2-android" > /sys/power/wake_unlock 2>/dev/null
+  return 0
+}
+bench_wakelock_acquire() {
+  [ -n "$MOCKBIN" ] && return 0
+  if [ -w /sys/power/wake_lock ] 2>/dev/null; then
+    echo "nfqws2_bench" > /sys/power/wake_lock 2>/dev/null
+  fi
+  return 0
+}
+bench_wakelock_release() {
+  [ -w /sys/power/wake_unlock ] 2>/dev/null || return 0
+  echo "nfqws2_bench" > /sys/power/wake_unlock 2>/dev/null
   return 0
 }
 

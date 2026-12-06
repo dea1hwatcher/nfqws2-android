@@ -190,19 +190,29 @@ start() {
     date +%s > "$STARTED_FILE"
     awk '{ printf "%d\n", $1 * 100 }' /proc/uptime > "$STARTED_CS_FILE" 2>/dev/null
 
-    # A successful command status alone does not prove both traffic hooks exist.
-    if ! firewall_start || ! firewall_ok; then
-      log_msg "Error: iptables rules failed to apply — traffic is not intercepted"
-      # a daemon without rules is useless and a stale pidfile would claim it runs
-      kill -TERM "$pid" 2>/dev/null
-      wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
-      rm -f "$PIDFILE"
-      start_failed "Error: iptables rules failed to apply."
-      return 1
+    if [ "${SVC_KEEP_FW:-0}" = "1" ] && firewall_ok; then
+      log_msg "Fast replace: preserving active firewall rules"
+      if [ ! -f "$SYSCTL_STATE" ]; then
+        system_config
+      fi
+    else
+      # A successful command status alone does not prove both traffic hooks exist.
+      if ! firewall_start || ! firewall_ok; then
+        log_msg "Error: iptables rules failed to apply — traffic is not intercepted"
+        # a daemon without rules is useless and a stale pidfile would claim it runs
+        kill -TERM "$pid" 2>/dev/null
+        wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
+        rm -f "$PIDFILE"
+        start_failed "Error: iptables rules failed to apply."
+        return 1
+      fi
+      system_config
     fi
-
-    system_config
-    acquire_wakelock
+    if [ "$WAKELOCK" = "1" ]; then
+      acquire_wakelock
+    elif [ "${SVC_KEEP_FW:-0}" = "1" ]; then
+      release_wakelock
+    fi
     echo 1 > "$DESIRED_FILE"
     log_msg "nfqws2 started (PID $pid, Native Daemon)"
     update_description running
@@ -230,7 +240,7 @@ start() {
 # (under an existing svc_lock) and rollback() (standalone or 5s Watchdog Gate).
 _snapshot_restore_apply() { # [lock_held=0|1]
   local lock_held="${1:-0}" own_lock=0 res=0 prev_preval="${SVC_PREVALIDATED:-0}"
-  local prev_lock_held="${SVC_LOCK_HELD:-0}"
+  local prev_lock_held="${SVC_LOCK_HELD:-0}" prev_keep_fw="${SVC_KEEP_FW:-0}"
   if [ ! -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
     log_msg "Rollback: no saved snapshot for rollback"
     return 1
@@ -250,6 +260,7 @@ _snapshot_restore_apply() { # [lock_held=0|1]
     return 1
   fi
   SVC_LOCK_HELD=1
+  SVC_KEEP_FW=0
   if is_running; then
     SVC_REPLACING=1
     stop >/dev/null 2>&1 || true
@@ -260,6 +271,7 @@ _snapshot_restore_apply() { # [lock_held=0|1]
   start || res=$?
   SVC_PREVALIDATED="$prev_preval"
   SVC_DEFER_SNAPSHOT=0
+  SVC_KEEP_FW="$prev_keep_fw"
   SVC_LOCK_HELD="$prev_lock_held"
   if [ "$own_lock" = "1" ]; then
     svc_lock_release
@@ -278,6 +290,20 @@ _snapshot_restore_apply() { # [lock_held=0|1]
 # restart fails, or when the new configuration comes up but passes no traffic.
 replace_restore_snapshot() {
   _snapshot_restore_apply 1
+}
+
+_wait_nfqws_queue_bound() {
+  [ -n "$MOCKBIN" ] && return 0
+  [ -r /proc/net/netfilter/nfnetlink_queue ] || return 0
+  local _qw=0
+  while [ "$_qw" -lt 10 ]; do
+    if awk -v q="$NFQUEUE_NUM" '$1 == q { f = 1 } END { exit !f }' /proc/net/netfilter/nfnetlink_queue 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.05
+    _qw=$((_qw + 1))
+  done
+  return 0
 }
 
 replace_daemon() {
@@ -308,8 +334,12 @@ replace_daemon() {
       err=$(validate_strategy_blob_references "$CONFFILE") || { log_msg "${err:-Error: strategy blob or script file validation failed}"; return 1; }
     fi
 
-    args=$(_startup_args)
-    printf '%s\n' "$args" > "$ARGS_FILE"
+    if [ "${SVC_ARGS_READY:-0}" = "1" ] && [ "$caller_preval" = "1" ] && [ -s "$ARGS_FILE" ]; then
+      args=$(cat "$ARGS_FILE" 2>/dev/null)
+    else
+      args=$(_startup_args)
+      printf '%s\n' "$args" > "$ARGS_FILE"
+    fi
     smart_net_update
 
     if [ "$caller_preval" != "1" ]; then
@@ -330,10 +360,19 @@ replace_daemon() {
     # -EBUSY, so a new daemon cannot run next to the old one. Stop first: a short
     # gap is what actually happens, instead of a "zero downtime" attempt that
     # always failed and logged a startup error on every restart.
+    local want_fw_sig="" keep_fw=0
+    if [ ! -f "$SK_PIDFILE" ] && [ -f "$FW_SIG_FILE" ]; then
+      want_fw_sig=$(firewall_signature)
+      if [ "$want_fw_sig" = "$(cat "$FW_SIG_FILE" 2>/dev/null)" ] && firewall_ok; then
+        keep_fw=1
+      fi
+    fi
+
     log_msg "Restarting nfqws2 (NFQUEUE $NFQUEUE_NUM is exclusive, stopping first)"
     rotate_logs start
     SVC_LOCK_HELD=1
     SVC_REPLACING=1
+    SVC_KEEP_FW="$keep_fw"
     stop >/dev/null 2>&1 || log_msg "replace: stop reported leftover rules — start will rebuild them"
     SVC_REPLACING=0
 
@@ -341,6 +380,7 @@ replace_daemon() {
     SVC_PREVALIDATED=1
     start
     start_rc=$?
+    SVC_KEEP_FW=0
     SVC_PREVALIDATED="$caller_preval"
     SVC_DEFER_SNAPSHOT="$caller_defer"
     SVC_LOCK_HELD=0
@@ -356,7 +396,7 @@ replace_daemon() {
     # the restart; if it is not fine now, twice in a row, the new configuration is
     # at fault and the old one comes back.
     if [ "$base_ok" = "1" ]; then
-      sleep 0.5
+      _wait_nfqws_queue_bound
       if ! health_probe; then
         sleep 1.5
         if ! health_probe; then
@@ -442,6 +482,24 @@ stop() {
     else
       rm -f "$DESIRED_FILE" "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
     fi
+    if [ "${SVC_REPLACING:-0}" = "1" ] && [ "${SVC_KEEP_FW:-0}" = "1" ]; then
+      if [ -f "$PIDFILE" ]; then
+        local pid
+        pid=$(cat "$PIDFILE" 2>/dev/null)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && pid_is_ours "$pid"; then
+          kill -TERM "$pid" 2>/dev/null
+          wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
+        fi
+        rm -f "$PIDFILE"
+      fi
+      local leftover p
+      leftover=$(our_pids)
+      if [ -n "$leftover" ]; then
+        for p in $leftover; do kill -9 "$p" 2>/dev/null; done
+        sleep 0.1
+      fi
+      return 0
+    fi
     release_wakelock
     if [ -f "$SK_PIDFILE" ]; then
       local skpid
@@ -456,7 +514,16 @@ stop() {
     firewall_stop
     # Clean up benchmark chains: interrupted bench may leave rules behind,
     # but "stopped" must guarantee clean iptables.
-    if bench_leftovers; then bench_purge; fi
+    if [ "${_FW_BATCH_STOP_V4:-0}" = "1" ] && { [ "${_FW_BATCH_STOP_V6:-0}" = "1" ] || ! command -v ip6tables >/dev/null 2>&1; } && [ "${_FW_SAW_BENCH:-0}" = "0" ]; then
+      local _bi=0 _bsaw_pid=0
+      while [ "$_bi" -lt "$BENCH_SLOTS_MAX" ]; do
+        [ -f "$STATE_DIR/bench_slot.$_bi.pid" ] && { _bsaw_pid=1; break; }
+        _bi=$((_bi + 1))
+      done
+      if [ "$_bsaw_pid" = "1" ] && bench_leftovers; then bench_purge; fi
+    else
+      if bench_leftovers; then bench_purge; fi
+    fi
     # kernel settings we tuned for the bypass go back to what they were
     sysctl_restore
     if [ -f "$PIDFILE" ]; then
@@ -472,8 +539,10 @@ stop() {
     # else's nfqws2 process
     local leftover p
     leftover=$(our_pids)
-    for p in $leftover; do kill -9 "$p" 2>/dev/null; done
-    sleep 0.1
+    if [ -n "$leftover" ]; then
+      for p in $leftover; do kill -9 "$p" 2>/dev/null; done
+      sleep 0.1
+    fi
 
     # Any leftover chain/jump (IPv4 or IPv6, mangle/nat/filter) still routes traffic
     # without a listener: stopped must guarantee zero active module rules.

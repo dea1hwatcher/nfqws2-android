@@ -313,27 +313,36 @@ const frameCmd = (cmd, ms) => {
     : cmd;
   return '{ ' + body + '\nprintf \'\\n' + RC_TAG + '%s\\n\' "$?"; } | awk \'{ printf "%s\\036\\n", $0; fflush() }\'';
 };
-function spawnRun(cmd, ms, onLine){
+function spawnRun(cmd, ms, onLine, opts){
   return new Promise(res => {
     const id = '__sp' + (++seq), out = [], err = [];
-    let done = 0, tm = 0, buf = '', rc = null;
+    const idleMs = opts && opts.idleMs > 0 ? opts.idleMs : 0;
+    const maxMs = opts && opts.maxMs > 0 ? opts.maxMs : ms;
+    let done = 0, tm = 0, maxTm = 0, buf = '', rc = null;
     const child = makeEmitter();
     child.stdout = makeEmitter();
     child.stderr = makeEmitter();
     const fin = (c, extraErr) => {
-      if(done) return; done = 1; clearTimeout(tm);
+      if(done) return; done = 1; clearTimeout(tm); clearTimeout(maxTm);
       setTimeout(() => { delete window[id]; }, 1000);
       if(buf.replace(/[\r\n]/g, '')) take(buf.replace(/[\r\n]/g, ''));
       if(extraErr) err.push(extraErr);
       while(out.length && out[out.length - 1] === '') out.pop();   // trailing blank before the exit code
       res({code: rc != null ? rc : (+c || 0), out: out.join('\n'), err: err.join('\n')});
     };
+    const armIdle = () => {
+      if(!idleMs) return;
+      clearTimeout(tm);
+      tm = setTimeout(() => fin(-1, t('Таймаут')), idleMs);
+    };
     const take = rec => {
       if(rec.indexOf(RC_TAG) === 0){ rc = parseInt(rec.slice(RC_TAG.length), 10) || 0; return; }
+      armIdle();
       out.push(rec);
       if(onLine) try { onLine(rec); } catch(e) {}
     };
     child.stdout.on('data', d => {
+      armIdle();
       buf += String(d).replace(/[\r\n]/g, '');
       let i;
       while((i = buf.indexOf(REC)) >= 0){ take(buf.slice(0, i)); buf = buf.slice(i + 1); }
@@ -342,9 +351,14 @@ function spawnRun(cmd, ms, onLine){
     child.on('exit', c => fin(rc == null && c != null ? c : rc));
     child.on('error', e => fin(1, String(e)));
     window[id] = child;
-    tm = setTimeout(() => fin(-1, t('Таймаут')), ms);
+    if(idleMs){
+      armIdle();
+      if(maxMs > 0) maxTm = setTimeout(() => fin(-1, t('Таймаут')), maxMs);
+    } else if(ms > 0){
+      tm = setTimeout(() => fin(-1, t('Таймаут')), ms);
+    }
     // KernelSU joins args with spaces and adds no quoting: send one command string, empty arg list
-    try { window.ksu.spawn(frameCmd(cmd, ms), '[]', '{}', id); } catch(e) { fin(1, String(e)); }
+    try { window.ksu.spawn(frameCmd(cmd, maxMs), '[]', '{}', id); } catch(e) { fin(1, String(e)); }
   });
 }
 function execRun(cmd, ms){
@@ -358,10 +372,10 @@ function execRun(cmd, ms){
     try { k.exec(cmd, '{}', id); } catch(e) { try { k.exec(cmd, id); } catch(e2) { fin(1, '', String(e2)); } }
   });
 }
-async function sh(cmd, ms, onLine){
+async function sh(cmd, ms, onLine, opts){
   ms = ms || 15000;
-  if(spawnOK) return spawnRun(cmd, ms, onLine);
-  const r = await execRun(cmd, ms);
+  if(spawnOK) return spawnRun(cmd, ms, onLine, opts);
+  const r = await execRun(cmd, opts && opts.maxMs > 0 ? opts.maxMs : ms);
   if(onLine) r.out.split('\n').forEach(l => { try { onLine(l); } catch(e) {} });
   return r;
 }
@@ -393,9 +407,9 @@ async function ctl(a, ms){
   if(r.code && r.err && !r.out) toast(r.err.slice(0, 160));
   return r.out + (r.code && r.err ? '\n' + r.err : '');
 }
-async function ctlx(a, ms, onLine){
+async function ctlx(a, ms, onLine, opts){
   try { a = await uploadArgs(a); } catch(e){ return {code: 1, out: '', err: String(e.message || e)}; }
-  return await sh(ctlCmd(a), ms, onLine);
+  return await sh(ctlCmd(a), ms, onLine, opts);
 }
 const errText = (r, fallback) => ((r.err || '').trim() || (r.out || '').trim().split('\n').pop() || t(fallback));
 

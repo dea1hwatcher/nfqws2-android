@@ -4,6 +4,7 @@ case "$MODDIR" in /*) ;; *) MODDIR="$(cd "$MODDIR" 2>/dev/null && pwd)" ;; esac
 # Release the named wakelock; it can outlive the module process
 if [ -w /sys/power/wake_unlock ] 2>/dev/null; then
   echo nfqws2-android > /sys/power/wake_unlock 2>/dev/null
+  echo nfqws2_bench > /sys/power/wake_unlock 2>/dev/null
 fi
 [ -f "$MODDIR/service.sh" ] || MODDIR=/data/adb/modules/nfqws2-android
 # Avoid calling kill with an empty PID and verify cmdline before killing

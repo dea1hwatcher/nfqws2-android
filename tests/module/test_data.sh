@@ -423,6 +423,10 @@ assert_eq "" "$bad_md5" "every :tcp_md5 invocation includes :tcp_nop_del to pres
 bad_ttl0=$(grep -hnE -- ':(ip_ttl|ip6_ttl)=0(:|$| |")' "$REPO_DIR"/defaults/*.conf "$REPO_DIR"/strategies/*.conf "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
 assert_eq "" "$bad_ttl0" "configs and catalogs contain no invalid ip_ttl=0 or ip6_ttl=0"
 
+bad_pfilter=$(grep -hnE -- '--filter-(tcp|udp)=([^ "\t]*,,|,|[^ "\t]*,(["'\'' \t]|$)|(["'\'' \t]|$))' \
+  "$REPO_DIR"/defaults/*.conf "$REPO_DIR"/strategies/*.conf "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
+assert_eq "" "$bad_pfilter" "configs and catalogs contain no malformed empty or trailing-comma port filters"
+
 # ── installer ─────────────────────────────────────────────────────────────────
 section "installer covers the shipped binaries"
 

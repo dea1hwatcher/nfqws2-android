@@ -681,6 +681,18 @@ assert_not_contains "$ctl_out" "warn" "and no warnings"
 ctl lint "$MODDIR/strategies/smart.conf"
 assert_rc 0 "$ctl_rc" "the smart config passes lint"
 
+ctl lint "$MODDIR/strategies/exp2.conf"
+assert_rc 0 "$ctl_rc" "exp2 strategy passes lint without malformed filter comma"
+
+bad_pfilter_conf="$SANDBOX/lint-bad-pfilter.conf"
+cat > "$bad_pfilter_conf" <<EOF
+NFQWS_BASE_ARGS="--lua-init=@\$LUA_DIR/zapret-lib.lua --lua-init=@\$LUA_DIR/zapret-antidpi.lua"
+NFQWS_ARGS="--filter-tcp=80,443, --payload=tls_client_hello --lua-desync=pass"
+EOF
+ctl lint "$bad_pfilter_conf"
+assert_rc 1 "$ctl_rc" "trailing comma in --filter-tcp is rejected by lint"
+assert_contains "$ctl_out" "некорректный список портов" "lint explains the malformed port list"
+
 catchall_conf="$SANDBOX/lint-catchall.conf"
 cat > "$catchall_conf" <<EOF
 NFQWS_BASE_ARGS="--lua-init=@\$LUA_DIR/zapret-lib.lua --lua-init=@\$LUA_DIR/zapret-antidpi.lua"

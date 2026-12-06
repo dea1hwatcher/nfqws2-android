@@ -948,6 +948,44 @@ mv -f "$SANDBOX/nfqws2.real" "$MODDIR/bin/nfqws2"
 chmod 0755 "$MODDIR/bin/nfqws2"
 ctl set-strategy default >/dev/null 2>&1
 
+section "fast replace preserves unchanged firewall and rebuilds on change or damage"
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\n' >> "$CONFFILE"
+ctl set-strategy exp1 >/dev/null 2>&1
+svc start >/dev/null 2>&1
+assert_rc 0 "$svc_rc" "service starts on exp1"
+assert_file "$STATE_DIR/fw_sig" "firewall signature recorded on start"
+
+: > "$MOCK_DIR/restore.log"
+: > "$SERVICE_LOG"
+old_pid=$(cat "$PIDFILE" 2>/dev/null)
+ctl set-strategy exp2 restart >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "switching from exp1 to exp2 succeeds"
+assert_contains "$(cat "$SERVICE_LOG")" "Fast replace: preserving active firewall rules" "unchanged firewall signature skips teardown/rebuild"
+assert_eq "" "$(cat "$MOCK_DIR/restore.log" 2>/dev/null)" "fast replace triggers zero iptables-restore calls"
+new_pid=$(cat "$PIDFILE" 2>/dev/null)
+if [ -n "$new_pid" ] && [ "$old_pid" != "$new_pid" ]; then _ok "fast replace swaps daemon PID ($old_pid -> $new_pid)"
+else _fail "fast replace did not swap PID ($old_pid -> $new_pid)"; fi
+
+# Dropping a chain jump must force firewall_ok failure and full rebuild on replace
+iptables -w -t mangle -D POSTROUTING -j nfqws_post 2>/dev/null || true
+: > "$SERVICE_LOG"
+svc replace >/dev/null 2>&1
+assert_rc 0 "$svc_rc" "replace succeeds after firewall damage"
+assert_not_contains "$(cat "$SERVICE_LOG")" "preserving active firewall rules" "damaged firewall forces full rebuild"
+firewall_ok
+assert_rc 0 "$?" "damaged firewall is fully repaired after replace"
+
+# Changing packet limit invalidates firewall signature and triggers rebuild
+printf 'NFQWS2_TCP_PKT_OUT=9\n' >> "$CONFFILE"
+: > "$SERVICE_LOG"
+svc replace >/dev/null 2>&1
+assert_rc 0 "$svc_rc" "replace succeeds after packet limit change"
+assert_not_contains "$(cat "$SERVICE_LOG")" "preserving active firewall rules" "limit change invalidates firewall signature"
+assert_contains "$(ipt_rules nfqws_post)" "1:9" "new packet limit is applied to nfqws_post"
+svc stop >/dev/null 2>&1
+conf_reset
+
 section "watchdog skips auto-restart and firewall_stop while service.lock is held"
 conf_reset
 printf 'WATCHDOG=1\nIPV6_ENABLED=0\n' >> "$CONFFILE"

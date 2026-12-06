@@ -249,6 +249,7 @@ assert_not_contains "$calls" "--qnum=303" "no third instance with two slots"
 assert_contains "$calls" "--debug=@$STATE_DIR/bench_slot.0.log" "slot 0 logs to its own file, not the service log"
 assert_contains "$calls" "--hostlist-exclude=$LISTS_DIR/exclude.list" "the bench measures MODE_ALL, not the user's auto list"
 assert_eq "0" "$(printf '%s\n' "$calls" | grep -c 'dpi-desync=split2')" "the leftover tail of a multi-line value never reaches the engine"
+assert_eq "0" "$(printf '%s\n' "$calls" | grep -- '--qnum=30[12]' | grep -c 'smartstat')" "parallel bench slots do not inject smartstat overhead"
 
 # the service is restarted once for the verification and once to restore the
 # original config — never once per strategy
@@ -346,6 +347,29 @@ done
 assert_eq "$(cat "$SANDBOX/conf.before2")" "$(cat "$CONFFILE")" "the config is restored after the interrupt too"
 ctl is-running
 assert_rc 0 "$ctl_rc" "the service is back up after the interrupt"
+
+# ── fast mode + probe-cancel bench cleanup ────────────────────────────────────
+section "bench: fast mode screens 1 proto per host and verifies top-3 in full"
+
+bench_reset_logs
+BENCH_SLOTS=2
+export BENCH_SLOTS
+ctl bench-strategies --fast
+assert_rc 0 "$ctl_rc" "--fast bench exits 0"
+assert_contains "$ctl_out" "BENCH_RES	0	default	0	2	0	refused	0	0" "fast mode still screens failing default"
+assert_contains "$ctl_out" "BENCH_RES	1	alt	2	2" "fast mode runs 1 TLS 1.3 probe per host during parallel screening"
+assert_contains "$ctl_out" "BENCH_VERIFY	1	alt" "winner advances to full verification"
+assert_contains "$ctl_out" "BENCH_BEST	alt	6	6" "final leader score comes from full 3-proto serial verify"
+assert_eq "0" "$(grep -c -- '--qnum=301.*--filter-udp=443' "$MOCK_DIR/nfqws2.calls" || true)" "parallel slots omit QUIC args overhead"
+
+section "bench: probe-cancel clears orphaned chains and slot pidfiles"
+iptables -w -t mangle -N nfqws_bench_out 2>/dev/null || true
+iptables -w -t mangle -I POSTROUTING 1 -j nfqws_bench_out 2>/dev/null || true
+printf '999999\n' > "$STATE_DIR/bench_slot.0.pid"
+ctl probe-cancel
+assert_rc 0 "$ctl_rc" "probe-cancel exits 0"
+assert_no_file "$STATE_DIR/bench_slot.0.pid" "probe-cancel removes leftover slot pidfiles"
+assert_no_file "$MOCK_IPT_STORE/iptables/mangle/nfqws_bench_out" "probe-cancel deletes leftover bench chains"
 
 # ── serial fallbacks ──────────────────────────────────────────────────────────
 section "bench: serial path when parallel is not possible"
