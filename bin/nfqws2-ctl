@@ -3564,11 +3564,52 @@ bench_parallel_run() { # <slots> <strat_list> <hosts> <domain> <mode> <curl>
 }
 
 cmd_bench_strategies() {
-  local target_domain="$1"
+  local target_domain="${1:-}"
+  local strategies_csv="${2:-}"
+  case "$target_domain" in
+    --strategies=*)
+      strategies_csv="${target_domain#--strategies=}"
+      target_domain=""
+      ;;
+  esac
   if [ -n "$target_domain" ]; then
     target_domain=$(printf '%s' "$target_domain" | tr 'A-Z' 'a-z' | sed 's#^[a-z]*://##; s#/.*##; s/:[0-9]*$//; s/^www\.//')
     case "$target_domain" in ''|*[!a-z0-9.-]*) echo "Некорректный домен" >&2; return 1 ;; esac
   fi
+
+  local strat_list="$STATE_DIR/bench_strats.$$.tmp"
+  mkdir -p "$STATE_DIR"
+  : > "$strat_list"
+  : > "$strat_list.raw"
+  if [ -n "$strategies_csv" ]; then
+    local req_st
+    printf '%s\n' "$strategies_csv" | tr ',' '\n' > "$strat_list.csv"
+    while IFS= read -r req_st; do
+      [ -z "$req_st" ] && continue
+      case "$req_st" in
+        default) ;;
+        imp:*)
+          strategy_name_ok "${req_st#imp:}" || continue
+          strategy_file "$req_st" >/dev/null 2>&1 || continue
+          ;;
+        *)
+          strategy_name_ok "$req_st" || continue
+          strategy_file "$req_st" >/dev/null 2>&1 || continue
+          ;;
+      esac
+      grep -qxF "$req_st" "$strat_list.raw" 2>/dev/null && continue
+      printf '%s\n' "$req_st" >> "$strat_list.raw"
+    done < "$strat_list.csv"
+    rm -f "$strat_list.csv"
+    if [ ! -s "$strat_list.raw" ]; then
+      rm -f "$strat_list" "$strat_list.raw"
+      echo "Нет выбранных или доступных стратегий для тестирования" >&2
+      return 1
+    fi
+  else
+    { printf 'default\n'; list_strategies 2>/dev/null | cut -f1 | tr -d '\r' | grep -v '^default$'; } > "$strat_list.raw"
+  fi
+
   local tool
   local kind
   local bin
@@ -3576,8 +3617,7 @@ cmd_bench_strategies() {
   local orig_running=false
   tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
   printf 'tool\t%s\n' "$kind"
-  [ "$kind" = "none" ] && { echo done; return 0; }
-  mkdir -p "$STATE_DIR"
+  [ "$kind" = "none" ] && { rm -f "$strat_list" "$strat_list.raw"; echo done; return 0; }
   echo "$$" > "$STATE_DIR/probe.pid"
 
   orig_strat=$(get_current_strategy)
@@ -3586,7 +3626,6 @@ cmd_bench_strategies() {
 
   BENCH_STATS="$STATE_DIR/bench_stats.$$.tmp"
   BENCH_ROUND="$STATE_DIR/bench_round.$$.tmp"
-  local strat_list="$STATE_DIR/bench_strats.$$.tmp"
   : > "$BENCH_STATS"
   : > "$BENCH_ROUND"
 
@@ -3600,7 +3639,7 @@ cmd_bench_strategies() {
     rm -f "$STATE_DIR/probe.pid" "$STATE_DIR/probe_bench_default.$$.list" "$STATE_DIR/probe_bench_custom.$$.list" \
           "$STATE_DIR/bench_res."*".$$.tmp" "$STATE_DIR/bench_screen."*".$$.tmp"* "$STATE_DIR/strat_bench.$$.tmp" \
           "$STATE_DIR/bench_baseline_res"* \
-          "$BENCH_STATS" "$BENCH_ROUND" "$strat_list" "$strat_list.raw"
+          "$BENCH_STATS" "$BENCH_ROUND" "$strat_list" "$strat_list.raw" "$strat_list.csv"
     if [ "$BENCH_PARALLEL_TRIED" = "1" ]; then
       bench_purge
     fi
@@ -3635,7 +3674,6 @@ cmd_bench_strategies() {
   fi
 
   local st
-  { printf 'default\n'; list_strategies 2>/dev/null | cut -f1 | tr -d '\r' | grep -v '^default$'; } > "$strat_list.raw"
   BENCH_TOTAL=0
   while IFS= read -r st; do
     [ -z "$st" ] && continue
@@ -3748,7 +3786,7 @@ cmd_probe_dpi() {
     tcp16) cmd_probe_tcp16 ;;
     dns) cmd_probe_dns ;;
     tg) cmd_probe_tg ;;
-    bench) cmd_bench_strategies "$target_domain" ;;
+    bench) cmd_bench_strategies "$target_domain" "${3:-}" ;;
     all|*)
       cmd_net_info
       cmd_probe_all_inner "$kind" "$bin" "$target_domain"
@@ -4760,10 +4798,10 @@ case "$1" in
   backup-restore) cmd_backup_restore "$2" ;;
   backup-restore-b64) cmd_backup_restore_b64 "$2" ;;
   net-info) cmd_net_info ;;
-  probe-dpi) cmd_probe_dpi "${2:-all}" "$3" ;;
+  probe-dpi) cmd_probe_dpi "${2:-all}" "$3" "$4" ;;
   dpi-distance) cmd_dpi_distance ;;
   tgws-update) cmd_tgws_update ;;
-  bench-strategies) cmd_bench_strategies "$2" ;;
+  bench-strategies) cmd_bench_strategies "$2" "$3" ;;
   check-domain) cmd_check_domain "$2" ;;
   lint) cmd_lint "$2" ;;
   lint-lists) cmd_lint_lists ;;

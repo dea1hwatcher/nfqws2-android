@@ -58,6 +58,7 @@ async function loadStrategies(){
     return {name: p[0], kind: p[1] || 'builtin', mod: p[2] === '1'};
   });
   strategies = [{name: 'default', kind: 'builtin', mod: false}].concat(list.filter(s => s.name !== 'default'));
+  if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
 }
 async function initStrategySelector(){
   const r2 = await ctlx(['get-strategy']);

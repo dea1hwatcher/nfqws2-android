@@ -141,6 +141,7 @@ function rerenderAll(){
   drawThemeUI();
   if(currentPage === 'settings') renderSettings(true);
   if(currentPage === 'smart' && typeof renderSmart === 'function') renderSmart();
+  if(currentPage === 'smart' && typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
   if(currentPage === 'apps'){ renderAppModes(); drawPk(false); }
   if(currentPage === 'wifi') renderWifi();
   if(currentPage === 'test') testInit();
@@ -223,7 +224,7 @@ async function setHomeWifi(on){
 }
 
 /* Backup */
-const UI_KEYS = ['m3_seed', 'm3_mode', 'm3_amoled', 'm3_monochrome', 'm3_no_animations', 'm3_animations', 'nfq_lang', 'nfq_dev'];
+const UI_KEYS = ['m3_seed', 'm3_mode', 'm3_amoled', 'm3_monochrome', 'm3_no_animations', 'm3_animations', 'nfq_lang', 'nfq_dev', 'nfq_bench_strats'];
 async function createBackup(){
   const targetDir = await promptSaveDir('Сохранить копию');
   if(!targetDir) return;
@@ -275,6 +276,8 @@ function applyRestoredUi(raw){
   }
   stat();
   initStrategySelector();
+  if(typeof loadBenchSelection === 'function') loadBenchSelection();
+  if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
   rerenderAll();
 }
 async function restoreBackupFromFile(file){
@@ -324,8 +327,312 @@ let benchSlotsLabel = '';
 let benchResults = {};
 let benchTotalStrats = 0;
 let benchBestStrat = null;
+let benchSelected = null;
+let pendingBenchSet = new Set();
+let benchSelectQuery = '';
+
+function loadBenchSelection(){
+  if(typeof store === 'undefined'){ benchSelected = null; return; }
+  const raw = store.get('nfq_bench_strats');
+  if(!raw){ benchSelected = null; return; }
+  try {
+    const arr = JSON.parse(raw);
+    benchSelected = Array.isArray(arr) && arr.length
+      ? [...new Set(arr.filter(x => typeof x === 'string' && x.trim()))]
+      : null;
+  } catch(e){
+    benchSelected = null;
+  }
+}
+loadBenchSelection();
+
+function getAvailableBenchNames(){
+  return (typeof strategies !== 'undefined' && Array.isArray(strategies) && strategies.length)
+    ? strategies.map(s => s.name)
+    : [];
+}
+
+function getEffectiveBenchStrategies(){
+  const avail = getAvailableBenchNames();
+  if(!benchSelected || !benchSelected.length) return null;
+  if(avail.length <= 1) return benchSelected.slice();
+  const chosen = avail.filter(n => benchSelected.includes(n));
+  if(!chosen.length){
+    if(avail.length > 1) saveBenchSelection(null);
+    return null;
+  }
+  if(chosen.length === avail.length && avail.length > 1){
+    saveBenchSelection(null);
+    return null;
+  }
+  return chosen;
+}
+
+function saveBenchSelection(list){
+  benchSelected = list && list.length ? [...new Set(list)] : null;
+  if(typeof store !== 'undefined'){
+    if(benchSelected) store.set('nfq_bench_strats', JSON.stringify(benchSelected));
+    else store.del('nfq_bench_strats');
+  }
+}
+
+function renderBenchSelectSummary(){
+  const el = $('bench-select-summary');
+  if(!el) return;
+  const avail = getAvailableBenchNames();
+  const eff = getEffectiveBenchStrategies();
+  const sName = n => typeof strategyName === 'function' ? strategyName(n) : n;
+  if(!eff){
+    el.textContent = avail.length > 1 ? t('Все доступные ({0})', avail.length) : t('Все доступные');
+    return;
+  }
+  if(eff.length <= 3){
+    el.textContent = t('Выбрано {0}: {1}', eff.length, eff.map(sName).join(', '));
+  } else {
+    el.textContent = t('Выбрано {0} из {1}', eff.length, Math.max(avail.length, eff.length));
+  }
+}
+
+async function initBenchSelector(){
+  loadBenchSelection();
+  renderBenchSelectSummary();
+  if(getAvailableBenchNames().length <= 1 && typeof loadStrategies === 'function'){
+    await loadStrategies();
+    renderBenchSelectSummary();
+  }
+}
+
+function updateBenchSelectMeta(){
+  const total = getAvailableBenchNames().length;
+  const cnt = pendingBenchSet.size;
+  const cntEl = $('bench-select-count');
+  if(cntEl){
+    cntEl.textContent = cnt > 0 ? t('Выбрано: {0} из {1}', cnt, total || cnt) : t('Выберите хотя бы одну стратегию');
+    cntEl.classList.toggle('bad', cnt === 0);
+  }
+  const applyBtn = $('bench-select-apply');
+  if(applyBtn) applyBtn.disabled = cnt === 0;
+}
+
+function renderBenchSelectList(){
+  const box = $('bench-select-list');
+  if(!box) return;
+  const list = (typeof strategies !== 'undefined' && Array.isArray(strategies))
+    ? strategies
+    : [{ name: 'default', kind: 'builtin', mod: false }];
+  const groups = typeof STRATEGY_GROUPS !== 'undefined' ? STRATEGY_GROUPS : [['base', 'Базовая']];
+  const gFn = typeof strategyGroup === 'function' ? strategyGroup : (() => 'base');
+  const gTitleFn = typeof groupTitle === 'function' ? groupTitle : (() => t('Базовая'));
+  const sNameFn = typeof strategyName === 'function' ? strategyName : (n => n);
+  const curStrat = typeof currentStrategy !== 'undefined' ? currentStrategy : 'default';
+  const qStr = (benchSelectQuery || '').trim().toLowerCase();
+  const cmp = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+
+  const parts = [];
+  groups.forEach(([g]) => {
+    const gt = gTitleFn(g);
+    const items = list.filter(s => gFn(s) === g && (!qStr ||
+      s.name.toLowerCase().includes(qStr) ||
+      sNameFn(s.name).toLowerCase().includes(qStr) ||
+      gt.toLowerCase().includes(qStr)
+    )).sort(cmp);
+    if(!items.length) return;
+    const allInGroupSel = items.every(s => pendingBenchSet.has(s.name));
+    const selCount = items.filter(s => pendingBenchSet.has(s.name)).length;
+    parts.push(
+      '<div class="sheet-group" role="presentation" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+        '<span>' + esc(gt) + ' <span class="muted t-label-medium" data-bsgc="' + esc(g) + '">(' + selCount + '/' + items.length + ')</span></span>' +
+        '<button type="button" class="btn text sm state" data-bsg="' + esc(g) + '">' +
+          esc(allInGroupSel ? t('Снять') : t('Выбрать')) +
+        '</button>' +
+      '</div>' +
+      '<div class="list">' + items.map(s => {
+        const sel = pendingBenchSet.has(s.name);
+        const tags = (s.mod || s.kind === 'import' || s.name === curStrat)
+          ? '<span class="li-tags">' +
+              (s.name === curStrat ? '<span class="pill">' + esc(t('Текущая')) + '</span>' : '') +
+              (s.mod ? '<span class="pill tonal">' + esc(t('Изменена')) + '</span>' : '') +
+              (s.kind === 'import' ? '<span class="pill tonal">' + esc(t('Импорт')) + '</span>' : '') +
+            '</span>'
+          : '';
+        return '<label class="list-item clickable state' + (sel ? ' selected' : '') + '" data-bsgrp="' + esc(g) + '">' +
+          '<input type="checkbox" class="checkbox" data-bs="' + esc(s.name) + '"' + (sel ? ' checked' : '') + '>' +
+          '<span class="li-text"><span class="li-primary truncate">' + esc(sNameFn(s.name)) + '</span>' + tags + '</span>' +
+        '</label>';
+      }).join('') + '</div>'
+    );
+  });
+
+  box.innerHTML = parts.length
+    ? parts.join('')
+    : '<div class="empty"><span class="empty-title">' + esc(t('Ничего не найдено')) + '</span></div>';
+
+  box.querySelectorAll('input[data-bs]').forEach(cb => {
+    cb.onchange = () => {
+      const name = cb.getAttribute('data-bs');
+      if(cb.checked) pendingBenchSet.add(name);
+      else pendingBenchSet.delete(name);
+      const row = cb.closest('.list-item');
+      if(row){
+        row.classList.toggle('selected', cb.checked);
+        const grp = row.getAttribute('data-bsgrp');
+        const grpRows = grp ? [...box.querySelectorAll('.list-item[data-bsgrp]')]
+          .filter(el => el.getAttribute('data-bsgrp') === grp) : [];
+        const gBtn = grp ? [...box.querySelectorAll('button[data-bsg]')]
+          .find(el => el.getAttribute('data-bsg') === grp) : null;
+        const gCnt = grp ? [...box.querySelectorAll('[data-bsgc]')]
+          .find(el => el.getAttribute('data-bsgc') === grp) : null;
+        const selN = grpRows.filter(el => {
+          const inp = el.querySelector('input[data-bs]');
+          return inp && inp.checked;
+        }).length;
+        if(gCnt) gCnt.textContent = '(' + selN + '/' + grpRows.length + ')';
+        if(gBtn) gBtn.textContent = selN === grpRows.length ? t('Снять') : t('Выбрать');
+      }
+      updateBenchSelectMeta();
+    };
+  });
+  box.querySelectorAll('button[data-bsg]').forEach(b => {
+    b.onclick = () => toggleBenchGroup(b.getAttribute('data-bsg'));
+  });
+}
+
+function getVisibleBenchItems(){
+  const list = (typeof strategies !== 'undefined' && Array.isArray(strategies))
+    ? strategies
+    : [{ name: 'default', kind: 'builtin', mod: false }];
+  const qStr = (benchSelectQuery || '').trim().toLowerCase();
+  if(!qStr) return list;
+  const gFn = typeof strategyGroup === 'function' ? strategyGroup : (() => 'base');
+  const gTitleFn = typeof groupTitle === 'function' ? groupTitle : (() => '');
+  const sNameFn = typeof strategyName === 'function' ? strategyName : (n => n);
+  return list.filter(s =>
+    s.name.toLowerCase().includes(qStr) ||
+    sNameFn(s.name).toLowerCase().includes(qStr) ||
+    gTitleFn(gFn(s)).toLowerCase().includes(qStr)
+  );
+}
+
+function toggleBenchGroup(grp){
+  const qStr = (benchSelectQuery || '').trim().toLowerCase();
+  const gFn = typeof strategyGroup === 'function' ? strategyGroup : (() => 'base');
+  const gTitleFn = typeof groupTitle === 'function' ? groupTitle : (() => '');
+  const sNameFn = typeof strategyName === 'function' ? strategyName : (n => n);
+  const items = getAvailableBenchNames().length && Array.isArray(strategies)
+    ? strategies.filter(s => gFn(s) === grp && (!qStr ||
+        s.name.toLowerCase().includes(qStr) ||
+        sNameFn(s.name).toLowerCase().includes(qStr) ||
+        gTitleFn(gFn(s)).toLowerCase().includes(qStr)))
+    : [];
+  if(!items.length) return;
+  const allSel = items.every(s => pendingBenchSet.has(s.name));
+  items.forEach(s => {
+    if(allSel) pendingBenchSet.delete(s.name);
+    else pendingBenchSet.add(s.name);
+  });
+  const box = $('bench-select-list');
+  const top = box ? box.scrollTop : 0;
+  renderBenchSelectList();
+  if(box) box.scrollTop = top;
+  updateBenchSelectMeta();
+}
+
+function benchSelectAll(select){
+  const items = getVisibleBenchItems();
+  items.forEach(s => {
+    if(select) pendingBenchSet.add(s.name);
+    else pendingBenchSet.delete(s.name);
+  });
+  const box = $('bench-select-list');
+  const top = box ? box.scrollTop : 0;
+  renderBenchSelectList();
+  if(box) box.scrollTop = top;
+  updateBenchSelectMeta();
+}
+
+function benchSelectCurrent(){
+  const cur = (typeof currentStrategy !== 'undefined' && currentStrategy) ? currentStrategy : 'default';
+  pendingBenchSet = new Set([cur]);
+  const box = $('bench-select-list');
+  const top = box ? box.scrollTop : 0;
+  renderBenchSelectList();
+  if(box) box.scrollTop = top;
+  updateBenchSelectMeta();
+}
+
+function onBenchSelectSearchInput(val){
+  benchSelectQuery = String(val || '');
+  const clr = $('bench-select-search-clear');
+  if(clr) clr.hidden = !benchSelectQuery;
+  renderBenchSelectList();
+}
+
+function clearBenchSelectSearch(){
+  benchSelectQuery = '';
+  const inp = $('bench-select-search');
+  if(inp){ inp.value = ''; try { inp.focus(); } catch(e) {} }
+  const clr = $('bench-select-search-clear');
+  if(clr) clr.hidden = true;
+  renderBenchSelectList();
+}
+
+async function openBenchSelectSheet(){
+  if(benchRunning){
+    toast(t('Сначала остановите текущее тестирование'));
+    return;
+  }
+  loadBenchSelection();
+  benchSelectQuery = '';
+  const inp = $('bench-select-search');
+  if(inp) inp.value = '';
+  const clr = $('bench-select-search-clear');
+  if(clr) clr.hidden = true;
+  const eff = getEffectiveBenchStrategies();
+  pendingBenchSet = new Set(eff || getAvailableBenchNames());
+  renderBenchSelectList();
+  updateBenchSelectMeta();
+  if(typeof openSheet === 'function') openSheet('bench-select-sheet');
+  if(typeof loadStrategies === 'function'){
+    const hadNone = getAvailableBenchNames().length <= 1;
+    await loadStrategies();
+    if(typeof openSheetId !== 'undefined' && openSheetId === 'bench-select-sheet'){
+      const avail = getAvailableBenchNames();
+      if(eff === null || hadNone){
+        const curEff = getEffectiveBenchStrategies();
+        pendingBenchSet = new Set(curEff || avail);
+      } else {
+        const availSet = new Set(avail);
+        pendingBenchSet = new Set([...pendingBenchSet].filter(n => availSet.has(n)));
+      }
+      const box = $('bench-select-list');
+      const top = box ? box.scrollTop : 0;
+      renderBenchSelectList();
+      if(box) box.scrollTop = top;
+      updateBenchSelectMeta();
+    }
+  }
+}
+
+function applyBenchSelect(){
+  if(!pendingBenchSet.size) return;
+  const avail = getAvailableBenchNames();
+  const chosen = avail.length ? avail.filter(n => pendingBenchSet.has(n)) : [...pendingBenchSet];
+  if(!chosen.length) return;
+  if(avail.length > 1 && chosen.length === avail.length){
+    saveBenchSelection(null);
+  } else {
+    saveBenchSelection(chosen);
+  }
+  if(typeof closeSheet === 'function') closeSheet();
+  renderBenchSelectSummary();
+}
 
 function updateBenchButtons(running){
+  const selRow = $('bench-select-row');
+  if(selRow){
+    selRow.classList.toggle('is-disabled', !!running);
+    selRow.setAttribute('aria-disabled', running ? 'true' : 'false');
+  }
   const el = $('bench-btn');
   if(!el) return;
   el.disabled = false;
@@ -339,6 +646,11 @@ function updateBenchButtons(running){
 }
 
 function updateBenchButtonsStopping(){
+  const selRow = $('bench-select-row');
+  if(selRow){
+    selRow.classList.add('is-disabled');
+    selRow.setAttribute('aria-disabled', 'true');
+  }
   const el = $('bench-btn');
   if(!el) return;
   el.disabled = true;
@@ -580,7 +892,8 @@ async function runBench(){
   };
 
   try {
-    await ctlx(['bench-strategies'], 600000, onLine);
+    const sel = typeof getEffectiveBenchStrategies === 'function' ? getEffectiveBenchStrategies() : null;
+    await ctlx(sel && sel.length ? ['bench-strategies', '', sel.join(',')] : ['bench-strategies'], 600000, onLine);
   } finally {
     benchRunning = false;
     if(benchCancelled){

@@ -275,6 +275,18 @@
         <span class="pill tonal" id="bench-badge" hidden></span>
       </div>
 
+      <div class="list">
+        <div class="list-item two-line clickable state" id="bench-select-row" role="button" tabindex="0"
+             aria-haspopup="dialog" aria-controls="bench-select-sheet" onclick="openBenchSelectSheet()">
+          <span class="li-icon"><svg aria-hidden="true" class="icon s24"><use href="#i-tune"/></svg></span>
+          <span class="li-text">
+            <span class="li-primary" data-t>Стратегии для теста</span>
+            <span class="li-secondary" id="bench-select-summary" data-t>Все доступные</span>
+          </span>
+          <span class="li-trail"><svg aria-hidden="true" class="icon s24"><use href="#i-chevron-right"/></svg></span>
+        </div>
+      </div>
+
       <div class="group" id="bench-sec-all">
         <div class="row">
           <button class="btn with-icon state" id="bench-btn" onclick="runBench()">
@@ -569,6 +581,34 @@
     <div class="sheet-actions">
       <button class="btn text state" onclick="closeSheet()"><span data-t>Закрыть</span></button>
     </div>
+  </div>
+</div>
+
+<div class="sheet list-sheet" id="bench-select-sheet" role="dialog" aria-modal="true" aria-labelledby="bench-select-sheet-title">
+  <button type="button" class="sheet-drag" aria-label="Закрыть" data-ta="aria-label"><span class="handle"></span></button>
+  <div class="sheet-title" id="bench-select-sheet-title" data-t>Выбор стратегий</div>
+  <div class="sheet-desc t-label-medium" id="bench-select-count">Выбрано: 0</div>
+  <div class="search-bar" style="flex:none;margin-bottom:8px;">
+    <svg aria-hidden="true" class="icon"><use href="#i-search"/></svg>
+    <input type="search" id="bench-select-search" placeholder="Поиск стратегии…" aria-label="Поиск стратегии"
+           data-ta="placeholder,aria-label" autocomplete="off" autocapitalize="off" spellcheck="false"
+           oninput="onBenchSelectSearchInput(this.value)">
+    <button type="button" class="icon-btn state tone-primary" id="bench-select-search-clear"
+            aria-label="Очистить" data-ta="aria-label" onclick="clearBenchSelectSearch()" hidden>
+      <svg aria-hidden="true" class="icon s24"><use href="#i-close"/></svg>
+    </button>
+  </div>
+  <div class="chips" style="flex:none;margin-bottom:10px;" role="group" aria-label="Быстрый выбор" data-ta="aria-label">
+    <button type="button" class="chip state" onclick="benchSelectAll(true)"><span data-t>Выбрать все</span></button>
+    <button type="button" class="chip state" onclick="benchSelectAll(false)"><span data-t>Снять все</span></button>
+    <button type="button" class="chip state" id="bench-select-cur-btn" onclick="benchSelectCurrent()"><span data-t>Текущая</span></button>
+  </div>
+  <div class="sheet-scroll" id="bench-select-list"></div>
+  <div class="sheet-actions">
+    <button type="button" class="btn text state" onclick="closeSheet()"><span data-t>Отмена</span></button>
+    <button type="button" class="btn with-icon state" id="bench-select-apply" onclick="applyBenchSelect()">
+      <svg aria-hidden="true" class="icon s18"><use href="#i-check"/></svg><span data-t>Применить</span>
+    </button>
   </div>
 </div>
 

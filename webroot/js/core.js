@@ -1076,6 +1076,7 @@ function closeSheet(){
   const el = $(openSheetId);
   el.classList.remove('open');
   el.style.transform = '';
+  if(el.id === 'bench-select-sheet' && $('bench-select-list')) $('bench-select-list').innerHTML = '';
   sheetScrimRelease();
   $('sheet-scrim').classList.remove('show');
   setBackgroundInert(false);

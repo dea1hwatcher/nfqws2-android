@@ -286,6 +286,31 @@ assert_rc 0 "$ctl_rc" "the service runs again after the bench"
 assert_eq "$(cat "$SANDBOX/conf.before")" "$(cat "$CONFFILE")" "the original config is restored byte for byte"
 assert_eq "default" "$(cat "$ACTIVE_FILE")" "and the original strategy name with it"
 
+# ── selective strategy filtering ──────────────────────────────────────────────
+section "bench: selective strategy filter"
+
+bench_reset_logs
+ctl bench-strategies "" "default,exp"
+assert_rc 0 "$ctl_rc" "selective bench with default,exp exits 0"
+assert_contains "$ctl_out" "BENCH_START	2" "only the 2 selected strategies are scheduled"
+assert_contains "$ctl_out" "BENCH_RUN	0	default	2" "first selected strategy runs at index 0"
+assert_contains "$ctl_out" "BENCH_RUN	1	exp	2" "second selected strategy runs at index 1"
+assert_not_contains "$ctl_out" "BENCH_RUN	"*"	alt	" "unselected strategy alt is not executed"
+
+bench_reset_logs
+ctl bench-strategies --strategies=exp,default,exp,missing_strat
+assert_rc 0 "$ctl_rc" "--strategies= flag parses, deduplicates, and ignores unknown names"
+assert_contains "$ctl_out" "BENCH_START	2" "deduplicated filter schedules exactly 2 unique valid strategies"
+assert_contains "$ctl_out" "BENCH_RUN	0	exp	2" "preserves requested order with exp first"
+assert_contains "$ctl_out" "BENCH_RUN	1	default	2" "default follows in requested order"
+
+bench_reset_logs
+svc_before=$(daemon300)
+ctl bench-strategies "" "missing_strat,../bad"
+assert_rc 1 "$ctl_rc" "all-invalid strategy filter fails with exit 1"
+assert_eq "$svc_before" "$(daemon300)" "invalid strategy filter does not restart daemon"
+assert_eq "$(cat "$SANDBOX/conf.before")" "$(cat "$CONFFILE")" "invalid strategy filter leaves config untouched"
+
 # ── a queue that is already taken ─────────────────────────────────────────────
 section "bench: a slot whose queue is busy"
 

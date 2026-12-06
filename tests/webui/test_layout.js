@@ -511,6 +511,47 @@ const VIEWPORTS = [
     truthy(containerStyle.onRadius, 'list item found in #sws');
     eq('16,16,4,4', containerStyle.onRadius.join(','), 'containers stacked corners are active by default');
 
+    const benchSel = await page.evaluate(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const origPage = currentPage;
+      navigate('smart');
+      await wait(120);
+      const beforeSummary = document.getElementById('bench-select-summary')?.textContent?.trim() || '';
+      const row = document.getElementById('bench-select-row');
+      if (!row) return { error: 'missing bench-select-row' };
+      row.click();
+      await wait(140);
+      const sheetOpen = document.getElementById('bench-select-sheet')?.classList.contains('open');
+      const sheetEl = document.getElementById('bench-select-sheet');
+      const sheetOverflow = sheetEl ? (sheetEl.scrollWidth - sheetEl.clientWidth) : -1;
+      const searchEl = document.getElementById('bench-select-search');
+      if (searchEl) {
+        searchEl.value = 'alt13';
+        onBenchSelectSearchInput('alt13');
+      }
+      const filteredRows = document.querySelectorAll('#bench-select-list input[data-bs]').length;
+      benchSelectCurrent();
+      await wait(30);
+      applyBenchSelect();
+      await wait(80);
+      const afterSummary = document.getElementById('bench-select-summary')?.textContent?.trim() || '';
+      const closedListHtml = document.getElementById('bench-select-list')?.innerHTML || '';
+      const savedRaw = localStorage.getItem('nfq_bench_strats');
+      saveBenchSelection(null);
+      renderBenchSelectSummary();
+      navigate(origPage || 'control');
+      await wait(60);
+      return { beforeSummary, sheetOpen, sheetOverflow, filteredRows, afterSummary, closedListHtml, savedRaw };
+    });
+    truthy(!benchSel.error, benchSel.error || 'bench-select-row exists in Smart page');
+    truthy(/^Все доступные/.test(benchSel.beforeSummary), `initial summary shows all strategies (${benchSel.beforeSummary})`);
+    truthy(benchSel.sheetOpen, 'clicking #bench-select-row opens #bench-select-sheet');
+    eq(0, benchSel.sheetOverflow, '#bench-select-sheet renders without horizontal overflow');
+    eq(1, benchSel.filteredRows, 'search narrows strategy list to exact match alt13');
+    eq('["alt13"]', benchSel.savedRaw, 'selected subset persists in localStorage');
+    eq('Выбрано 1: alt13', benchSel.afterSummary, 'summary updates immediately after Apply');
+    eq('', benchSel.closedListHtml, 'closing #bench-select-sheet clears checkbox DOM rows');
+
     await ctx.close();
   }
 

@@ -291,10 +291,78 @@ sandbox.copyTestReport();
 truthy(copiedText.includes('QUIC и региональные CDN'), 'QUIC & CDN section present in test report');
 truthy(copiedText.includes('rr1---sn-h0jelne7.googlevideo.com'), 'GoogleVideo CDN present in test report');
 
-// ── 6. Summary ─────────────────────────────────────────────────────────────
-console.log(`\n----------------------------------------\nPASS  ${pass} checks`);
-if (failures.length) {
-  console.error(`FAIL  ${failures.length} check(s) failed`);
+// ── 6. Strategy bench selector ─────────────────────────────────────────────
+sect('strategy bench selector');
+const benchCalls = [];
+vm.runInContext(`
+  var _storeMap = new Map();
+  store = {
+    get: k => (_storeMap.has(k) ? _storeMap.get(k) : null),
+    set: (k, v) => _storeMap.set(k, String(v)),
+    del: k => _storeMap.delete(k)
+  };
+  _els = {};
+  $ = id => (_els[id] = _els[id] || {
+    textContent: '', innerHTML: '', hidden: false, disabled: false, dataset: {},
+    attrs: {},
+    setAttribute: function(k, v){ this.attrs[k] = String(v); },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    classList: { toggle: () => {}, add: () => {}, remove: () => {} },
+    insertAdjacentHTML: () => {}
+  });
+  strategies = [
+    { name: 'default', kind: 'builtin', mod: false },
+    { name: 'alt', kind: 'builtin', mod: false },
+    { name: 'exp', kind: 'builtin', mod: false }
+  ];
+  currentStrategy = 'alt';
+`, sandbox);
+sandbox.ctlx = async args => { benchCalls.push(args); return { code: 0, out: '' }; };
+
+// Selecting subset narrows runBench() CLI call and persists to store
+sandbox.saveBenchSelection(['alt', 'exp', 'nonexistent']);
+const effSub = sandbox.getEffectiveBenchStrategies();
+eq('alt,exp', Array.isArray(effSub) ? effSub.join(',') : '', 'getEffectiveBenchStrategies filters deleted names and returns subset');
+sandbox.renderBenchSelectSummary();
+eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 'summary lists <= 3 chosen strategy names');
+
+(async () => {
+  await vm.runInContext('runBench()', sandbox);
+  const subCall = benchCalls.find(c => c[0] === 'bench-strategies');
+  truthy(!!subCall && subCall[1] === '' && subCall[2] === 'alt,exp', 'runBench sends selected strategies CSV');
+
+  // Selecting all normalizes to null and omits filter arg
+  sandbox.saveBenchSelection(['default', 'alt', 'exp']);
+  eq(null, sandbox.getEffectiveBenchStrategies(), 'all selected normalizes to null');
+  sandbox.renderBenchSelectSummary();
+  eq('Все доступные (3)', sandbox.$('bench-select-summary').textContent, 'summary displays total when all selected');
+
+  benchCalls.length = 0;
+  await vm.runInContext('runBench()', sandbox);
+  const allCall = benchCalls.find(c => c[0] === 'bench-strategies');
+  truthy(!!allCall && allCall.length === 1, 'runBench sends plain bench-strategies when all selected');
+
+  // Quick selection helpers: Clear all disables Apply; Current selects active strategy
+  vm.runInContext('pendingBenchSet = new Set(["default", "alt"]); benchSelectAll(false);', sandbox);
+  eq(true, sandbox.$('bench-select-apply').disabled, 'apply button disables when 0 strategies checked');
+  vm.runInContext('benchSelectCurrent();', sandbox);
+  eq('alt', [...vm.runInContext('pendingBenchSet', sandbox)].join(','), 'benchSelectCurrent picks only active strategy');
+  eq(false, sandbox.$('bench-select-apply').disabled, 'apply button enables when >= 1 checked');
+
+  // Startup race safety: placeholder strategies (len=1) must not wipe persisted subset
+  sandbox.store.set('nfq_bench_strats', JSON.stringify(['alt', 'exp']));
+  sandbox.loadBenchSelection();
+  vm.runInContext("strategies = [{ name: 'default', kind: 'builtin', mod: false }];", sandbox);
+  eq('alt,exp', (sandbox.getEffectiveBenchStrategies() || []).join(','), 'startup placeholder keeps saved subset intact');
+
+  console.log('\n----------------------------------------\nPASS  ' + pass + ' checks');
+  if (failures.length) {
+    console.error('FAIL  ' + failures.length + ' check(s) failed');
+    process.exit(1);
+  }
+  process.exit(0);
+})().catch(e => {
+  console.error(e);
   process.exit(1);
-}
-process.exit(0);
+});

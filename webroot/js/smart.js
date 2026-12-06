@@ -89,6 +89,7 @@ let smartLoadToken = 0;
 
 async function smartInit(){
   renderSmartSwitch();
+  if(typeof initBenchSelector === 'function') initBenchSelector();
   await smartLoad();
 }
 
