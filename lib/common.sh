@@ -1227,6 +1227,36 @@ resolve_googlevideo_cdn() { # [force]
   return 0
 }
 
+classify_googlevideo_ip() { # <ip> -> google | isp_cache | unknown
+  local ip="$1"
+  case "$ip" in
+    ''|*[!0-9a-fA-F.:]*)
+      printf 'unknown'
+      return 0
+      ;;
+    74.125.*|173.194.*|209.85.*|142.250.*|142.251.*|172.217.*|172.253.*|216.58.*|216.239.*|108.177.*|64.233.*|66.102.*|66.249.*|72.14.*|192.178.*)
+      printf 'google'
+      return 0
+      ;;
+    2a00:1450:*|2607:f8b0:*|2404:6800:*|2800:3f0:*)
+      printf 'google'
+      return 0
+      ;;
+    10.*|127.*|0.*|169.254.*|192.168.*|198.18.*|198.19.*|100.64.*)
+      printf 'unknown'
+      return 0
+      ;;
+    172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
+      printf 'unknown'
+      return 0
+      ;;
+    *)
+      printf 'isp_cache'
+      return 0
+      ;;
+  esac
+}
+
 
 
 kernel_modules() {

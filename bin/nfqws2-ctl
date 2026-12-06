@@ -1256,6 +1256,135 @@ resolve_probe_target() { # <host[/path]> -> resolved target
   printf '%s' "$target"
 }
 
+is_public_ipv4() { # <ip> -> return 0 if valid public IPv4 (excludes Fake-IP / RFC1918 / stubs)
+  local ip="$1"
+  case "$ip" in
+    ''|*[!0-9.]*|*..*|.*|*.) return 1 ;;
+  esac
+  printf '%s\n' "$ip" | awk -F. '
+    NF != 4 { exit 1 }
+    { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i + 0 > 255) exit 1 }
+  ' || return 1
+  case "$ip" in
+    127.*|0.*|10.*|192.168.*|169.254.*|198.18.*|198.19.*|100.64.*|195.82.146.214|82.202.164.12)
+      return 1 ;;
+    172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
+      return 1 ;;
+  esac
+  return 0
+}
+
+extract_doh_ipv4() { # stdin JSON -> first public IPv4
+  local cand
+  for cand in $(tr ',' '\n' | sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p'); do
+    if is_public_ipv4 "$cand"; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_real_ipv4() { # <host> [curl_bin] -> prints first public IPv4 (DoH fallback bypasses Fake-IP)
+  local host
+  local bin="${2:-}"
+  local ip=""
+  local resp=""
+  local to=""
+  host=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's#^[a-z]*://##; s#/.*##; s/:[0-9]*$//')
+  case "$host" in
+    ''|*[!a-z0-9.-]*|-*|*..*) return 1 ;;
+  esac
+
+  ip=$(ping -c 1 -W 2 "$host" 2>/dev/null | sed -n '1s/^PING [^(]*(\([0-9.]*\)).*/\1/p')
+  if is_public_ipv4 "$ip"; then
+    printf '%s' "$ip"
+    return 0
+  fi
+
+  if command -v nslookup >/dev/null 2>&1; then
+    ip=$(nslookup "$host" 2>/dev/null | awk '
+      /^Name:/ { seen = 1; next }
+      seen && /^Address/ {
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit }
+        }
+      }' 2>/dev/null)
+    if is_public_ipv4 "$ip"; then
+      printf '%s' "$ip"
+      return 0
+    fi
+  fi
+
+  [ -n "$bin" ] || return 1
+  command -v timeout >/dev/null 2>&1 && to="timeout 6"
+
+  resp=$($to "$bin" -s -m 4 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  if [ -z "$resp" ]; then
+    resp=$($to "$bin" -s -k -m 4 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  fi
+  if [ -n "$resp" ]; then
+    ip=$(printf '%s\n' "$resp" | extract_doh_ipv4)
+    if [ -n "$ip" ]; then
+      printf '%s' "$ip"
+      return 0
+    fi
+  fi
+
+  resp=$($to "$bin" -s -k -m 4 --connect-timeout 3 --resolve "dns.google:443:8.8.8.8" "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  if [ -n "$resp" ]; then
+    ip=$(printf '%s\n' "$resp" | extract_doh_ipv4)
+    if [ -n "$ip" ]; then
+      printf '%s' "$ip"
+      return 0
+    fi
+  fi
+
+  resp=$($to "$bin" -s -k -m 4 --connect-timeout 3 -H "accept: application/dns-json" "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null)
+  if [ -n "$resp" ]; then
+    ip=$(printf '%s\n' "$resp" | extract_doh_ipv4)
+    if [ -n "$ip" ]; then
+      printf '%s' "$ip"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+probe_ip_vs_sni() { # <host> <kind> <curl_bin> -> prints sni_filter | ip_drop | ""
+  local host="$1"
+  local kind="$2"
+  local bin="$3"
+  local real_ip=""
+  local ctrl_host=""
+  local h
+  local to=""
+  local rc=0
+  [ "$kind" = "curl" ] || return 0
+  real_ip=$(resolve_real_ipv4 "$host" "$bin" 2>/dev/null) || return 0
+  is_public_ipv4 "$real_ip" || return 0
+  command -v timeout >/dev/null 2>&1 && to="timeout 6"
+
+  for h in www.iana.org www.wikipedia.org; do
+    if $to "$bin" -sIk -m 4 --connect-timeout 3 -o /dev/null "https://${h}/" >/dev/null 2>&1; then
+      ctrl_host="$h"
+      break
+    fi
+  done
+  [ -n "$ctrl_host" ] || return 0
+
+  # Test target IP with neutral SNI; -k avoids static-curl CA-bundle failures on Android
+  $to "$bin" -sIk -m 4 --connect-timeout 3 --resolve "${ctrl_host}:443:${real_ip}" -o /dev/null "https://${ctrl_host}/" >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" = "0" ] || [ "$rc" = "60" ]; then
+    printf 'sni_filter'
+  elif [ "$rc" = "28" ] || [ "$rc" = "7" ]; then
+    printf 'ip_drop'
+  fi
+  return 0
+}
+
 is_block_notice() { # <body_file> -> return 0 if block page/stub, 1 otherwise
   local f="$1"
   if [ ! -f "$f" ] || [ ! -s "$f" ]; then return 1; fi
@@ -1660,7 +1789,19 @@ cmd_probe_all_inner() {
         if [ "${r_upper%% *}" = "ok" ]; then
           printf 'TLS_DIFF\t%s\t%s\tsni_case_bypass\tТСПУ фильтрует строковый SNI (открывается в верхнем регистре)\n' "$i" "$h"
         else
-          printf 'TLS_DIFF\t%s\t%s\tboth_blocked\tОба протокола (TLS 1.2 и 1.3) заблокированы\n' "$i" "$h"
+          local disc=""
+          local rsn2="${r2#* }"
+          local rsn3="${r3#* }"
+          case "$rsn2:$rsn3" in
+            *drop*|*timeout*) disc=$(probe_ip_vs_sni "$h" "$kind" "$bin") ;;
+          esac
+          if [ "$disc" = "ip_drop" ]; then
+            printf 'TLS_DIFF\t%s\t%s\tip_drop\tIP-блокировка / IP-дроп (стратегии nfqws2 бессильны, нужен туннель)\n' "$i" "$h"
+          elif [ "$disc" = "sni_filter" ]; then
+            printf 'TLS_DIFF\t%s\t%s\tsni_filter\tSNI-фильтр подтверждён (сервер отвечает с чужим SNI — обход применим)\n' "$i" "$h"
+          else
+            printf 'TLS_DIFF\t%s\t%s\tboth_blocked\tОба протокола (TLS 1.2 и 1.3) заблокированы\n' "$i" "$h"
+          fi
         fi
       fi
 
@@ -2234,11 +2375,39 @@ cmd_domain_check() {
   fi
 
   [ "$kind" = none ] && { echo done; return 0; }
+  local dc_tmp="$STATE_DIR/dc_probe.$$"
+  rm -f "$dc_tmp".* 2>/dev/null
   setup_probe_app_rule
-  trap 'cleanup_probe_app_rule' EXIT
-  trap 'exit 143' INT TERM
-  for k in 1 2 3; do ( printf 'R\t%s\t%s\n' "$k" "$(probe_attempt "$kind" "$bin" "$d")" ) & done
+  trap 'rm -f "$dc_tmp".* 2>/dev/null; cleanup_probe_app_rule' EXIT
+  trap 'rm -f "$dc_tmp".* 2>/dev/null; cleanup_probe_app_rule; exit 143' INT TERM
+  for k in 1 2 3; do (
+    res=$(probe_attempt "$kind" "$bin" "$d")
+    printf '%s\n' "$res" > "$dc_tmp.$k"
+    printf 'R\t%s\t%s\n' "$k" "$res"
+  ) & done
   wait
+  local all_drop=1
+  local seen_res=0
+  local rline
+  for k in 1 2 3; do
+    rline=$(cat "$dc_tmp.$k" 2>/dev/null)
+    [ -n "$rline" ] && seen_res=1
+    case "$rline" in
+      fail\ drop|fail\ timeout) ;;
+      *) all_drop=0 ;;
+    esac
+  done
+  rm -f "$dc_tmp".* 2>/dev/null
+  if [ "$seen_res" = "1" ] && [ "$all_drop" = "1" ] && [ "$kind" = "curl" ]; then
+    local real_ip=""
+    real_ip=$(resolve_real_ipv4 "$d" "$bin" 2>/dev/null) || real_ip=""
+    if [ -n "$real_ip" ] && [ "$real_ip" != "$ip" ]; then
+      printf 'REAL_IP\t%s\n' "$real_ip"
+    fi
+    local disc=""
+    disc=$(probe_ip_vs_sni "$d" "$kind" "$bin")
+    [ -n "$disc" ] && printf 'DISC\t%s\n' "$disc"
+  fi
 # Discord WebSocket is stream-based, skip retry
   [ "$kind" = curl ] && [ "$d" != "gateway.discord.gg" ] && printf 'K\t%s\n' "$(probe_keepalive "$bin" "$d")"
   cleanup_probe_app_rule
@@ -3764,6 +3933,125 @@ cmd_bench_strategies() {
   printf 'BENCH_BEST\t%s\t%s\t%s\t%s\t%s\t%s\n' "$b_name" "$b_ok" "$b_total" "$b_avg" "$b_yt" "$b_dc"
 }
 
+cmd_probe_stability() { # [domain] [duration_sec] -> live windowed stability probe (does not stop nfqws2)
+  local raw="${1:-www.youtube.com}"
+  local dur="${2:-30}"
+  local d
+  local tool
+  local kind
+  local bin
+  local to=""
+  local sleep_sec="${PROBE_STAB_SLEEP:-1}"
+  [ -z "$raw" ] && raw="www.youtube.com"
+  d=$(domain_norm "$raw")
+  case "$d" in
+    ''|*[!a-z0-9.-]*|*..*|-*)
+      echo "Некорректный домен" >&2
+      return 1
+      ;;
+  esac
+  case "$dur" in
+    ''|*[!0-9]*) dur=30 ;;
+  esac
+  [ "$dur" -lt 10 ] && dur=10
+  [ "$dur" -gt 120 ] && dur=120
+  case "$sleep_sec" in
+    ''|*[!0-9]*) sleep_sec=1 ;;
+  esac
+
+  tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
+  printf 'tool\t%s\n' "$kind"
+  if [ "$kind" = "none" ]; then
+    echo "STAB_DONE	no_tool	0	0	0"
+    return 0
+  fi
+  command -v timeout >/dev/null 2>&1 && to="timeout 6"
+
+  mkdir -p "$STATE_DIR"
+  echo "$$" > "$STATE_DIR/probe.pid"
+  setup_probe_app_rule
+  _stab_cleanup() {
+    rm -f "$STATE_DIR/probe.pid"
+    cleanup_probe_app_rule
+  }
+  trap '_stab_cleanup' EXIT
+  trap 'trap - EXIT; _stab_cleanup; exit 130' INT TERM
+
+  local svc_state="stopped"
+  is_running && svc_state="running"
+  printf 'STAB_START\t%s\t%s\t%s\n' "$d" "$dur" "$svc_state"
+
+  local url="https://${d}/generate_204"
+  local sec=1
+  local ok_tot=0
+  local fail_tot=0
+  local first_fail=0
+  local win_ok=0
+  local win_fail=0
+  local win_start=1
+  local out=""
+  local rc=0
+  local code="000"
+  local bytes="0"
+  local ttot="0"
+  local ms=0
+
+  while [ "$sec" -le "$dur" ]; do
+    [ -f "$STATE_DIR/probe.pid" ] || break
+    if [ "$kind" = "curl" ]; then
+      out=$($to "$bin" -s -k -o /dev/null --max-time 4 --connect-timeout 3 \
+        -A 'Mozilla/5.0' -w '%{http_code}\t%{size_download}\t%{time_total}' "$url" 2>/dev/null); rc=$?
+      code=$(printf '%s' "$out" | cut -f1)
+      bytes=$(printf '%s' "$out" | cut -f2)
+      ttot=$(printf '%s' "$out" | cut -f3)
+      case "$code" in ''|*[!0-9]*) code="000" ;; esac
+      case "$bytes" in ''|*[!0-9]*) bytes="0" ;; esac
+      ms=$(awk -v t="${ttot:-0}" 'BEGIN { printf "%d", t * 1000 }' 2>/dev/null || echo 0)
+    else
+      $to "$bin" wget -q -T 4 -O /dev/null --no-check-certificate "$url" >/dev/null 2>&1; rc=$?
+      code=$([ "$rc" = "0" ] && echo "204" || echo "000")
+      bytes="0"
+      ms="0"
+    fi
+
+    if [ "$code" != "000" ] && { [ "$rc" = "0" ] || [ "$code" != "" ]; }; then
+      ok_tot=$((ok_tot + 1))
+      win_ok=$((win_ok + 1))
+      printf 'STAB_TICK\t%s\tok\t%s\t%s\t%s\n' "$sec" "$code" "$bytes" "$ms"
+    else
+      fail_tot=$((fail_tot + 1))
+      win_fail=$((win_fail + 1))
+      [ "$first_fail" -eq 0 ] && first_fail="$sec"
+      printf 'STAB_TICK\t%s\tfail\t%s\t%s\t%s\n' "$sec" "$code" "$bytes" "$ms"
+    fi
+
+    if [ $((sec % 10)) -eq 0 ] || [ "$sec" -eq "$dur" ]; then
+      printf 'STAB_WIN\t%s-%s\t%s\t%s\n' "$win_start" "$sec" "$win_ok" "$win_fail"
+      win_start=$((sec + 1))
+      win_ok=0
+      win_fail=0
+    fi
+
+    sec=$((sec + 1))
+    if [ "$sec" -le "$dur" ] && [ "$sleep_sec" -gt 0 ]; then
+      sleep "$sleep_sec"
+    fi
+  done
+
+  local verdict="clean"
+  if [ "$fail_tot" -gt 0 ]; then
+    if [ "$first_fail" -ge 10 ] && [ "$ok_tot" -gt 0 ]; then
+      verdict="adaptive"
+    else
+      verdict="immediate_fail"
+    fi
+  fi
+  printf 'STAB_DONE\t%s\t%s\t%s\t%s\n' "$verdict" "$ok_tot" "$fail_tot" "$first_fail"
+
+  _stab_cleanup
+  trap - EXIT INT TERM
+}
+
 cmd_probe_dpi() {
   local mode="${1:-all}"
   local target_domain="${2:-}"
@@ -3999,8 +4287,21 @@ reload_after_change() {
 cmd_googlevideo_discovery() {
   local force="${1:-}"
   local cdn
+  local tool
+  local kind
+  local bin
+  local gv_ip=""
+  local gv_kind="unknown"
   cdn=$(resolve_googlevideo_cdn "$force")
   printf 'GOOGLEVIDEO_CDN\t%s\n' "$cdn"
+  tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
+  if [ -n "$cdn" ] && [ "$cdn" != "—" ]; then
+    gv_ip=$(resolve_real_ipv4 "$cdn" "$bin" 2>/dev/null) || gv_ip=""
+    if [ -n "$gv_ip" ]; then
+      gv_kind=$(classify_googlevideo_ip "$gv_ip")
+    fi
+  fi
+  printf 'GOOGLEVIDEO_ORIGIN\t%s\t%s\n' "${gv_ip:-—}" "${gv_kind:-unknown}"
 }
 
 cmd_list_catalogs() {
@@ -4799,6 +5100,7 @@ case "$1" in
   backup-restore-b64) cmd_backup_restore_b64 "$2" ;;
   net-info) cmd_net_info ;;
   probe-dpi) cmd_probe_dpi "${2:-all}" "$3" "$4" ;;
+  probe-stability) cmd_probe_stability "$2" "$3" ;;
   dpi-distance) cmd_dpi_distance ;;
   tgws-update) cmd_tgws_update ;;
   bench-strategies) cmd_bench_strategies "$2" "$3" ;;
@@ -4855,7 +5157,7 @@ EOF
     echo "         list-strategies get-strategy set-strategy strategy-get-b64 strategy-save-b64 strategy-reset" >&2
     echo "         import-add-b64 list-imports get-import-merged-b64 rename-import delete-import" >&2
     echo "         get-list save-list-b64 list-update add-domain clear-auto reset-lists set set-mode list-apps" >&2
-    echo "         get-logs export-logs clear-logs wifi-ssid backup-create backup-list backup-restore backup-restore-b64 probe-dpi probe-cancel net-info dpi-distance bench-strategies check-domain domain-check page-hosts lint lint-lists" >&2
+    echo "         get-logs export-logs clear-logs wifi-ssid backup-create backup-list backup-restore backup-restore-b64 probe-dpi probe-stability probe-cancel net-info dpi-distance bench-strategies check-domain domain-check page-hosts lint lint-lists" >&2
     echo "         smart-status smart-sites smart-export smart-import-b64 smart-learn-once smart-bench smart-apply-variant smart-turbo smart-reset" >&2
     echo "         home-pause net-recheck upload share changelog" >&2
     echo "         current-network list-net-strategies clear-net-strategies googlevideo-discovery tg-affinity" >&2

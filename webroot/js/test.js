@@ -36,6 +36,8 @@ const TLS_DIFF_TEXT = {
   tls12_blocked: 'TLS 1.2 заблокирован ТСПУ, TLS 1.3 доступен',
   both_ok: 'Оба протокола (TLS 1.2 и 1.3) доступны',
   sni_case_bypass: 'ТСПУ фильтрует строковый SNI (открывается в верхнем регистре)',
+  ip_drop: 'IP-блокировка / IP-дроп (стратегии nfqws2 бессильны, нужен туннель)',
+  sni_filter: 'SNI-фильтр подтверждён (сервер отвечает с чужим SNI — обход применим)',
   both_blocked: 'Оба протокола (TLS 1.2 и 1.3) заблокированы'
 };
 
@@ -56,6 +58,7 @@ let lastRecommendation = null;
 let quicStatusResult = null;
 let tlsDiffResult = null;
 let discoveredGoogleVideoCdn = null;
+let discoveredGoogleVideoOrigin = null;
 let testDomainTimer = null;
 
 function cleanDomainInput(val){
@@ -217,6 +220,7 @@ function selectTestTab(tab){
     else if(el.dataset.domHidden){ delete el.dataset.domHidden; el.hidden = false; }
   });
   if($('test-sec-domain')) $('test-sec-domain').hidden = !dom;
+  if(!dom && typeof dcStopStability === 'function' && dcStabRunning) dcStopStability();
   if(dom){
     if($('test-sec-web')) $('test-sec-web').hidden = true;
     if($('test-sec-tcp16')) $('test-sec-tcp16').hidden = true;
@@ -364,7 +368,7 @@ function resetTestResults(){
     if(el){ el.innerHTML = ''; el._html = ''; }
   });
   webResults = {}; tcp16Results = {}; dnsResults = {}; lastRecommendation = null;
-  quicStatusResult = null; tlsDiffResult = null; discoveredGoogleVideoCdn = null;
+  quicStatusResult = null; tlsDiffResult = null; discoveredGoogleVideoCdn = null; discoveredGoogleVideoOrigin = null;
   const recEl = $('test-recommendation');
   if(recEl){ recEl.hidden = true; recEl.innerHTML = ''; }
   const quicEl = $('test-quic-status');
@@ -394,6 +398,13 @@ async function loadGoogleVideoCdn(runToken){
     const r = await ctlx(['googlevideo-discovery']);
     if(testCancelled || (runToken != null && runToken !== testRunToken)) return;
     if(r.code === 0 && r.out){
+      const mOrig = r.out.match(/GOOGLEVIDEO_ORIGIN\t([^\t\r\n]+)\t([^\r\n]+)/);
+      if(mOrig){
+        discoveredGoogleVideoOrigin = {
+          ip: mOrig[1] && mOrig[1] !== '—' ? mOrig[1].trim() : '',
+          kind: (mOrig[2] || 'unknown').trim()
+        };
+      }
       const m = r.out.match(/GOOGLEVIDEO_CDN\t([^\r\n]+)/);
       if(m && m[1] && m[1] !== '—'){
         discoveredGoogleVideoCdn = m[1].trim();
@@ -406,6 +417,8 @@ async function loadGoogleVideoCdn(runToken){
             }
           }
         });
+        renderQuicIndicator();
+      } else if(discoveredGoogleVideoOrigin){
         renderQuicIndicator();
       }
     }
@@ -599,10 +612,11 @@ async function runTestWebView(targetDomain){
 }
 
 /* Result analysis and strategy recommendation */
-function analyzeProbeResults(webRes, tcp16Res, dnsRes){
+function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
   const webKeys = Object.keys(webRes || {});
   const tcpKeys = Object.keys(tcp16Res || {});
   const dnsKeys = Object.keys(dnsRes || {});
+  const tlsObj = tlsDiffRes !== undefined ? (tlsDiffRes || {}) : (typeof tlsDiffResult !== 'undefined' && tlsDiffResult ? tlsDiffResult : {});
 
   if(!webKeys.length && !tcpKeys.length && !dnsKeys.length) return null;
 
@@ -644,6 +658,10 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes){
     if(dnsRes[k].udp === 'fail') dnsUdpBlocked++;
   });
 
+  const tlsVerdicts = Object.values(tlsObj).map(x => x && x.verdict).filter(Boolean);
+  const hasIpDrop = tlsVerdicts.includes('ip_drop');
+  const hasSniFilter = tlsVerdicts.includes('sni_filter');
+
   const failWeb = totalWeb - okWeb;
   const isClean = (failWeb === 0 && tcp16Detected === 0);
 
@@ -651,6 +669,7 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes){
   let altStrategies = ['alt4_mod', 'alt11'];
   let summaryTitle = '';
   let reason = '';
+  let ipDrop = false;
 
   if(isClean){
     const cur = (typeof currentStrategy !== 'undefined' && currentStrategy) ? currentStrategy : 'default';
@@ -680,6 +699,12 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes){
     altStrategies = ['anti_throttle', 'universal_v12'];
     summaryTitle = t('Обнаружен активный сброс (TLS RST)');
     reason = t('DPI инжектирует пакеты TCP RST и глушит сессии. Рекомендуется отправка фейкового ClientHello или Anti-Throttle (rst_flood).');
+  } else if(dropCount > 0 && hasIpDrop && !hasSniFilter){
+    ipDrop = true;
+    strategy = '';
+    altStrategies = [];
+    summaryTitle = t('Обнаружена IP-блокировка (IP-дроп)');
+    reason = t('Удалённый IP не отвечает даже при подстановке нейтрального SNI (контрольное соединение работает). Пакетные стратегии nfqws2 при адресной блокировке не помогают — используйте VPN или туннель.');
   } else if(dropCount > 0){
     strategy = 'alt11';
     altStrategies = ['anti_throttle', 'universal_v12'];
@@ -704,6 +729,7 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes){
     reason,
     dnsWarning,
     isClean,
+    ipDrop,
     stats: { totalWeb, okWeb, failWeb, tcp16Detected, tcp16Clean, dnsHijacked }
   };
 }
@@ -721,8 +747,8 @@ function renderRecommendation(){
   el.hidden = false;
 
   const cur = (typeof currentStrategy !== 'undefined' && currentStrategy) ? currentStrategy : 'default';
-  const isCurrent = cur === rec.strategy;
-  const stratTitle = typeof strategyName === 'function' ? strategyName(rec.strategy) : rec.strategy;
+  const isCurrent = rec.strategy && cur === rec.strategy;
+  const stratTitle = rec.strategy ? (typeof strategyName === 'function' ? strategyName(rec.strategy) : rec.strategy) : '';
 
   let html = '<div class="subhead-row" style="margin-top:0;">' +
     '<span class="subhead plain">' + esc(t('Автоподбор стратегии')) + '</span>' +
@@ -734,11 +760,13 @@ function renderRecommendation(){
     html += '<div class="helper err" style="margin-top:8px;">' + icon('warn', 's16') + ' ' + esc(rec.dnsWarning) + '</div>';
   }
 
-  html += '<div class="row" style="margin-top:12px; flex-wrap:wrap; gap:8px;">' +
-    '<button class="btn with-icon state ' + (isCurrent ? 'tonal' : '') + '" onclick="applyRecommendedStrategy(' + jsArg(rec.strategy) + ')"' + (isCurrent ? ' disabled' : '') + '>' +
+  html += '<div class="row" style="margin-top:12px; flex-wrap:wrap; gap:8px;">';
+  if(rec.strategy){
+    html += '<button class="btn with-icon state ' + (isCurrent ? 'tonal' : '') + '" onclick="applyRecommendedStrategy(' + jsArg(rec.strategy) + ')"' + (isCurrent ? ' disabled' : '') + '>' +
       icon(isCurrent ? 'check' : 'tune', 's18') +
       '<span>' + (isCurrent ? esc(t('Стратегия «{0}» уже действует', stratTitle)) : esc(t('Применить «{0}»', stratTitle))) + '</span>' +
     '</button>';
+  }
 
   if(rec.altStrategies && rec.altStrategies.length > 0){
     rec.altStrategies.forEach(altName => {
@@ -790,12 +818,16 @@ function renderQuicIndicator(){
   });
 
   let tlsDiffSummary = '';
-  let isCaseBypass = false;
+  let isInfoTls = false;
+  let hasIpDrop = false;
   tlsKeys.forEach(k => {
     const v = tlsDiffResult[k].verdict;
-    if(v === 'tls13_blocked' || v === 'tls12_blocked' || v === 'both_blocked' || v === 'sni_case_bypass'){
-      tlsDiffSummary = TLS_DIFF_TEXT[v] ? t(TLS_DIFF_TEXT[v]) : t(tlsDiffResult[k].desc);
-      if(v === 'sni_case_bypass') isCaseBypass = true;
+    if(v === 'ip_drop') hasIpDrop = true;
+    if(v === 'tls13_blocked' || v === 'tls12_blocked' || v === 'both_blocked' || v === 'sni_case_bypass' || v === 'ip_drop' || v === 'sni_filter'){
+      if(!hasIpDrop || v === 'ip_drop'){
+        tlsDiffSummary = TLS_DIFF_TEXT[v] ? t(TLS_DIFF_TEXT[v]) : t(tlsDiffResult[k].desc);
+        isInfoTls = (v === 'sni_case_bypass' || v === 'sni_filter');
+      }
     }
   });
 
@@ -821,11 +853,18 @@ function renderQuicIndicator(){
   }
 
   if(tlsDiffSummary){
-    html += '<div class="helper ' + (isCaseBypass ? 'info' : 'err') + '" style="margin-top:8px;">' + icon(isCaseBypass ? 'info' : 'warn', 's16') + ' ' + esc(tlsDiffSummary) + '</div>';
+    html += '<div class="helper ' + (isInfoTls ? 'info' : 'err') + '" style="margin-top:8px;">' + icon(isInfoTls ? 'info' : 'warn', 's16') + ' ' + esc(tlsDiffSummary) + '</div>';
   }
 
   if(discoveredGoogleVideoCdn){
     html += '<div class="helper" style="margin-top:8px;">' + icon('play', 's16') + ' ' + esc(t('Региональный CDN YouTube / GoogleVideo: {0}', discoveredGoogleVideoCdn)) + '</div>';
+    if(discoveredGoogleVideoOrigin && discoveredGoogleVideoOrigin.kind === 'isp_cache'){
+      html += '<div class="helper warn" style="margin-top:4px;">' + icon('warn', 's16') + ' ' +
+        esc(t('Кэш провайдера GGC ({0}) — может открываться без обхода и не показателен для сложных узлов Google', discoveredGoogleVideoOrigin.ip || '?')) + '</div>';
+    } else if(discoveredGoogleVideoOrigin && discoveredGoogleVideoOrigin.kind === 'google' && discoveredGoogleVideoOrigin.ip){
+      html += '<div class="helper info" style="margin-top:4px;">' + icon('info', 's16') + ' ' +
+        esc(t('Собственный узел Google CDN ({0})', discoveredGoogleVideoOrigin.ip)) + '</div>';
+    }
   }
 
   el.innerHTML = html;
@@ -841,7 +880,7 @@ function copyTestReport(){
   if(rec){
     rep += `#### ${t('Анализ и автоподбор стратегии')}:\n`;
     rep += `- ${t('Вердикт')}: ${rec.title}\n`;
-    rep += `- ${t('Рекомендованная стратегия')}: ${rec.strategy}\n`;
+    if(rec.strategy) rep += `- ${t('Рекомендованная стратегия')}: ${rec.strategy}\n`;
     rep += `- ${t('Обоснование')}: ${rec.reason}\n`;
     if(rec.dnsWarning) rep += `- DNS: ${rec.dnsWarning}\n`;
     rep += '\n';
@@ -875,7 +914,10 @@ function copyTestReport(){
   if(discoveredGoogleVideoCdn || (quicStatusResult && Object.keys(quicStatusResult).length > 0) || (tlsDiffResult && Object.keys(tlsDiffResult).length > 0)){
     rep += `#### ${t('QUIC и региональные CDN')}:\n`;
     if(discoveredGoogleVideoCdn){
-      rep += `- YouTube / GoogleVideo CDN: ${discoveredGoogleVideoCdn}\n`;
+      const origTxt = discoveredGoogleVideoOrigin && discoveredGoogleVideoOrigin.kind && discoveredGoogleVideoOrigin.kind !== 'unknown'
+        ? ` (${discoveredGoogleVideoOrigin.kind}${discoveredGoogleVideoOrigin.ip ? ' · ' + discoveredGoogleVideoOrigin.ip : ''})`
+        : '';
+      rep += `- YouTube / GoogleVideo CDN: ${discoveredGoogleVideoCdn}${origTxt}\n`;
     }
     if(quicStatusResult){
       for(const h of Object.keys(quicStatusResult)){
@@ -909,13 +951,16 @@ let dcPageHostsRunning = false;
 async function runDomainCheck(){
   const q = $('dc-q').value.trim();
   if(!q || dcRunning) return;
+  if(dcStabRunning) await dcStopStability();
   dcRunning = true;
   $('dc-go').disabled = true;
   $('dc-q').blur();
   dcPageHosts = [];
   dcPageHostsRunning = false;
+  dcStabState = null;
+  if($('dc-stab-box')){ $('dc-stab-box').hidden = true; $('dc-stab-box').innerHTML = ''; }
   if($('dc-hosts-box')){ $('dc-hosts-box').hidden = true; $('dc-hosts-box').innerHTML = ''; }
-  const st = {mode: '', lists: [], ip: '', tries: [], keep: ''};
+  const st = {mode: '', lists: [], ip: '', realIp: '', disc: '', tries: [], keep: ''};
   const paint = done => setHTML('dc-res', dcRender(q, st, done), false);
   paint(false);
   const r = await ctlx(['domain-check', q], 60000, line => {
@@ -923,6 +968,8 @@ async function runDomainCheck(){
     if(p[0] === 'MODE') st.mode = p[1];
     else if(p[0] === 'LIST') st.lists.push({file: p[1], role: p[2], entry: p[3]});
     else if(p[0] === 'IP') st.ip = p[1];
+    else if(p[0] === 'REAL_IP') st.realIp = p[1];
+    else if(p[0] === 'DISC') st.disc = p[1];
     else if(p[0] === 'R'){ const [ok, v] = (p[2] || '').split(' '); st.tries.push({ok: ok === 'ok', v}); }
     else if(p[0] === 'K') st.keep = p[1];
     else return;
@@ -952,6 +999,7 @@ function dcRender(q, st, done){
     ? st.lists.map(l => l.file + ' — ' + l.entry + ' (' + t(DC_ROLE[l.role] || l.role) + ')').join('\n')
     : t('Ни в одном списке')));
   if(st.ip) rows.push(dcRow('globe', t('IP-адрес'), st.ip));
+  if(st.realIp) rows.push(dcRow('globe', t('Реальный IP (DoH)'), t('{0} (системный DNS вернул {1})', st.realIp, st.ip || '—')));
   const n = st.tries.length, ok = st.tries.filter(x => x.ok);
   if(n || !done){
     let sub;
@@ -960,6 +1008,11 @@ function dcRender(q, st, done){
     else sub = t('Не открылся: {0}', [...new Set(st.tries.map(x => t(PROBE_REASON[x.v] || PROBE_REASON.other)))].join(', '));
     rows.push(dcRow('test', t('Доступность через обход'), sub, n && !done ? '' : (n ? (ok.length === n ? 'ok' : ok.length ? 'warn' : 'bad') : '')));
   } else if(done) rows.push(dcRow('test', t('Доступность через обход'), t('Нет curl или wget — открыть сайт с устройства нечем')));
+  if(st.disc === 'ip_drop'){
+    rows.push(dcRow('warn', t('Дискриминатор маршрута'), t('IP-блокировка: сервер не отвечает даже с нейтральным SNI — стратегии nfqws2 здесь бессильны, нужен VPN/туннель'), 'bad'));
+  } else if(st.disc === 'sni_filter'){
+    rows.push(dcRow('shield', t('Дискриминатор маршрута'), t('SNI-фильтр: канал к IP открыт, обход стратегиями nfqws2 применим'), 'ok'));
+  }
   // Second request over same keep-alive connection (browser/app behavior)
   if(st.keep === 'ok') rows.push(dcRow('refresh', t('Повторный запрос'), t('Проходит по тому же соединению'), 'ok'));
   else if(st.keep === 'stall') rows.push(dcRow('refresh', t('Повторный запрос'),
@@ -972,11 +1025,191 @@ function dcRender(q, st, done){
       acts.push('<button class="btn tonal with-icon state" onclick="dcAddUser(' + jsArg(q) + ')">' + icon('add', 's18') + '<span>' + esc(t('Добавить в user.list')) + '</span></button>');
     if(st.lists.length)
       acts.push('<button class="btn text state" aria-haspopup="menu" onclick="dcPickList(this)">' + esc(t('Открыть список')) + '</button>');
+    acts.push('<button class="btn tonal with-icon state" id="dc-stab-btn" onclick="dcToggleStability(' + jsArg(q) + ')">' + icon('test', 's18') + '<span>' + esc(t('Проба стабильности (30 с)')) + '</span></button>');
     acts.push('<button class="btn text with-icon state" onclick="dcDiscoverPageHosts(' + jsArg(q) + ')">' + icon('globe', 's18') + '<span>' + esc(t('Ресурсы страницы')) + '</span></button>');
     dcLast = st;
     if(acts.length) out.push('<div class="row" style="flex-wrap:wrap; gap:8px;">' + acts.join('') + '</div>');
   }
   return out.join('');
+}
+
+let dcStabRunning = false;
+let dcStabToken = 0;
+let dcStabState = null;
+
+function parseStabilityLine(st, line){
+  if(!st || !line) return;
+  const p = line.split('\t');
+  if(p[0] === 'STAB_START'){
+    st.domain = p[1] || st.domain;
+    st.duration = +p[2] || st.duration || 30;
+    st.svc = p[3] || '';
+  } else if(p[0] === 'STAB_TICK'){
+    const sec = +p[1] || (st.ticks + 1);
+    const isOk = p[2] === 'ok';
+    st.ticks = sec;
+    if(isOk) st.ok++;
+    else {
+      st.fail++;
+      if(!st.firstFail) st.firstFail = sec;
+    }
+  } else if(p[0] === 'STAB_WIN'){
+    st.windows.push({ label: p[1], ok: +p[2] || 0, fail: +p[3] || 0 });
+  } else if(p[0] === 'STAB_DONE'){
+    st.done = true;
+    st.verdict = p[1] || 'clean';
+    st.ok = +p[2] || st.ok;
+    st.fail = +p[3] || st.fail;
+    st.firstFail = +p[4] || st.firstFail;
+  }
+}
+
+async function dcStopStability(){
+  if(!dcStabRunning) return;
+  dcStabRunning = false;
+  dcStabToken++;
+  await ctlx(['probe-cancel']);
+  if(dcStabState){
+    dcStabState.stopped = true;
+    dcStabState.done = true;
+    dcRenderStability();
+  }
+  const btn = $('dc-stab-btn');
+  if(btn){
+    btn.classList.remove('danger');
+    btn.classList.add('tonal');
+    btn.innerHTML = icon('test', 's18') + '<span>' + esc(t('Проба стабильности (30 с)')) + '</span>';
+  }
+}
+
+async function dcToggleStability(q){
+  if(dcStabRunning){
+    await dcStopStability();
+    return;
+  }
+  const dom = cleanDomainInput(q || ($('dc-q') ? $('dc-q').value : ''));
+  if(!dom) return;
+  dcStabRunning = true;
+  const tok = ++dcStabToken;
+  dcStabState = { domain: dom, duration: 30, svc: S.running ? 'running' : 'stopped', ticks: 0, ok: 0, fail: 0, firstFail: 0, windows: [], verdict: '', done: false, stopped: false };
+  const btn = $('dc-stab-btn');
+  if(btn){
+    btn.classList.remove('tonal');
+    btn.classList.add('danger');
+    btn.innerHTML = icon('stop', 's18') + '<span>' + esc(t('Остановить')) + '</span>';
+  }
+  dcRenderStability();
+
+  try {
+    await ctlx(['probe-stability', dom, '30'], 180000, line => {
+      if(tok !== dcStabToken || !dcStabState) return;
+      parseStabilityLine(dcStabState, line);
+      dcRenderStability();
+    });
+  } finally {
+    if(tok === dcStabToken){
+      dcStabRunning = false;
+      if(dcStabState && !dcStabState.done){
+        dcStabState.done = true;
+        if(!dcStabState.verdict) dcStabState.verdict = dcStabState.fail === 0 ? 'clean' : (dcStabState.firstFail >= 10 && dcStabState.ok > 0 ? 'adaptive' : 'immediate_fail');
+      }
+      const b2 = $('dc-stab-btn');
+      if(b2){
+        b2.classList.remove('danger');
+        b2.classList.add('tonal');
+        b2.innerHTML = icon('test', 's18') + '<span>' + esc(t('Проба стабильности (30 с)')) + '</span>';
+      }
+      dcRenderStability();
+    }
+  }
+}
+
+function dcRenderStability(){
+  const el = $('dc-stab-box');
+  if(!el || !dcStabState){
+    if(el){ el.hidden = true; el.innerHTML = ''; }
+    return;
+  }
+  const st = dcStabState;
+  el.hidden = false;
+
+  let badgeClass = 'info';
+  let badgeText = t('{0}/{1} с', st.ticks, st.duration);
+  let descText = '';
+  if(st.stopped){
+    badgeClass = 'warn';
+    badgeText = t('Остановлено');
+    descText = t('Проверка стабильности прервана ({0}/{1} проверок).', st.ok, st.ok + st.fail);
+  } else if(!st.done){
+    badgeClass = 'info';
+    badgeText = t('{0}/{1} с', st.ticks, st.duration);
+    descText = st.svc === 'running'
+      ? t('Измеряем устойчивость канала при активном обходе: {0} ОК, {1} сбоев.', st.ok, st.fail)
+      : t('Измеряем устойчивость прямого канала (обход остановлен): {0} ОК, {1} сбоев.', st.ok, st.fail);
+  } else if(st.verdict === 'no_tool'){
+    badgeClass = 'warn';
+    badgeText = t('Недоступно');
+    descText = t('На устройстве нет curl или wget для выполнения пробы стабильности.');
+  } else if(st.verdict === 'clean'){
+    badgeClass = 'ok';
+    badgeText = t('Стабильно ({0}/{1})', st.ok, st.ok + st.fail);
+    descText = t('Все соединения прошли — признаков адаптивной деградации не обнаружено.');
+  } else if(st.verdict === 'adaptive'){
+    badgeClass = 'warn';
+    badgeText = t('Адаптивный ТСПУ');
+    descText = t('Первые секунды соединения проходили, затем начались отказы (с {0}-й с). Рекомендуются стратегии с circular и payload=all.', st.firstFail);
+  } else {
+    badgeClass = 'bad';
+    badgeText = t('Сбой ({0}/{1})', st.ok, st.ok + st.fail);
+    descText = t('Отказы начались с {0}-й секунды — текущая стратегия не подходит или домен заблокирован жёстко.', st.firstFail || 1);
+  }
+
+  let html = '<div class="card outlined">' +
+    '<div class="subhead-row" style="margin-top:0;">' +
+      '<span class="subhead plain">' + esc(t('Проба стабильности')) + ' · <span class="li-mono">' + esc(st.domain) + '</span></span>' +
+      '<span class="pill tonal badge ' + badgeClass + '">' +
+        (!st.done && !st.stopped ? '<span class="spinner" style="width:12px;height:12px;margin-right:6px;"></span>' : '') +
+        esc(badgeText) +
+      '</span>' +
+    '</div>' +
+    '<div class="t-body-medium">' + esc(descText) + '</div>';
+
+  if(st.windows && st.windows.length){
+    html += '<div class="chips" style="margin-top:10px;">' +
+      st.windows.map(w => {
+        const wCls = w.fail === 0 ? 'ok' : (w.ok > 0 ? 'warn' : 'bad');
+        return '<span class="pill tonal ' + wCls + '">' + esc(t('{0}с: {1}/{2}', w.label, w.ok, w.ok + w.fail)) + '</span>';
+      }).join('') +
+    '</div>';
+  }
+
+  if(st.done && !st.stopped && st.verdict === 'adaptive'){
+    html += '<div class="row" style="margin-top:12px; flex-wrap:wrap; gap:8px;">' +
+      '<button type="button" class="btn tonal sm with-icon state" onclick="dcOpenAdaptiveBench()">' +
+        icon('tune', 's16') + '<span>' + esc(t('Выбрать адаптивные стратегии для теста')) + '</span>' +
+      '</button>' +
+    '</div>';
+  }
+
+  html += '</div>';
+  el.innerHTML = html;
+}
+
+function dcOpenAdaptiveBench(){
+  if(typeof getAvailableBenchNames === 'function' && typeof saveBenchSelection === 'function'){
+    const avail = getAvailableBenchNames();
+    const adaptivePool = ['smart', 'circular', 'circular1', 'MartinBacker', 'Uvvi2', 'eduncey', 'exp5', 'youtube_ws', 'youtube_ws2'];
+    const picked = avail.filter(n => adaptivePool.includes(n));
+    if(picked.length){
+      saveBenchSelection(picked);
+      if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
+    }
+  }
+  navigate('smart');
+  setTimeout(() => {
+    const el = $('bench-block');
+    if(el) el.scrollIntoView({ behavior: 'smooth' });
+  }, 150);
 }
 function dcRow(ic, title, sub, status){
   const sic = {ok: 'check', warn: 'warn', bad: 'error'}[status];

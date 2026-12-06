@@ -1156,4 +1156,124 @@ ctl probe-cancel >/dev/null 2>&1
 assert_rc 0 "$ctl_rc" "probe-cancel succeeds"
 assert_no_file "$STATE_DIR/probe_app_rule" "probe-cancel cleans persisted probe_app_rule state"
 
+section "TSPU diagnostics: DoH IP resolution, SNI vs IP-drop, GGC origin, probe-stability"
+
+# Extract resolve/discriminator helpers without executing main case
+awk '/^is_public_ipv4\(\)/,/^is_block_notice\(\)/' "$MODDIR/bin/nfqws2-ctl" | sed '/^is_block_notice\(\)/d' > "$SANDBOX/disc_helpers.sh"
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+echo "PING host (198.18.0.5) 56(84) bytes of data."
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in
+  *dns.google/resolve*)
+    echo '{"Status":0,"Answer":[{"name":"blocked.example.","type":1,"data":"104.21.5.7"}]}'
+    exit 0 ;;
+  *www.iana.org:443:104.21.5.7*)
+    [ -f "$MOCK_DIR/force_ipdrop" ] && exit 28
+    exit 60 ;;
+  *https://www.iana.org/*)
+    exit 0 ;;
+esac
+exit 0
+X
+chmod 0755 "$MOCKBIN/ping" "$MOCKBIN/curl"
+
+# 1. resolve_real_ipv4 bypasses Fake-IP 198.18.0.5 via DoH
+rip=$(sh -c '. "$0"; resolve_real_ipv4 blocked.example "$1"' "$SANDBOX/disc_helpers.sh" "$MOCKBIN/curl")
+assert_eq "104.21.5.7" "$rip" "resolve_real_ipv4 ignores Fake-IP and extracts DoH IPv4"
+assert_rc 1 "$(sh -c '. "$0"; is_public_ipv4 195.82.146.214' "$SANDBOX/disc_helpers.sh"; echo $?)" "RKN stub IP is rejected"
+assert_rc 1 "$(sh -c '. "$0"; is_public_ipv4 198.19.1.1' "$SANDBOX/disc_helpers.sh"; echo $?)" "Fake-IP 198.19.x is rejected"
+
+# 2. probe_ip_vs_sni detects sni_filter (curl rc 60) vs ip_drop (curl rc 28)
+rm -f "$MOCK_DIR/force_ipdrop"
+d_sni=$(sh -c '. "$0"; probe_ip_vs_sni blocked.example curl "$1"' "$SANDBOX/disc_helpers.sh" "$MOCKBIN/curl")
+assert_eq "sni_filter" "$d_sni" "probe_ip_vs_sni identifies sni_filter when neutral SNI answers rc=60"
+touch "$MOCK_DIR/force_ipdrop"
+d_ip=$(sh -c '. "$0"; probe_ip_vs_sni blocked.example curl "$1"' "$SANDBOX/disc_helpers.sh" "$MOCKBIN/curl")
+assert_eq "ip_drop" "$d_ip" "probe_ip_vs_sni identifies ip_drop when neutral SNI times out while control is open"
+
+# 3. domain-check integrates REAL_IP + DISC on all-drop failure
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in
+  *dns.google/resolve*)
+    echo '{"Status":0,"Answer":[{"name":"blocked.example.","type":1,"data":"104.21.5.7"}]}'
+    exit 0 ;;
+  *www.iana.org:443:104.21.5.7*)
+    exit 28 ;;
+  *https://www.iana.org/*)
+    exit 0 ;;
+  *)
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://blocked.example/\nHTTP_CODE:000\nSSL connection timeout'
+    exit 28 ;;
+esac
+X
+chmod 0755 "$MOCKBIN/curl"
+ctl domain-check blocked.example
+assert_rc 0 "$ctl_rc" "domain-check succeeds even when host drops"
+assert_contains "$ctl_out" "$(printf 'REAL_IP\t104.21.5.7')" "domain-check reports real DoH IP alongside Fake-IP"
+assert_contains "$ctl_out" "$(printf 'DISC\tip_drop')" "domain-check emits DISC ip_drop when neutral SNI times out"
+
+# 4. googlevideo-discovery emits GOOGLEVIDEO_ORIGIN (google vs isp_cache)
+printf 'rr1---sn-h0jelne7.googlevideo.com\n' > "$GOOGLEVIDEO_CACHE_FILE"
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+if [ -f "$MOCK_DIR/gv_cache" ]; then
+  echo "PING rr1 (93.184.216.34) 56(84) bytes of data."
+else
+  echo "PING rr1 (142.250.74.14) 56(84) bytes of data."
+fi
+X
+chmod 0755 "$MOCKBIN/ping"
+rm -f "$MOCK_DIR/gv_cache"
+ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_CDN\trr1---sn-h0jelne7.googlevideo.com')" "GOOGLEVIDEO_CDN line stays unchanged"
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_ORIGIN\t142.250.74.14\tgoogle')" "Google ASN prefix classifies as google"
+touch "$MOCK_DIR/gv_cache"
+ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_ORIGIN\t93.184.216.34\tisp_cache')" "Non-Google CDN IP classifies as isp_cache"
+rm -f "$MOCK_DIR/gv_cache" "$GOOGLEVIDEO_CACHE_FILE"
+
+# 5. probe-stability: domain rejection, clean run, adaptive degradation run
+ctl probe-stability 'bad host!' 10
+assert_rc 1 "$ctl_rc" "probe-stability rejects malformed domain"
+assert_no_file "$STATE_DIR/probe.pid" "probe-stability leaves no pidfile on invalid domain"
+
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+n=$(cat "$MOCK_DIR/stab.n" 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s\n' "$n" > "$MOCK_DIR/stab.n"
+if [ -f "$MOCK_DIR/stab_adapt" ] && [ "$n" -gt 12 ]; then
+  printf '000\t0\t3.500\n'
+  exit 28
+fi
+printf '204\t0\t0.025\n'
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+
+rm -f "$MOCK_DIR/stab.n" "$MOCK_DIR/stab_adapt"
+PROBE_STAB_SLEEP=0 ctl probe-stability youtube.com 30
+assert_rc 0 "$ctl_rc" "probe-stability clean 30s run exits 0"
+assert_contains "$ctl_out" "$(printf 'STAB_WIN\t1-10\t10\t0')" "first 10s window records 10/0"
+assert_contains "$ctl_out" "$(printf 'STAB_WIN\t21-30\t10\t0')" "third 10s window records 10/0"
+assert_contains "$ctl_out" "$(printf 'STAB_DONE\tclean\t30\t0\t0')" "all-ok run produces clean verdict"
+assert_no_file "$STATE_DIR/probe.pid" "probe.pid is cleaned after completion"
+
+rm -f "$MOCK_DIR/stab.n"
+touch "$MOCK_DIR/stab_adapt"
+PROBE_STAB_SLEEP=0 ctl probe-stability youtube.com 30
+assert_rc 0 "$ctl_rc" "probe-stability adaptive 30s run exits 0"
+assert_contains "$ctl_out" "$(printf 'STAB_WIN\t1-10\t10\t0')" "adaptive window 1 stays clean"
+assert_contains "$ctl_out" "$(printf 'STAB_WIN\t11-20\t2\t8')" "adaptive window 2 catches degradation from tick 13"
+assert_contains "$ctl_out" "$(printf 'STAB_DONE\tadaptive\t12\t18\t13')" "adaptive verdict pinpoints first fail at 13s"
+assert_no_file "$STATE_DIR/probe.pid" "probe.pid cleaned on adaptive verdict"
+
+rm -f "$MOCK_DIR/stab.n" "$MOCK_DIR/stab_adapt" "$MOCK_DIR/force_ipdrop"
+cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
+rm -f "$MOCKBIN/ping"
+
 harness_finish

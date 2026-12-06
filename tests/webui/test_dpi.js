@@ -356,6 +356,55 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
   vm.runInContext("strategies = [{ name: 'default', kind: 'builtin', mod: false }];", sandbox);
   eq('alt,exp', (sandbox.getEffectiveBenchStrategies() || []).join(','), 'startup placeholder keeps saved subset intact');
 
+  // ── 7. TSPU diagnostics: IP-drop, GGC ISP cache, stability parser ──────
+  sect('TSPU diagnostics (IP-drop, GGC origin, stability parser)');
+
+  const recIpDrop = sandbox.analyzeProbeResults(
+    { 0: { host: 'instagram.com', list: [{ ok: false, reason: 'drop' }, { ok: false, reason: 'drop' }] } },
+    {},
+    {},
+    { 'instagram.com': { verdict: 'ip_drop', desc: 'ip_drop' } }
+  );
+  truthy(recIpDrop && recIpDrop.ipDrop === true && recIpDrop.strategy === '', 'IP-drop avoids recommending packet desync strategy');
+  truthy(recIpDrop.title.includes('IP-блокировка'), 'IP-drop verdict title clearly states IP block');
+
+  const recSniDisc = sandbox.analyzeProbeResults(
+    { 0: { host: 'discord.com', list: [{ ok: false, reason: 'drop' }] } },
+    {},
+    {},
+    { 'discord.com': { verdict: 'sni_filter', desc: 'sni_filter' } }
+  );
+  eq('alt11', recSniDisc.strategy, 'confirmed SNI-filter preserves alt11 bypass recommendation');
+
+  let quicBoxHtml = '';
+  sandbox.$ = id => id === 'test-quic-status'
+    ? { get innerHTML() { return quicBoxHtml; }, set innerHTML(h) { quicBoxHtml = h; }, hidden: false }
+    : (_elsCache[id] = _elsCache[id] || { textContent: '', innerHTML: '', hidden: false, disabled: false, dataset: {}, attrs: {}, setAttribute: function(k, v){ this.attrs[k] = String(v); }, querySelectorAll: () => [], querySelector: () => null, classList: { toggle: () => {}, add: () => {}, remove: () => {} }, insertAdjacentHTML: () => {} });
+  var _elsCache = {};
+  vm.runInContext("discoveredGoogleVideoCdn = 'rr5---sn-cache.googlevideo.com'; discoveredGoogleVideoOrigin = { ip: '93.184.216.34', kind: 'isp_cache' }; renderQuicIndicator();", sandbox);
+  truthy(quicBoxHtml.includes('Кэш провайдера GGC (93.184.216.34)'), 'renderQuicIndicator flags ISP GGC cache IP');
+
+  copiedText = '';
+  sandbox.copyTestReport();
+  truthy(copiedText.includes('(isp_cache · 93.184.216.34)'), 'copyTestReport includes GGC origin classification');
+
+  vm.runInContext("dcStabState = { domain: 'youtube.com', duration: 30, svc: 'running', ticks: 0, ok: 0, fail: 0, firstFail: 0, windows: [], verdict: '', done: false, stopped: false };", sandbox);
+  ['STAB_START\tyoutube.com\t30\trunning',
+   'STAB_TICK\t1\tok\t204\t0\t18',
+   'STAB_TICK\t13\tfail\t000\t0\t4000',
+   'STAB_WIN\t1-10\t10\t0',
+   'STAB_WIN\t11-20\t2\t8',
+   'STAB_WIN\t21-30\t0\t10',
+   'STAB_DONE\tadaptive\t12\t18\t13'
+  ].forEach(line => sandbox.parseStabilityLine(vm.runInContext('dcStabState', sandbox), line));
+  const stabObj = vm.runInContext('dcStabState', sandbox);
+  eq('adaptive', stabObj.verdict, 'parseStabilityLine records adaptive verdict');
+  eq(13, stabObj.firstFail, 'parseStabilityLine tracks first failure second');
+  eq(3, stabObj.windows.length, 'parseStabilityLine accumulates 10s windows');
+  vm.runInContext('$ = id => (_els[id] = _els[id] || { textContent: "", innerHTML: "", hidden: false, disabled: false, dataset: {}, attrs: {}, setAttribute: function(){}, querySelectorAll: () => [], querySelector: () => null, classList: { toggle: () => {}, add: () => {}, remove: () => {} }, insertAdjacentHTML: () => {} }); dcRenderStability();', sandbox);
+  const stabHtml = vm.runInContext('(_els["dc-stab-box"] || {}).innerHTML || ""', sandbox);
+  truthy(stabHtml.includes('Адаптивный ТСПУ') && stabHtml.includes('dcOpenAdaptiveBench'), 'dcRenderStability renders adaptive warning and bench shortcut');
+
   console.log('\n----------------------------------------\nPASS  ' + pass + ' checks');
   if (failures.length) {
     console.error('FAIL  ' + failures.length + ' check(s) failed');

@@ -617,6 +617,77 @@ const VIEWPORTS = [
     await ctx.close();
   }
 
+  // ── domain check discriminator & stability probe layout ─────────────────
+  {
+    sect('domain discriminator and stability probe layout');
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 800 } });
+    await ctx.addInitScript(STUB);
+    await ctx.addInitScript(`(function(){
+      var base = window.ksu.exec;
+      window.ksu.exec = function(cmd, opts, cb){
+        var id = typeof cb === 'string' ? cb : opts;
+        if (cmd.indexOf('domain-check') >= 0) {
+          var out = [
+            'MODE\\tauto',
+            'IP\\t198.18.0.5',
+            'REAL_IP\\t104.21.5.7',
+            'R\\t1\\tfail drop',
+            'R\\t2\\tfail drop',
+            'R\\t3\\tfail drop',
+            'DISC\\tip_drop',
+            'K\\tskip',
+            'done'
+          ].join('\\n');
+          setTimeout(function(){ if (window[id]) window[id](0, out, ''); }, 0);
+          return 'job';
+        }
+        if (cmd.indexOf('probe-stability') >= 0) {
+          var stab = [
+            'tool\\tcurl',
+            'STAB_START\\tyoutube.com\\t30\\trunning',
+            'STAB_WIN\\t1-10\\t10\\t0',
+            'STAB_WIN\\t11-20\\t2\\t8',
+            'STAB_WIN\\t21-30\\t0\\t10',
+            'STAB_DONE\\tadaptive\\t12\\t18\\t13'
+          ].join('\\n');
+          setTimeout(function(){ if (window[id]) window[id](0, stab, ''); }, 0);
+          return 'job';
+        }
+        return base.apply(this, arguments);
+      };
+    })();`);
+    const page = await ctx.newPage();
+    const pageErrors = [];
+    page.on('pageerror', e => pageErrors.push(e.message));
+    await page.goto(INDEX, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+
+    const domRes = await page.evaluate(async () => {
+      navigate('test');
+      selectTestTab('domain');
+      document.getElementById('dc-q').value = 'youtube.com';
+      await runDomainCheck();
+      const resHtml = document.getElementById('dc-res').innerHTML;
+      const stabBtn = document.getElementById('dc-stab-btn');
+      const stabBtnOk = !!stabBtn && stabBtn.getBoundingClientRect().height >= 32;
+      if (stabBtn) await dcToggleStability('youtube.com');
+      const stabBox = document.getElementById('dc-stab-box');
+      const stabHtml = stabBox ? stabBox.innerHTML : '';
+      const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const tiny = [...document.querySelectorAll('#test-sec-domain .btn')].filter(b => b.offsetParent !== null && b.getBoundingClientRect().height < 32).length;
+      return { resHtml, stabBtnOk, stabHidden: stabBox ? stabBox.hidden : true, stabHtml, overflow, tiny };
+    });
+
+    truthy(domRes.resHtml.includes('104.21.5.7') && domRes.resHtml.includes('Дискриминатор маршрута'), 'domain-check renders real DoH IP and discriminator row');
+    truthy(domRes.stabBtnOk, 'stability probe button exists and meets >= 32dp touch target');
+    truthy(!domRes.stabHidden && domRes.stabHtml.includes('Адаптивный ТСПУ'), 'stability card opens with adaptive TSPU verdict');
+    truthy(domRes.stabHtml.includes('1-10') && domRes.stabHtml.includes('11-20') && domRes.stabHtml.includes('21-30'), '10s window pills render inside stability card');
+    eq(0, domRes.overflow, 'domain tab renders with 0 horizontal overflow on 360px viewport');
+    eq(0, domRes.tiny, 'all action buttons on domain tab are >= 32dp');
+    eq(0, pageErrors.length, 'no page errors on domain discriminator & stability flow');
+    await ctx.close();
+  }
+
   await browser.close();
 
   process.stdout.write('\n----------------------------------------\n');

@@ -823,6 +823,9 @@ function navigate(page, slide){
   if(currentPage === 'test' && typeof stopTest === 'function' && typeof testRunning !== 'undefined' && testRunning){
     stopTest();
   }
+  if(currentPage === 'test' && typeof dcStopStability === 'function' && typeof dcStabRunning !== 'undefined' && dcStabRunning){
+    dcStopStability();
+  }
   closeMenu();
   const d0 = pageDepth(currentPage), d1 = pageDepth(page);
   const ti0 = TOP_PAGES.indexOf(currentPage), ti1 = TOP_PAGES.indexOf(page);

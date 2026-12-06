@@ -654,6 +654,8 @@ html[data-containers="true"] .list > .list-item:active {
   letter-spacing: var(--tr-body-small);
   color: var(--md-sys-color-on-surface-variant); padding-left: 4px; }
 .helper.err { color: var(--md-sys-color-error); }
+.helper.warn { color: var(--status-warn); }
+.helper.info { color: var(--md-sys-color-primary); }
 /* Code and logs */
 .code-block, .log-view {
   background: var(--md-sys-color-surface-container-lowest);

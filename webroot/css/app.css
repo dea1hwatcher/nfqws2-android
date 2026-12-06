@@ -27,6 +27,7 @@ pre.appear > * { animation: none; }
 .pill.tonal { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); }
 .pill.ok { background: color-mix(in srgb, var(--status-ok) 18%, transparent); color: var(--status-ok); }
 .pill.bad { background: color-mix(in srgb, var(--status-bad) 18%, transparent); color: var(--status-bad); }
+.pill.warn { background: color-mix(in srgb, var(--status-warn) 18%, transparent); color: var(--status-warn); }
 .pill.info { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
 .find-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .find-bar .search-bar { flex: 1 1 200px; min-width: 0; }
