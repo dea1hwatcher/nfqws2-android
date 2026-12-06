@@ -1,6 +1,6 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-12-04",
+  "updated": "2026-12-06",
   "module": "nfqws2-android v3.2.4",
   "projects": [
     {
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "20fc9bcc68800b4c4564be07083c1917685e4fcb",
-      "label": "20fc9bc (03.12)",
-      "date": "2026-12-03T14:11:27Z",
-      "use": "hardcorp74.conf, консолидированный lists/ipset_as.list, project-athens.com → user.list (коммиты до 20fc9bc PR #44 проверены: дубли блобов quic_initial2/tls_clienthello2 уже есть, MODE_AUTO/MODE_LIST/lists_dedup исправлены ранее, агрегированный ipset_as.list сохранён)"
+      "ref": "703c8d5bb4ebe4885a43202aa79b6f275c5fa661",
+      "label": "703c8d5 (05.12)",
+      "date": "2026-12-05T21:14:13Z",
+      "use": "PR #45 (hardcorp74 +tcp_seq=1000) и PR #46 (фикс неработающего pos=1→2 из-за zapret-lib delete_pos_1 и покрытие wireguard_keepalive для MartinBacker/Uvvi2/eduncey/hardcorp74/alt6/general, пресетов Flowseal и defaults/nfqws2.conf); агрегированный lists/ipset_as.list сохранён, cc8f213f hosts i.ytimg.com не переносится"
     },
     {
       "id": "flowseal",
@@ -66,10 +66,10 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "ea8b63fc6b8fa226d9c6781beb03d238245b46ba",
-      "label": "v5.102+ (02.12)",
-      "date": "2026-12-02T19:43:54Z",
-      "use": "Кандидаты умного режима для Google (43-46, Yt #51 и Yv36/Yv37/gVideo12 как 54-56), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase, koronapay.com, wowhead.com, curseforge.com)"
+      "ref": "3b1291badd849ae5ecae535f83a67ec8446b634c",
+      "label": "v5.104 (06.12)",
+      "date": "2026-12-06T01:42:46Z",
+      "use": "Кандидаты умного режима для Google (43-46, Yt #51 и Yv36/Yv37/gVideo12 как 54-56), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase, koronapay.com, wowhead.com, curseforge.com, rutube.sport, fatsecret.com; mihoyo.com уже в exclude.list)"
     },
     {
       "id": "nfqws2-keenetic",
@@ -77,10 +77,10 @@
       "repo": "nfqws/nfqws2-keenetic",
       "branch": "master",
       "track": "releases",
-      "ref": "v1.4.4",
-      "label": "v1.4.4",
-      "date": "2026-12-03T08:42:00Z",
-      "use": "Патч TLS-сборки для CI, fastpath reassembly, независимое отключение пустых TCP_PORTS/UDP_PORTS (#154), барьер exclude.list перед ipset-профилями, доработка hotspot NAT-ответов, перенос http_req перед circular и udp_out=4:udp_in=1 в UDP/QUIC (5d60c506) в defaults/nfqws2.conf, перенос cloudflareok.com/cloudflareportal.com из user.list в exclude.list"
+      "ref": "v1.5.2",
+      "label": "v1.5.2 (04.12)",
+      "date": "2026-12-04T11:41:22Z",
+      "use": "Перенос http_req перед circular и udp_out=4:udp_in=1 (5d60c506), удаление нерабочего midhost=host-2 в стратегии 3 (9d6b6992) в defaults/nfqws2.conf; 9 блобов a17cb4bc пропущены (6 дублей и 3 неиспользуемых), MAX_PKT_OUT_TCP=64 (PR #161) пропущен ради лимита PKT_LIMIT_OUT=15 на Android, исключения fb0f1a65 уже покрыты без microsoft/nvidia/twitch/steamcommunity"
     },
     {
       "id": "tachyon",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "3e7d44a1e0251b126caf79c2c15a00d5c8ed181a",
-      "label": "v2.0.0 (03.12)",
-      "date": "2026-12-03T21:34:01Z",
-      "use": "STUN Discord voice ports 3478-3481, desync рецепты GoogleVideo (ветка 2.0/3e7d44a1 проверена: только OpenWrt UI и tachyon-core)"
+      "ref": "7db4ce2d4219e5968f9887c87da619350326c7f1",
+      "label": "v2.0.1-rc.8 (06.12)",
+      "date": "2026-12-06T06:46:51Z",
+      "use": "STUN Discord voice ports 3478-3481, desync рецепты GoogleVideo (релизы до v2.0.1-rc.8 / 7db4ce2d проверены: только OpenWrt/LuCI/WARP UI и tachyon-core)"
     },
     {
       "id": "bindhosts",
@@ -110,10 +110,10 @@
       "repo": "Omn1z/nfqws2-keenetic-strategy-selector",
       "branch": "main",
       "track": "commits",
-      "ref": "a33c6d1bfe2266996b75ffcf141a352351273fee",
-      "label": "v1.9.3 (02.12)",
-      "date": "2026-12-02T21:48:33Z",
-      "use": "Алгоритмы автотестирования, защита tcp_ts-фейков и сортировки стратегий обхода DPI; аудит AmneziaWG fw4 dual-tunnel и v1.9.3 0x40000000/stall/reap (паритет уже есть в service.sh)."
+      "ref": "50efc17f128562d7d131666b5d0f68741672b066",
+      "label": "v1.9.4 (04.12)",
+      "date": "2026-12-04T13:38:03Z",
+      "use": "Алгоритмы автотестирования, защита tcp_ts-фейков и сортировки стратегий обхода DPI; v1.9.3 0x40000000/stall/reap (паритет уже есть в service.sh); v1.9.4 затрагивает только роутерный package-follow"
     },
     {
       "id": "nfqws-menu-openwrt",
