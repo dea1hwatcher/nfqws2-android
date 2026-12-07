@@ -980,6 +980,61 @@ validate_target_dir() { # <dir>
   return 0
 }
 
+# A backup archive is attacker-reachable (any app may write to Download), and
+# it is unpacked as root. Allow only the members this module puts there itself:
+# plain files and directories, no absolute paths, no "..", no links/devices.
+_backup_member_ok() { # <member name with a leading "./" stripped>
+  case "$1" in
+    ''|.) return 0 ;;
+    BACKUP|nfqws2.conf|apps.list|home_wifi.list|active_strategy|ui.json) return 0 ;;
+    lists|lists/|strategies|strategies/|imports|imports/) return 0 ;;
+    lists/*.list)
+      case "${1#lists/}" in */*) return 1 ;; esac
+      return 0 ;;
+    strategies/*.conf)
+      case "${1#strategies/}" in */*) return 1 ;; esac
+      return 0 ;;
+    imports/*.conf)
+      case "${1#imports/}" in */*) return 1 ;; esac
+      return 0 ;;
+  esac
+  return 1
+}
+
+_backup_archive_ok() { # <archive> -> 0 when every member is a safe allowlisted file
+  local list line n=0
+  list=$(tar_cmd -tf "$1" 2>/dev/null) || return 1
+  [ -n "$list" ] || return 1
+  while IFS= read -r line; do
+    n=$((n + 1))
+    [ "$n" -le 2000 ] || return 1
+    case "$line" in
+      .|./) continue ;;
+      ./*) line=${line#./} ;;
+      /*) return 1 ;;
+    esac
+    case "$line" in *..*) return 1 ;; esac
+    _backup_member_ok "$line" || return 1
+  done <<EOF
+$list
+EOF
+  # no duplicate members: a second entry could be written through a link left
+  # by the first one
+  printf '%s\n' "$list" | awk 'seen[$0]++ { exit 1 }' || return 1
+  # -tv puts the member type first: refuse symlink (l), hardlink (h), device
+  # (b/c) and fifo (p). A plain name listing from a tar that ignores -v cannot
+  # start with these letters, so this check is safe across tar flavours.
+  list=$(tar_cmd -tvf "$1" 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      l*|h*|b*|c*|p*) return 1 ;;
+    esac
+  done <<EOF
+$list
+EOF
+  return 0
+}
+
 redact_sensitive_file() { # <file> — sanitize secrets/tokens before export
   local rf="$1"
   [ -f "$rf" ] || return 0
@@ -1183,9 +1238,18 @@ cmd_backup_list() { # [target_dir]
     printf '%s\t%s\n' "${f##*/}" "$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
   done
 }
+# Belt and braces after unpacking: even if a tar flavour ignores the type
+# column above, nothing but regular files and directories may have appeared.
+_backup_dir_ok() { # <extracted dir>
+  local bad
+  bad=$(find "$1" \( -type l -o \( ! -type f ! -type d \) \) -print 2>/dev/null | head -n 1)
+  [ -z "$bad" ]
+}
+
 _apply_restored_backup() { # <tmp dir>
   local tmp="$1"
   local f
+  local as
   if [ -f "$tmp/nfqws2.conf" ]; then
     if ! sh -n "$tmp/nfqws2.conf" >/dev/null 2>&1 || ! validate_conf "$tmp/nfqws2.conf" >/dev/null 2>&1; then
       rm -rf "$tmp"; echo "Конфиг в архиве не прошёл проверку" >&2; return 1
@@ -1198,9 +1262,13 @@ _apply_restored_backup() { # <tmp dir>
   done
   [ -f "$tmp/apps.list" ] && cp -f "$tmp/apps.list" "$CONFDIR/apps.list"
   [ -f "$tmp/home_wifi.list" ] && cp -f "$tmp/home_wifi.list" "$HOME_FILE"
-  [ -f "$tmp/active_strategy" ] && cp -f "$tmp/active_strategy" "$ACTIVE_FILE"
-  for f in "$tmp"/strategies/*.conf; do [ -f "$f" ] && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$USER_STRATEGIES_DIR/"; done
-  for f in "$tmp"/imports/*.conf; do [ -f "$f" ] && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$IMPORTS_DIR/"; done
+  if [ -f "$tmp/active_strategy" ]; then
+    as=$(head -n 1 "$tmp/active_strategy" 2>/dev/null | tr -d '\r\n')
+    case "$as" in default) ;; *) strategy_name_ok "${as#imp:}" || as=default ;; esac
+    printf '%s\n' "$as" > "$ACTIVE_FILE"
+  fi
+  for f in "$tmp"/strategies/*.conf; do [ -f "$f" ] && strategy_name_ok "${f##*/}" && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$USER_STRATEGIES_DIR/"; done
+  for f in "$tmp"/imports/*.conf; do [ -f "$f" ] && strategy_name_ok "${f##*/}" && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$IMPORTS_DIR/"; done
   [ -s "$tmp/ui.json" ] && b64e < "$tmp/ui.json" | tr -d '\n'
   echo
   rm -rf "$tmp"
@@ -1215,19 +1283,30 @@ cmd_backup_restore() { # <filename in Download> -> stdout: ui.json in base64 (if
   case "$name" in nfqws2-backup-*.tar) ;; *) echo "Некорректное имя архива" >&2; return 1 ;; esac
   case "$name" in */*) echo "Некорректное имя архива" >&2; return 1 ;; esac
   [ -f "$BACKUP_DIR/$name" ] || { echo "Архив не найден" >&2; return 1; }
+  if ! _backup_archive_ok "$BACKUP_DIR/$name"; then
+    echo "$(M 'Архив содержит недопустимые файлы' 'The archive contains entries that are not allowed')" >&2
+    return 1
+  fi
   rm -rf "$tmp"; mkdir -p "$tmp" || return 1
-  if ! (cd "$tmp" && tar_cmd -xf "$BACKUP_DIR/$name") 2>/dev/null || ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
+  if ! (cd "$tmp" && tar_cmd -xf "$BACKUP_DIR/$name") 2>/dev/null || ! _backup_dir_ok "$tmp" || ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
     rm -rf "$tmp"; echo "Это не резервная копия nfqws2" >&2; return 1
   fi
   _apply_restored_backup "$tmp"
 }
 cmd_backup_restore_b64() { # <base64 tar data> -> stdout: ui.json in base64 (if present)
   local tmp="$STATE_DIR/restore.$$"
+  local tarf="$STATE_DIR/restore.$$.tar"
   [ -n "$1" ] || { echo "Пустые данные архива" >&2; return 1; }
-  rm -rf "$tmp"; mkdir -p "$tmp" || return 1
-  if ! (b64d "$1" | (cd "$tmp" && tar_cmd -xf -)) 2>/dev/null || ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
-    rm -rf "$tmp"; echo "Это не резервная копия nfqws2" >&2; return 1
+  rm -rf "$tmp"; rm -f "$tarf"; mkdir -p "$tmp" || return 1
+  if ! b64d "$1" > "$tarf" 2>/dev/null || ! _backup_archive_ok "$tarf"; then
+    rm -rf "$tmp" "$tarf"
+    echo "$(M 'Архив содержит недопустимые файлы' 'The archive contains entries that are not allowed')" >&2
+    return 1
   fi
+  if ! (cd "$tmp" && tar_cmd -xf "$tarf") 2>/dev/null || ! _backup_dir_ok "$tmp" || ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
+    rm -rf "$tmp" "$tarf"; echo "Это не резервная копия nfqws2" >&2; return 1
+  fi
+  rm -f "$tarf"
   _apply_restored_backup "$tmp"
 }
 

@@ -439,6 +439,26 @@ if [ -n "$b64_bak" ]; then
   assert_contains "$ctl_out" "$(b64 '{"m3_monochrome":"true"}')" "backup-restore-b64 returns ui state"
 fi
 
+# A hand-made archive is attacker-reachable (any app writes to Download) and is
+# unpacked as root: only the members this module writes may be restored.
+evil_dir="$SANDBOX/evil_backup"; rm -rf "$evil_dir"; mkdir -p "$evil_dir/lists"
+printf 'nfqws2-backup 1\n' > "$evil_dir/BACKUP"
+printf 'x\n' > "$evil_dir/lists/user.list"
+printf 'echo pwn\n' > "$evil_dir/evil.sh"
+(cd "$evil_dir" && tar -cf "$SANDBOX/evil_extra.tar" .) 2>/dev/null
+ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_extra.tar" | tr -d '\n')"
+assert_rc 1 "$ctl_rc" "an archive with a file outside the backup allowlist is rejected"
+assert_contains "$ctl_out" "недопустимые файлы" "and the error says the archive is not allowed"
+
+evil_link="$SANDBOX/evil_link"; rm -rf "$evil_link"; mkdir -p "$evil_link"
+printf 'nfqws2-backup 1\n' > "$evil_link/BACKUP"
+if ln -s /data/adb/nfqws2/nfqws2.conf "$evil_link/nfqws2.conf" 2>/dev/null; then
+  (cd "$evil_link" && tar -cf "$SANDBOX/evil_symlink.tar" .) 2>/dev/null
+  ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_symlink.tar" | tr -d '\n')"
+  assert_rc 1 "$ctl_rc" "a symlink member is rejected"
+fi
+rm -rf "$evil_dir" "$evil_link" "$SANDBOX"/evil_*.tar
+
 ctl export-logs
 assert_rc 0 "$ctl_rc" "export-logs works"
 
