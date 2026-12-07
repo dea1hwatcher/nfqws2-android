@@ -30,6 +30,34 @@ wait_for_process() { # <pid> <expected state: up|down> <timeout in 50 ms ticks>
   esac
 }
 
+# Stop the process recorded in a pidfile: TERM, wait, KILL. The pidfile is
+# removed even when it holds a dead or foreign pid: a stale file claims a run.
+kill_pidfile() { # <pidfile> [only_ours=0|1] -> 0 when a live process was stopped
+  local pf="$1" only_ours="${2:-0}" pid
+  [ -f "$pf" ] || return 1
+  pid=$(cat "$pf" 2>/dev/null)
+  rm -f "$pf"
+  # pid 0 would address our own process group, never signal it
+  case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ "$only_ours" = "1" ]; then
+    pid_is_ours "$pid" || return 1
+  fi
+  kill -TERM "$pid" 2>/dev/null
+  wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
+  return 0
+}
+
+# a leftover copy of our daemon still holds the queue: kill ours, not anyone
+# else's nfqws2 process
+kill_leftovers() {
+  local p leftover
+  leftover=$(our_pids)
+  [ -n "$leftover" ] || return 0
+  for p in $leftover; do kill -9 "$p" 2>/dev/null; done
+  sleep 0.1
+}
+
 # both start() failures end with the log tail; keep it in one place
 start_failed() {
   log_msg "$1"
@@ -134,16 +162,7 @@ start() {
       ensure_eol "$LISTS_DIR/auto.list"
     fi
     if [ -f "$SK_PIDFILE" ]; then
-      local old_sk
-      old_sk=$(cat "$SK_PIDFILE" 2>/dev/null)
-      case "$old_sk" in
-        ''|*[!0-9]*) ;;
-        *)
-          kill -TERM "$old_sk" 2>/dev/null
-          wait_for_process "$old_sk" down 20 || kill -KILL "$old_sk" 2>/dev/null
-          ;;
-      esac
-      rm -f "$SK_PIDFILE"
+      kill_pidfile "$SK_PIDFILE"
       smartkill_chain del
     fi
 
@@ -200,9 +219,7 @@ start() {
       if ! firewall_start || ! firewall_ok; then
         log_msg "Error: iptables rules failed to apply — traffic is not intercepted"
         # a daemon without rules is useless and a stale pidfile would claim it runs
-        kill -TERM "$pid" 2>/dev/null
-        wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
-        rm -f "$PIDFILE"
+        kill_pidfile "$PIDFILE"
         start_failed "Error: iptables rules failed to apply."
         return 1
       fi
@@ -483,33 +500,12 @@ stop() {
       rm -f "$DESIRED_FILE" "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
     fi
     if [ "${SVC_REPLACING:-0}" = "1" ] && [ "${SVC_KEEP_FW:-0}" = "1" ]; then
-      if [ -f "$PIDFILE" ]; then
-        local pid
-        pid=$(cat "$PIDFILE" 2>/dev/null)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && pid_is_ours "$pid"; then
-          kill -TERM "$pid" 2>/dev/null
-          wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
-        fi
-        rm -f "$PIDFILE"
-      fi
-      local leftover p
-      leftover=$(our_pids)
-      if [ -n "$leftover" ]; then
-        for p in $leftover; do kill -9 "$p" 2>/dev/null; done
-        sleep 0.1
-      fi
+      kill_pidfile "$PIDFILE" 1
+      kill_leftovers
       return 0
     fi
     release_wakelock
-    if [ -f "$SK_PIDFILE" ]; then
-      local skpid
-      skpid=$(cat "$SK_PIDFILE" 2>/dev/null)
-      if [ -n "$skpid" ] && kill -0 "$skpid" 2>/dev/null; then
-        kill -TERM "$skpid" 2>/dev/null
-        wait_for_process "$skpid" down 20 || kill -KILL "$skpid" 2>/dev/null
-      fi
-      rm -f "$SK_PIDFILE"
-    fi
+    kill_pidfile "$SK_PIDFILE"
     smartkill_chain del
     firewall_stop
     # Clean up benchmark chains: interrupted bench may leave rules behind,
@@ -526,23 +522,8 @@ stop() {
     fi
     # kernel settings we tuned for the bypass go back to what they were
     sysctl_restore
-    if [ -f "$PIDFILE" ]; then
-      local pid
-      pid=$(cat "$PIDFILE" 2>/dev/null)
-      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && pid_is_ours "$pid"; then
-        kill -TERM "$pid" 2>/dev/null
-        wait_for_process "$pid" down 20 || kill -KILL "$pid" 2>/dev/null
-      fi
-      rm -f "$PIDFILE"
-    fi
-    # a leftover copy of our daemon still holds the queue: kill ours, not anyone
-    # else's nfqws2 process
-    local leftover p
-    leftover=$(our_pids)
-    if [ -n "$leftover" ]; then
-      for p in $leftover; do kill -9 "$p" 2>/dev/null; done
-      sleep 0.1
-    fi
+    kill_pidfile "$PIDFILE" 1
+    kill_leftovers
 
     # Any leftover chain/jump (IPv4 or IPv6, mangle/nat/filter) still routes traffic
     # without a listener: stopped must guarantee zero active module rules.
@@ -1277,14 +1258,7 @@ case "$1" in
     if [ -n "$bid" ] && [ "$bid" = "$(cat "$STATE_DIR/boot_id" 2>/dev/null)" ]; then
       log_msg "Повторная загрузка Android без перезагрузки ядра — останавливаю прежние процессы модуля"
       for pf in "$WD_PIDFILE" "$WN_PIDFILE" "$WL_PIDFILE" "$SK_PIDFILE"; do
-        p=$(cat "$pf" 2>/dev/null)
-        case "$p" in
-          ''|*[!0-9]*) ;;
-          *)
-            kill -TERM "$p" 2>/dev/null
-            wait_for_process "$p" down 20 || kill -KILL "$p" 2>/dev/null
-            ;;
-        esac
+        kill_pidfile "$pf"
       done
       stop >/dev/null 2>&1
     fi
