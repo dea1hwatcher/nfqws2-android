@@ -97,7 +97,7 @@ sandbox_init() {
   # Deliberately an explicit /tmp path rather than $TMPDIR: on Git Bash for
   # Windows TMPDIR holds a Windows path ("C:\Users\...\Temp"), and those
   # backslashes and colons get mangled by the sed-based path rewriting inside
-  # lib/common.sh (the \U and \L sequences are eaten as case conversions).
+  # lib/*.sh (the \U and \L sequences are eaten as case conversions).
   SANDBOX=$(mktemp -d "${NFQWS_TEST_TMP:-/tmp}/nfqws2-test.XXXXXX") || exit 1
   SANDBOX=$(cd "$SANDBOX" && pwd)
   MODDIR="$SANDBOX/mod"
@@ -112,7 +112,7 @@ sandbox_init() {
   cp "$REPO_DIR/bin/nfqws2-ctl"        "$MODDIR/bin/nfqws2-ctl"
   cp "$REPO_DIR/system/bin/"*          "$MODDIR/system/bin/" 2>/dev/null || true
   cp "$REPO_DIR/bin"/pkglist.*         "$MODDIR/bin/" 2>/dev/null || true
-  cp "$REPO_DIR/lib/common.sh"         "$MODDIR/lib/common.sh"
+  cp -R "$REPO_DIR"/lib/.             "$MODDIR/lib/"
   cp "$REPO_DIR/service.sh"            "$MODDIR/service.sh"
   cp "$REPO_DIR/boot-completed.sh"     "$MODDIR/boot-completed.sh" 2>/dev/null || true
   cp "$REPO_DIR/post-fs-data.sh"       "$MODDIR/post-fs-data.sh" 2>/dev/null || true
@@ -215,7 +215,7 @@ trap 'sandbox_cleanup; exit 130' INT TERM
 
 # ── module helpers ────────────────────────────────────────────────────────────
 
-# Loads lib/common.sh into the current shell with the sandbox paths in place.
+# Loads the shell library into the current shell with the sandbox paths in place.
 load_common() {
   export CONFDIR MODDIR
   . "$MODDIR/lib/common.sh"

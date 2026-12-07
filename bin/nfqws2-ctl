@@ -107,7 +107,7 @@ list_strategies() {
   done
 }
 
-# Generate nfqws2.conf for strategy: strategy template + preserved user keys (USER_KEYS in lib/common.sh).
+# Generate nfqws2.conf for strategy: strategy template + preserved user keys (USER_KEYS in lib/conf.sh).
 build_strategy_conf() { # <name> <output_file>
   local raw="${2}.raw.$$.$(rand_hex)"
   render_strategy "$1" > "$raw" 2>/dev/null || { rm -f "$raw"; return 1; }
@@ -1319,7 +1319,7 @@ cmd_backup_restore_b64() { # <base64 tar data> -> stdout: ui.json in base64 (if 
 }
 
 # ---------------------------------------------------------------- connectivity check
-# probe_tool() lives in lib/common.sh; executed on-device so each check opens a fresh TLS connection.
+# probe_tool() lives in lib/probe.sh; executed on-device so each check opens a fresh TLS connection.
 PROBE_APP_RULE=""
 setup_probe_app_rule() {
   if is_running && [ "$APP_MODE" = "include" ] && iptables -w -t mangle -L $IPT_GROUP_APP -n >/dev/null 2>&1; then

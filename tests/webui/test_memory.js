@@ -481,7 +481,9 @@ if (globalAccidentalAssignments === 0) {
 // ==============================================================================
 sect('Shell Temp File & Log Rotation Invariants');
 
-const commonSh = fs.readFileSync(path.join(REPO, 'lib', 'common.sh'), 'utf8');
+const commonSh = fs.readdirSync(path.join(REPO, 'lib'))
+  .filter(f => f.endsWith('.sh')).sort()
+  .map(f => fs.readFileSync(path.join(REPO, 'lib', f), 'utf8')).join('\n');
 const serviceSh = fs.readFileSync(path.join(REPO, 'service.sh'), 'utf8');
 const ctlSh = fs.readFileSync(path.join(REPO, 'bin', 'nfqws2-ctl'), 'utf8');
 

@@ -11,7 +11,12 @@ REPO_DIR=$(cd "$TESTS_DIR/.." && pwd)
 # ── shell syntax ──────────────────────────────────────────────────────────────
 section "shell syntax"
 
-SCRIPTS="action.sh boot-completed.sh customize.sh post-fs-data.sh service.sh uninstall.sh bin/nfqws2-ctl system/bin/nfqws2-ctl system/bin/zapret2-start system/bin/zapret2-stop system/bin/zapret2-restart system/bin/zapret2-status system/bin/zapret2-rollback system/bin/zapret2-bench lib/common.sh"
+SCRIPTS="action.sh boot-completed.sh customize.sh post-fs-data.sh service.sh uninstall.sh bin/nfqws2-ctl system/bin/nfqws2-ctl system/bin/zapret2-start system/bin/zapret2-stop system/bin/zapret2-restart system/bin/zapret2-status system/bin/zapret2-rollback system/bin/zapret2-bench"
+# The shell library is split by domain; lib/common.sh is only the aggregator.
+LIB_FILES=$(cd "$REPO_DIR" && ls lib/*.sh)
+SCRIPTS="$SCRIPTS $LIB_FILES"
+lib_has() { grep -h "$1" "$REPO_DIR"/lib/*.sh | wc -l | tr -d ' '; }
+lib_def() { grep -l "^$1()" "$REPO_DIR"/lib/*.sh 2>/dev/null | head -n 1; }
 for f in $SCRIPTS; do
   sh -n "$REPO_DIR/$f" 2>/dev/null
   assert_rc 0 $? "$f parses under sh"
@@ -218,25 +223,26 @@ section "keenetic path rewriting"
 # The rewrite rule used to be copy-pasted three times (norm_args, set_strategy,
 # render_import_merged) and drifted by quoting: two copies expanded the
 # variables, one wrote the reference. Keep it to one place.
-assert_eq "1" "$(grep -c '^rewrite_keenetic_paths()' "$REPO_DIR/lib/common.sh")" \
+assert_eq "1" "$(lib_has '^rewrite_keenetic_paths()')" \
   "rewrite_keenetic_paths is defined exactly once"
 assert_eq "0" "$(grep -c 'opt/etc/nfqws2' "$REPO_DIR/bin/nfqws2-ctl")" \
   "the ctl has no private copy of the rewrite rule"
-assert_ge "$(grep -c 'rewrite_keenetic_paths' "$REPO_DIR/lib/common.sh")" 1 \
+assert_ge "$(lib_has 'rewrite_keenetic_paths')" 1 \
   "the library calls the shared function"
-assert_eq "refs" "$(grep -o 'rewrite_keenetic_paths refs' "$REPO_DIR/lib/common.sh" | sed 's/.* //')" \
+assert_eq "refs" "$(grep -ho 'rewrite_keenetic_paths refs' "$REPO_DIR"/lib/*.sh | sed 's/.* //')" \
   "the config preview asks for the reference form explicitly"
-assert_contains "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$REPO_DIR/lib/common.sh")" \
+RW_CONF=$(lib_def rewrite_keenetic_paths)
+assert_contains "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$RW_CONF")" \
   's#/opt/etc/nfqws2/lua#' "rewrite_keenetic_paths includes /opt/etc/nfqws2/lua rule"
 assert_lt \
-  "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$REPO_DIR/lib/common.sh" | grep -n '/opt/etc/nfqws2/lua#' | cut -d: -f1)" \
-  "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$REPO_DIR/lib/common.sh" | grep -n '/opt/etc/nfqws2#' | cut -d: -f1)" \
+  "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$RW_CONF" | grep -n '/opt/etc/nfqws2/lua#' | cut -d: -f1)" \
+  "$(awk '/^rewrite_keenetic_paths\(\)/,/^}/' "$RW_CONF" | grep -n '/opt/etc/nfqws2#' | cut -d: -f1)" \
   "the lua rule still precedes the generic /opt/etc/nfqws2 rule"
 
-# Paths and directories belong to lib/common.sh; the ctl sources it and must not
+# Paths and directories belong to the library; the ctl sources it and must not
 # restate the same values (they used to drift silently when one side changed).
 for v in STRATEGIES_DIR USER_STRATEGIES_DIR; do
-  assert_eq "1" "$(grep -c "^$v=" "$REPO_DIR/lib/common.sh")" "$v is defined in lib/common.sh"
+  assert_eq "1" "$(lib_has "^$v=")" "$v is defined once in the library"
   assert_eq "0" "$(grep -c "^$v=" "$REPO_DIR/bin/nfqws2-ctl")" "the ctl does not redeclare $v"
 done
 
@@ -257,7 +263,7 @@ cfg_keys=$(grep -hoE '^[A-Z_][A-Z0-9_]*=' $cfg_files 2>/dev/null | tr -d '=' | s
 unread=""
 for k in $cfg_keys; do
   if ! grep -qE "\\\$$k\\b|\\\$\{$k[:=}]" \
-        "$REPO_DIR/lib/common.sh" "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR/service.sh" \
+        "$REPO_DIR"/lib/*.sh "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR/service.sh" \
         $cfg_files 2>/dev/null; then
     unread="$unread $k"
   fi
@@ -274,7 +280,7 @@ section "wake lock name matches the module id"
 # sleep until reboot. So the name is module.prop's id, and nothing else.
 mod_id=$(sed -n 's/^id=//p' "$REPO_DIR/module.prop")
 assert_eq "nfqws2-android" "$mod_id" "module.prop declares the expected id"
-assert_eq "2" "$(grep -c "\"$mod_id\"" "$REPO_DIR/lib/common.sh")" \
+assert_eq "2" "$(lib_has "\"$mod_id\"")" \
   "acquire_wakelock and release_wakelock both use the module id"
 assert_eq "1" "$(grep -c "\"$mod_id\"" "$REPO_DIR/bin/nfqws2-ctl")" \
   "the doctor checks the same name"
@@ -310,8 +316,8 @@ section "conditional chains"
 # shape is the doctor's `row ok … || row fail …` idiom, where the middle command
 # is a printf that cannot fail, so the check covers the library only.
 # Comments are skipped: the fixes document the pattern they removed, quoting it.
-assert_eq "0" "$(grep -v '^[[:space:]]*#' "$REPO_DIR/lib/common.sh" | grep -c '&& .*|| ')" \
-  "lib/common.sh has no A && B || C chains outside comments"
+assert_eq "0" "$(grep -hv '^[[:space:]]*#' "$REPO_DIR"/lib/*.sh | grep -c '&& .*|| ')" \
+  "the shell library has no A && B || C chains outside comments"
 
 # ── the two lists of lists differ only by auto ────────────────────────────────
 section "install and reset cover the same lists, minus auto"

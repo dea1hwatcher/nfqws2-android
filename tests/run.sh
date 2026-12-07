@@ -151,7 +151,7 @@ queue_suite "module: data integrity" sh "$HERE/module/test_data.sh"
 queue_suite "module: packaging" sh "$HERE/module/test_packaging.sh"
 
 for s in $SHELLS; do
-  queue_suite "module: lib/common.sh under $s" "$s" "$HERE/module/test_common.sh"
+  queue_suite "module: shell library under $s" "$s" "$HERE/module/test_common.sh"
 done
 
 queue_suite "module: nfqws2-ctl" sh "$HERE/module/test_ctl.sh"

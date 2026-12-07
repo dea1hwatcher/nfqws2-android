@@ -17,7 +17,7 @@ nfqws2-android/
 ├── binaries/               # Architecture-specific binaries (android-arm, arm64, x86, x86_64)
 ├── blobs/                  # Binary fake payload packets (QUIC Initial, TLS ClientHello, HTTP)
 ├── defaults/               # Default fallback configs, strategy definitions, and list templates
-├── lib/                    # Shared core shell library (lib/common.sh)
+├── lib/                    # Shared shell library: common.sh (aggregator) + core/conf/fw/net/probe/system.sh
 ├── lists/                  # Active domain and IP target/exclusion lists
 ├── lua/                    # Lua desync engine scripts (zapret-auto.lua, zapret-lib.lua, etc.)
 ├── strategies/             # Strategy configuration files (*.conf) and meta.tsv
@@ -35,7 +35,7 @@ nfqws2-android/
 ### Component Roles
 - **Core Daemon (`bin/nfqws2`)**: Native C binary compiled with LuaJIT and libnetfilter_queue support. Intercepts packets matching iptables rules and applies packet fragmentation, fake payloads, out-of-order sequencing, and SNI desynchronization.
 - **Service Controller (`service.sh`)**: Manages the lifecycle of `nfqws2`, applies iptables rules, monitors VPN interfaces, controls watchdog processes (`smartkill`, `wlwatch`, `watchdog`, `netwatch`), and performs automated traffic rollback if a restart fails.
-- **Library (`lib/common.sh`)**: Central POSIX shell library containing 240+ functions for firewall rule manipulation, process management, config parsing, state persistence, interface detection, and lock synchronization.
+- **Library (`lib/`)**: POSIX shell library split by domain — `common.sh` is the aggregator every script sources, and the implementation lives in `core.sh` (paths, constants, logging, file/pid helpers), `conf.sh` (config validation, argument assembly, strategies, imports), `fw.sh` (netfilter wrappers, chains, rules, firewall lifecycle), `net.sh` (interfaces, VPN pause, Wi-Fi, network identity), `probe.sh` (health/whitelist/CDN diagnostics) and `system.sh` (sysctl, cgroup/CPU, wakelocks, stealth). 340+ functions; firewall rule manipulation, process management, config parsing, state persistence, interface detection and lock synchronization.
 - **Control Interface (`bin/nfqws2-ctl`)**: The primary CLI entry point for both interactive terminal use and the WebUI. Exposes commands for service control, strategy selection, app filtering, diagnostics, configuration linting, and JSON status reporting.
 - **WebUI (`webroot/`)**: Responsive, lightweight Material 3 web application running inside root manager WebUI containers (KernelSU/APatch) or via local HTTP daemon. Interacts with the backend solely via `nfqws2-ctl`.
 
@@ -55,7 +55,7 @@ sh tests/module/test_ctl.sh  # Run a single module test suite (e.g. test_ctl, te
 ```
 
 ### Test Harness Rules & Execution Model
-1. **Multi-Shell Compatibility**: Tests run under both `dash` and `bash` (`NFQWS_TEST_SHELLS`). `lib/common.sh` must parse and execute cleanly in both environments.
+1. **Multi-Shell Compatibility**: Tests run under both `dash` and `bash` (`NFQWS_TEST_SHELLS`). `lib/*.sh` must parse and execute cleanly in both environments.
 2. **Parallel Suite Execution**: Suites run in parallel up to `JOBS` (defaults to CPU core count up to 8). On Windows / Git Bash, process spawn overhead is high (~0.3s per spawn). To run tests sequentially, set `NFQWS_TEST_JOBS=1`.
 3. **Headless Browser Suites**: Browser suites (`webui: rendered geometry`, `webui: memory & leak audit`, etc.) require Node.js and Playwright. The environment variable `NODE_PATH` must point to `node_modules` containing `playwright`, otherwise browser suites are automatically skipped (`SKIP`).
 4. **Sandboxed Mocking**: `tests/lib/harness.sh` creates an isolated clone of the repository in `/tmp/nfqws2-test.XXXXXX` and injects high-fidelity mocks for `iptables`, `iptables-restore`, `iptables-save`, `nfqws2`, `curl`, `getprop`, `pm`, `sysctl`, `settings`, and `rm`.
@@ -84,7 +84,7 @@ local pidf="/data/run/nfqws2.$i.pid"
 #### 2. Single-Read Buffer Collapsing in `/proc/sys/*`
 Linux `/proc/sys/*` synthetic files yield their full contents in a single `read()` syscall. `mksh` built-in `read` reads character-by-character; when it issues a second read, the kernel returns EOF (`0 bytes`), causing values to truncate to the first byte.
 - **Rule**: Never use `read -r var < /proc/sys/...` in Android shell scripts.
-- **Solution**: Parse `/proc/sys/*` via `cat`, `awk`, or `tr` (see `sysctl_apply` and `bench_port_base` in `lib/common.sh`).
+- **Solution**: Parse `/proc/sys/*` via `cat`, `awk`, or `tr` (see `sysctl_apply` in `lib/system.sh` and `bench_port_base` in `bin/nfqws2-ctl`).
 
 #### 3. Standard `awk` Constraints on Android
 Android ships with a minimal `awk` (typically Toybox / Toolbox or BusyBox awk), not GNU `gawk`:
@@ -103,7 +103,7 @@ if [ "$own_lock" = "1" ]; then
   svc_lock_release
 fi
 ```
-`tests/module/test_data.sh` statically parses `lib/common.sh` and fails if `A && B || C` chains are introduced.
+`tests/module/test_data.sh` statically parses `lib/*.sh` and fails if `A && B || C` chains are introduced.
 
 #### 5. Subshell Pipeline Deadlocks in Control Scripts
 Interactive subshells with pipelines (`cmd1 | cmd2 | cmd3`) inside `nfqws2-ctl` can hang due to Android pseudo-terminal (PTY) buffering and process inheritance.
@@ -162,7 +162,7 @@ Kernel tuning parameters altered by the module are saved in `state/sysctls` upon
 
 ### 9. VoWiFi (Wi-Fi Calling) vs VPN Isolation
 When Wi-Fi Calling is enabled, Android brings up an `ipsec*` network interface that routes IMS signaling (`uidrange 0-0`).
-- `vpn_active()` in `lib/common.sh` must check `ip rule` to ensure that application UIDs (`uidrange >= 10000`) are present before treating an `ipsec*` interface as a user VPN and pausing circumvention.
+- `vpn_active()` in `lib/net.sh` must check `ip rule` to ensure that application UIDs (`uidrange >= 10000`) are present before treating an `ipsec*` interface as a user VPN and pausing circumvention.
 
 ---
 

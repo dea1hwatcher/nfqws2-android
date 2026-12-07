@@ -24,7 +24,7 @@ rm -rf "$MODPATH/tests" "$MODPATH/tools" "$MODPATH/.workbuddy-ai" \
 rm -f "$MODPATH"/*.zip
 
 for f in \
-  service.sh action.sh post-fs-data.sh boot-completed.sh uninstall.sh lib/common.sh bin/nfqws2-ctl \
+  service.sh action.sh post-fs-data.sh boot-completed.sh uninstall.sh lib/*.sh bin/nfqws2-ctl \
   system/bin/nfqws2-ctl defaults/nfqws2.conf \
   "binaries/$BIN/nfqws2"
 do

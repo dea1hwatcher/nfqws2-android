@@ -27,7 +27,7 @@ tests/
   module/
     test_data.sh          configs, lists, blobs, module.prop, installer
     test_packaging.sh     the built archive carries module files only
-    test_common.sh        pure logic from lib/common.sh
+    test_common.sh        pure logic from the shell library (lib/*.sh)
     test_ctl.sh           every nfqws2-ctl command the WebUI uses
     test_service.sh       service lifecycle and the generated iptables rules
   webui/

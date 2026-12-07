@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unit tests for the pure logic in lib/common.sh.
+# Unit tests for the pure logic in the shell library (lib/*.sh).
 # Everything here runs without touching a device: no iptables, no /data/adb.
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -400,7 +400,7 @@ assert_not_contains "$out" 'USER="keenetic"' "keentic USER is dropped"
 assert_not_contains "$out" 'POLICY_NAME=' "POLICY_NAME is dropped"
 assert_not_contains "$out" 'LOG_DEBUG_PATH=' "LOG_DEBUG_PATH is dropped"
 # The preview is what ends up in nfqws2.conf, which the module sources after
-# lib/common.sh has defined these variables — so the reference form is correct
+# the library has defined these variables — so the reference form is correct
 # here, unlike in norm_args() where the real path must reach the binary.
 assert_contains "$out" '@$LUA_DIR/zapret-lib.lua' "lua path becomes a \$LUA_DIR reference"
 assert_not_contains "$out" '/opt/etc/nfqws2' "no /opt paths survive"
