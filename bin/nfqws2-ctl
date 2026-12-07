@@ -980,55 +980,39 @@ validate_target_dir() { # <dir>
   return 0
 }
 
-# A backup archive is attacker-reachable (any app may write to Download), and
-# it is unpacked as root. Allow only the members this module puts there itself:
-# plain files and directories, no absolute paths, no "..", no links/devices.
+# A backup archive comes from /sdcard/Download (any app may write there) and the
+# module runs as root, so tar is never allowed to write to the filesystem: only
+# the members this module puts into a backup are accepted, and their contents
+# are copied out one by one to a private directory under the allowlisted name.
+# Path traversal, links, devices and ownership then do not apply at all.
 _backup_member_ok() { # <member name with a leading "./" stripped>
   case "$1" in
-    ''|.) return 0 ;;
     BACKUP|nfqws2.conf|apps.list|home_wifi.list|active_strategy|ui.json) return 0 ;;
-    lists|lists/|strategies|strategies/|imports|imports/) return 0 ;;
-    lists/*.list)
-      case "${1#lists/}" in */*) return 1 ;; esac
-      return 0 ;;
-    strategies/*.conf)
-      case "${1#strategies/}" in */*) return 1 ;; esac
-      return 0 ;;
-    imports/*.conf)
-      case "${1#imports/}" in */*) return 1 ;; esac
+    lists/*.list|strategies/*.conf|imports/*.conf)
+      case "$1" in lists/*/*|strategies/*/*|imports/*/*) return 1 ;; esac
       return 0 ;;
   esac
   return 1
 }
 
-_backup_archive_ok() { # <archive> -> 0 when every member is a safe allowlisted file
-  local list line n=0
-  list=$(tar_cmd -tf "$1" 2>/dev/null) || return 1
+# 0 = unpacked, 1 = unreadable archive, 2 = members not on the allowlist
+_backup_unpack() { # <archive> <dest dir>
+  local arc="$1"
+  local dst="$2"
+  local list raw name n=0
+  list=$(tar_cmd -tf "$arc" 2>/dev/null) || return 1
   [ -n "$list" ] || return 1
-  while IFS= read -r line; do
+  # a second entry with the same name could carry different content
+  printf '%s\n' "$list" | awk 'seen[$0]++ { exit 1 }' || return 2
+  while IFS= read -r raw; do
+    name="$raw"
+    case "$name" in ./*) name="${name#./}" ;; esac
+    case "$name" in ''|.|lists|lists/|strategies|strategies/|imports|imports/) continue ;; esac
+    _backup_member_ok "$name" || return 2
     n=$((n + 1))
-    [ "$n" -le 2000 ] || return 1
-    case "$line" in
-      .|./) continue ;;
-      ./*) line=${line#./} ;;
-      /*) return 1 ;;
-    esac
-    case "$line" in *..*) return 1 ;; esac
-    _backup_member_ok "$line" || return 1
-  done <<EOF
-$list
-EOF
-  # no duplicate members: a second entry could be written through a link left
-  # by the first one
-  printf '%s\n' "$list" | awk 'seen[$0]++ { exit 1 }' || return 1
-  # -tv puts the member type first: refuse symlink (l), hardlink (h), device
-  # (b/c) and fifo (p). A plain name listing from a tar that ignores -v cannot
-  # start with these letters, so this check is safe across tar flavours.
-  list=$(tar_cmd -tvf "$1" 2>/dev/null) || return 1
-  while IFS= read -r line; do
-    case "$line" in
-      l*|h*|b*|c*|p*) return 1 ;;
-    esac
+    [ "$n" -le 2000 ] || return 2
+    case "$name" in */*) mkdir -p "$dst/${name%/*}" 2>/dev/null || return 1 ;; esac
+    tar_cmd -xOf "$arc" "$raw" > "$dst/$name" 2>/dev/null || return 1
   done <<EOF
 $list
 EOF
@@ -1238,14 +1222,6 @@ cmd_backup_list() { # [target_dir]
     printf '%s\t%s\n' "${f##*/}" "$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
   done
 }
-# Belt and braces after unpacking: even if a tar flavour ignores the type
-# column above, nothing but regular files and directories may have appeared.
-_backup_dir_ok() { # <extracted dir>
-  local bad
-  bad=$(find "$1" \( -type l -o \( ! -type f ! -type d \) \) -print 2>/dev/null | head -n 1)
-  [ -z "$bad" ]
-}
-
 _apply_restored_backup() { # <tmp dir>
   local tmp="$1"
   local f
@@ -1277,37 +1253,45 @@ _apply_restored_backup() { # <tmp dir>
   if is_running; then sh "$SERVICE" restart >/dev/null 2>&1 || echo "Копия восстановлена, но служба не перезапустилась" >&2; fi
   return 0
 }
-cmd_backup_restore() { # <filename in Download> -> stdout: ui.json in base64 (if present)
-  local name="$1"
+_restore_from_archive() { # <archive> -> stdout: ui.json in base64 (if present)
+  local arc="$1"
   local tmp="$STATE_DIR/restore.$$"
-  case "$name" in nfqws2-backup-*.tar) ;; *) echo "Некорректное имя архива" >&2; return 1 ;; esac
-  case "$name" in */*) echo "Некорректное имя архива" >&2; return 1 ;; esac
-  [ -f "$BACKUP_DIR/$name" ] || { echo "Архив не найден" >&2; return 1; }
-  if ! _backup_archive_ok "$BACKUP_DIR/$name"; then
-    echo "$(M 'Архив содержит недопустимые файлы' 'The archive contains entries that are not allowed')" >&2
+  local rc
+  rm -rf "$tmp"; mkdir -p "$tmp" || { rm -f "$arc"; return 1; }
+  _backup_unpack "$arc" "$tmp"
+  rc=$?
+  rm -f "$arc"
+  if [ "$rc" != 0 ]; then
+    rm -rf "$tmp"
+    if [ "$rc" = 2 ]; then
+      echo "$(M 'Архив содержит недопустимые файлы' 'The archive contains entries that are not allowed')" >&2
+    else
+      echo "Это не резервная копия nfqws2" >&2
+    fi
     return 1
   fi
-  rm -rf "$tmp"; mkdir -p "$tmp" || return 1
-  if ! (cd "$tmp" && tar_cmd -xf "$BACKUP_DIR/$name") 2>/dev/null || ! _backup_dir_ok "$tmp" || ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
+  if ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
     rm -rf "$tmp"; echo "Это не резервная копия nfqws2" >&2; return 1
   fi
   _apply_restored_backup "$tmp"
 }
+cmd_backup_restore() { # <filename in Download> -> stdout: ui.json in base64 (if present)
+  local name="$1"
+  local arc="$STATE_DIR/restore.$$.tar"
+  case "$name" in nfqws2-backup-*.tar) ;; *) echo "Некорректное имя архива" >&2; return 1 ;; esac
+  case "$name" in */*) echo "Некорректное имя архива" >&2; return 1 ;; esac
+  [ -f "$BACKUP_DIR/$name" ] || { echo "Архив не найден" >&2; return 1; }
+  # validate and unpack one private copy: Download is writable by other apps
+  rm -f "$arc"
+  cp -f "$BACKUP_DIR/$name" "$arc" 2>/dev/null || { rm -f "$arc"; echo "$(M 'Не удалось прочитать архив' 'Failed to read the archive')" >&2; return 1; }
+  _restore_from_archive "$arc"
+}
 cmd_backup_restore_b64() { # <base64 tar data> -> stdout: ui.json in base64 (if present)
-  local tmp="$STATE_DIR/restore.$$"
-  local tarf="$STATE_DIR/restore.$$.tar"
+  local arc="$STATE_DIR/restore.$$.tar"
   [ -n "$1" ] || { echo "Пустые данные архива" >&2; return 1; }
-  rm -rf "$tmp"; rm -f "$tarf"; mkdir -p "$tmp" || return 1
-  if ! b64d "$1" > "$tarf" 2>/dev/null || ! _backup_archive_ok "$tarf"; then
-    rm -rf "$tmp" "$tarf"
-    echo "$(M 'Архив содержит недопустимые файлы' 'The archive contains entries that are not allowed')" >&2
-    return 1
-  fi
-  if ! (cd "$tmp" && tar_cmd -xf "$tarf") 2>/dev/null || ! _backup_dir_ok "$tmp" || ! grep -q '^nfqws2-backup ' "$tmp/BACKUP" 2>/dev/null; then
-    rm -rf "$tmp" "$tarf"; echo "Это не резервная копия nfqws2" >&2; return 1
-  fi
-  rm -f "$tarf"
-  _apply_restored_backup "$tmp"
+  rm -f "$arc"
+  b64d "$1" > "$arc" 2>/dev/null
+  _restore_from_archive "$arc"
 }
 
 # ---------------------------------------------------------------- connectivity check

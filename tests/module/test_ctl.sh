@@ -417,6 +417,7 @@ section "backup and export"
 ctl backup-create "$(b64 '{"m3_monochrome":"true"}')"
 assert_rc 0 "$ctl_rc" "backup-create works"
 b64_bak="$(printf '%s' "$ctl_out" | cut -f3)"
+bak_name="$(printf '%s' "$ctl_out" | cut -f1)"
 assert_match "$ctl_out" "nfqws2-backup-.*\.tar" "backup-create outputs archive name"
 
 ctl backup-create "$(b64 '{"m3_monochrome":"true"}')" "$SANDBOX/nonexistent_dir"
@@ -439,8 +440,14 @@ if [ -n "$b64_bak" ]; then
   assert_contains "$ctl_out" "$(b64 '{"m3_monochrome":"true"}')" "backup-restore-b64 returns ui state"
 fi
 
-# A hand-made archive is attacker-reachable (any app writes to Download) and is
-# unpacked as root: only the members this module writes may be restored.
+if [ -n "$bak_name" ]; then
+  ctl backup-restore "$bak_name"
+  assert_rc 0 "$ctl_rc" "backup-restore from the backups directory works"
+  assert_contains "$ctl_out" "$(b64 '{"m3_monochrome":"true"}')" "backup-restore returns ui state"
+fi
+
+# A hand-made archive is attacker-reachable (any app writes to Download) and the
+# module runs as root: only the members this module writes may be restored.
 evil_dir="$SANDBOX/evil_backup"; rm -rf "$evil_dir"; mkdir -p "$evil_dir/lists"
 printf 'nfqws2-backup 1\n' > "$evil_dir/BACKUP"
 printf 'x\n' > "$evil_dir/lists/user.list"
@@ -450,20 +457,40 @@ ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_extra.tar" | tr -d '\n')"
 assert_rc 1 "$ctl_rc" "an archive with a file outside the backup allowlist is rejected"
 assert_contains "$ctl_out" "недопустимые файлы" "and the error says the archive is not allowed"
 
+# The picked-file path validates the same way, not only the base64 upload path.
+cp "$SANDBOX/evil_extra.tar" "$NFQWS_BACKUP_DIR/nfqws2-backup-planted.tar"
+ctl backup-restore nfqws2-backup-planted.tar
+assert_rc 1 "$ctl_rc" "a planted archive in the backups directory is rejected too"
+assert_contains "$ctl_out" "недопустимые файлы" "and it is rejected for the same reason"
+rm -f "$NFQWS_BACKUP_DIR/nfqws2-backup-planted.tar"
+
+# backup-create never writes nested list paths, so they must not be accepted.
+evil_nest="$SANDBOX/evil_nest"; rm -rf "$evil_nest"; mkdir -p "$evil_nest/lists/sub"
+printf 'nfqws2-backup 1\n' > "$evil_nest/BACKUP"
+printf 'x\n' > "$evil_nest/lists/sub/user.list"
+(cd "$evil_nest" && tar -cf "$SANDBOX/evil_nest.tar" .) 2>/dev/null
+ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_nest.tar" | tr -d '\n')"
+assert_rc 1 "$ctl_rc" "a nested list member is rejected"
+assert_contains "$ctl_out" "недопустимые файлы" "and the nested archive is reported as not allowed"
+
+# Nothing is unpacked to disk, so a symlink member is inert: it must not make
+# the restore read a foreign file. This is the hole a plain "tar -xf" had.
 evil_link="$SANDBOX/evil_link"; rm -rf "$evil_link"; mkdir -p "$evil_link"
 printf 'nfqws2-backup 1\n' > "$evil_link/BACKUP"
-ln -s /data/adb/nfqws2/nfqws2.conf "$evil_link/nfqws2.conf" 2>/dev/null || true
-if [ -L "$evil_link/nfqws2.conf" ]; then
+printf 'SECRET-VIA-LINK\n' > "$SANDBOX/evil_victim"
+ln -s "$SANDBOX/evil_victim" "$evil_link/ui.json" 2>/dev/null || true
+if [ -L "$evil_link/ui.json" ]; then
   (cd "$evil_link" && tar -cf "$SANDBOX/evil_symlink.tar" .) 2>/dev/null
 elif command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+  # Git Bash on Windows refuses symlinks without special rights
   _py=$(command -v python3 2>/dev/null || command -v python)
-  "$_py" -c 'import sys,tarfile,io; buf=io.BytesIO(); tf=tarfile.open(fileobj=buf,mode="w"); b=b"nfqws2-backup 1\n"; ti=tarfile.TarInfo("BACKUP"); ti.size=len(b); tf.addfile(ti,io.BytesIO(b)); sl=tarfile.TarInfo("nfqws2.conf"); sl.type=tarfile.SYMTYPE; sl.linkname="/data/adb/nfqws2/nfqws2.conf"; tf.addfile(sl); tf.close(); sys.stdout.buffer.write(buf.getvalue())' > "$SANDBOX/evil_symlink.tar" 2>/dev/null
+  "$_py" -c 'import sys,tarfile,io; buf=io.BytesIO(); tf=tarfile.open(fileobj=buf,mode="w"); b=b"nfqws2-backup 1\n"; ti=tarfile.TarInfo("BACKUP"); ti.size=len(b); tf.addfile(ti,io.BytesIO(b)); sl=tarfile.TarInfo("ui.json"); sl.type=tarfile.SYMTYPE; sl.linkname=sys.argv[1]; tf.addfile(sl); tf.close(); sys.stdout.buffer.write(buf.getvalue())' "$SANDBOX/evil_victim" > "$SANDBOX/evil_symlink.tar" 2>/dev/null
 fi
 if [ -f "$SANDBOX/evil_symlink.tar" ]; then
   ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_symlink.tar" | tr -d '\n')"
-  assert_rc 1 "$ctl_rc" "a symlink member is rejected"
+  assert_not_contains "$ctl_out" "$(base64 < "$SANDBOX/evil_victim" | tr -d '\n')" "a symlink member is never followed"
 fi
-rm -rf "$evil_dir" "$evil_link" "$SANDBOX"/evil_*.tar
+rm -rf "$evil_dir" "$evil_nest" "$evil_link" "$SANDBOX"/evil_*.tar "$SANDBOX/evil_victim"
 
 ctl export-logs
 assert_rc 0 "$ctl_rc" "export-logs works"
@@ -1154,7 +1181,7 @@ assert_eq "0" "$(wc -c < "$LOG_DIR/nfqws2-debug.log" | tr -d ' ')" "nfqws2-debug
 assert_file "$LOG_DIR/auto.log" "auto.log stays present (truncated in place)"
 assert_eq "0" "$(wc -c < "$LOG_DIR/auto.log" | tr -d ' ')" "auto.log truncated to 0 bytes"
 
-section "new Flowseal and NetZapret strategies validate, preserve wssize_compensate order, and lint clean"
+section "new Flowseal strategies validate, preserve wssize_compensate order, and lint clean"
 for s in youtube_ws youtube_ws2 universal_v13 alt alt4 alt7 alt9 alt11 alt13 alt14 exp fake_tls_auto_alt fake_tls_auto_alt3 fake-tls-auto-alt4 circular exp1 exp2 exp3 exp4; do
   ctl set-strategy "$s" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "switch to $s succeeds"
