@@ -358,6 +358,44 @@ validate_args_conf() {
   return 0
 }
 
+# A conf can arrive from outside the module (a restored backup, an imported
+# file) while nfqws2 runs as root, so the arguments that make it load code or
+# write files must point inside the module or its config directory. Values are
+# read from a sourced copy, so $LUA_DIR and keenetic paths are already resolved.
+conf_trusted_paths_ok() { # <conf file> -> prints offenders, 0 when all are trusted
+  [ -f "$1" ] || return 1
+  local args
+  args=$(
+    NFQWS_BASE_ARGS=""
+    NFQWS_ARGS=""
+    NFQWS_ARGS_QUIC=""
+    NFQWS_ARGS_UDP=""
+    NFQWS_ARGS_IPSET=""
+    NFQWS_ARGS_CUSTOM=""
+    NFQWS_EXTRA_ARGS=""
+    . "$1" >/dev/null 2>&1 || exit 1
+    printf '%s\n' "$NFQWS_BASE_ARGS" "$NFQWS_ARGS" "$NFQWS_ARGS_QUIC" \
+      "$NFQWS_ARGS_UDP" "$NFQWS_ARGS_IPSET" "$NFQWS_ARGS_CUSTOM" "$NFQWS_EXTRA_ARGS"
+  ) || return 1
+  printf '%s\n' "$args" | awk -v roots="$MODDIR/ $CONFDIR/" '
+    BEGIN { n = split(roots, root, " "); bad = 0 }
+    {
+      s = $0
+      while (match(s, /--(lua-init|lua-exec|debug|pidfile)=@?[^ 	]+/)) {
+        p = substr(s, RSTART, RLENGTH)
+        s = substr(s, RSTART + RLENGTH)
+        sub(/^--[a-z-]+=@/, "", p)
+        sub(/^--pidfile=/, "", p)
+        ok = 0
+        if (p !~ /\.\./) for (i = 1; i <= n; i++) {
+          if (substr(p, 1, length(root[i])) == root[i]) ok = 1
+        }
+        if (!ok) { print p; bad = 1 }
+      }
+    }
+    END { exit bad }'
+}
+
 is_running() {
   [ -f "$PIDFILE" ] || return 1
   local pid
@@ -942,6 +980,10 @@ validate_conf_file() { # <conf_file> [args_out_file]
   local f="$1" args_out="${2:-}" err out rc
   [ -f "$f" ] || { echo "Файл не найден: $f"; return 1; }
   err=$(validate_conf "$f" 2>&1) || { echo "$err"; return 1; }
+  err=$(conf_trusted_paths_ok "$f" 2>&1) || {
+    echo "$(M 'Путь вне модуля в параметрах nfqws2:' 'Path outside the module in nfqws2 arguments:') $err"
+    return 1
+  }
   err=$(validate_strategy_blob_references "$f" 2>&1) || { echo "$err"; return 1; }
   out=$(
     export CONFDIR MODDIR

@@ -159,6 +159,28 @@ printf 'NFQWS_BASE_ARGS="--new"\n' > "$CONFFILE"
 validate_conf_file "$CONFFILE" >/dev/null 2>&1
 assert_rc 1 $? "config with --new in base args is rejected by validate_conf_file"
 
+# A conf may come from a restored backup or an imported file; nfqws2 runs as
+# root, so it must not load Lua (or write logs/pids) outside the module.
+conf_reset
+printf 'NFQWS_ARGS="--lua-init=@/sdcard/evil.lua"\n' >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 1 $? "a lua-init path outside the module is rejected"
+
+conf_reset
+printf 'NFQWS_ARGS="--lua-init=@%s/evil.lua"\n' "$SANDBOX" >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 1 $? "a lua-init path next to the module is rejected"
+
+conf_reset
+printf 'NFQWS_ARGS="--debug=@/data/local/tmp/nfqws.log"\n' >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 1 $? "a debug log outside the module is rejected"
+
+conf_reset
+printf 'NFQWS_ARGS="--lua-init=@$LUA_DIR/zapret-lib.lua"\n' >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 0 $? "a lua-init path inside the module is accepted"
+
 conf_reset
 MOCK_NFQWS_DRY_RUN_FAIL=1
 export MOCK_NFQWS_DRY_RUN_FAIL

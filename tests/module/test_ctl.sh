@@ -348,6 +348,12 @@ assert_not_contains "$ctl_out" "removed" "a clean config reports nothing"
 ctl import-add-b64 "$(b64 'not-a-config')" "$(b64 'just some text')"
 assert_rc 1 "$ctl_rc" "a non-keenetic file is rejected"
 
+# nfqws2 runs as root: an imported config may not point it at Lua outside the module
+ctl import-add-b64 "$(b64 'evil-lua')" "$(b64 'NFQWS_ARGS="--lua-init=@/sdcard/evil.lua"
+TCP_PORTS=443')"
+assert_rc 1 "$ctl_rc" "an import with Lua outside the module is rejected"
+assert_no_file "$CONFDIR/imports/evil-lua.conf" "and nothing is stored"
+
 ctl get-import-merged-b64 "../etc/passwd"
 assert_rc 1 "$ctl_rc" "path traversal in get-import-merged is rejected"
 ctl delete-import "../etc/passwd"
@@ -491,6 +497,32 @@ if [ -f "$SANDBOX/evil_symlink.tar" ]; then
   assert_not_contains "$ctl_out" "$(base64 < "$SANDBOX/evil_victim" | tr -d '\n')" "a symlink member is never followed"
 fi
 rm -rf "$evil_dir" "$evil_nest" "$evil_link" "$SANDBOX"/evil_*.tar "$SANDBOX/evil_victim"
+
+# A restored config is installed and executed as root, so it may not point
+# nfqws2 at Lua (or at a log/pidfile) outside the module.
+evil_conf="$SANDBOX/evil_conf"; rm -rf "$evil_conf"; mkdir -p "$evil_conf"
+printf 'nfqws2-backup 1\n' > "$evil_conf/BACKUP"
+cp -f "$CONFFILE" "$evil_conf/nfqws2.conf"
+printf 'NFQWS_ARGS="--lua-init=@%s/evil.lua"\n' "$SANDBOX" >> "$evil_conf/nfqws2.conf"
+(cd "$evil_conf" && tar -cf "$SANDBOX/evil_conf.tar" .) 2>/dev/null
+ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_conf.tar" | tr -d '\n')"
+assert_rc 1 "$ctl_rc" "a restored config with Lua outside the module is rejected"
+assert_contains "$ctl_out" "не прошёл проверку" "and the config is refused, not installed"
+
+# Strategies are dropped the same way, and an active_strategy that no longer
+# resolves falls back to the default instead of leaving the service unstartable.
+evil_strat="$SANDBOX/evil_strat"; rm -rf "$evil_strat"; mkdir -p "$evil_strat/strategies"
+printf 'nfqws2-backup 1\n' > "$evil_strat/BACKUP"
+printf 'NFQWS_ARGS="--lua-init=@%s/evil.lua"\n' "$SANDBOX" > "$evil_strat/strategies/evil.conf"
+printf 'NFQWS_ARGS="--lua-init=@$LUA_DIR/zapret-lib.lua"\n' > "$evil_strat/strategies/mine.conf"
+printf 'evil\n' > "$evil_strat/active_strategy"
+(cd "$evil_strat" && tar -cf "$SANDBOX/evil_strat.tar" .) 2>/dev/null
+ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_strat.tar" | tr -d '\n')"
+assert_rc 0 "$ctl_rc" "the archive itself still restores"
+assert_no_file "$USER_STRATEGIES_DIR/evil.conf" "a strategy with Lua outside the module is not installed"
+assert_file "$USER_STRATEGIES_DIR/mine.conf" "a strategy with module Lua is installed"
+assert_eq "default" "$(cat "$ACTIVE_FILE")" "a dangling active_strategy falls back to default"
+rm -rf "$evil_conf" "$evil_strat" "$SANDBOX"/evil_*.tar
 
 ctl export-logs
 assert_rc 0 "$ctl_rc" "export-logs works"

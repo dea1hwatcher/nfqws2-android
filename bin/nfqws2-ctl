@@ -837,6 +837,7 @@ cmd_import_add() { # $1 = name, $2 = path to content file
   local name="$1"
   local src="$2"
   local safe
+  local err
   [ -f "$src" ] || { echo "Нет данных для импорта" >&2; return 1; }
   tr -d '\r' < "$src" > "$src.n" && mv -f "$src.n" "$src"
 
@@ -859,6 +860,13 @@ cmd_import_add() { # $1 = name, $2 = path to content file
   if ! normalize_import "$src" > "$dst" || ! grep -q '^NFQWS_ARGS=' "$dst" || ! validate_conf "$dst" >/dev/null 2>&1; then
     rm -f "$dst"
     echo "Не удалось привести конфиг к виду стратегии" >&2
+    return 1
+  fi
+  # Paths are rewritten by normalize_import, so keenetic-style references to the
+  # module are fine; anything still outside the module would run foreign Lua as root.
+  if ! err=$(conf_trusted_paths_ok "$dst" 2>&1); then
+    rm -f "$dst"
+    echo "$(M 'Конфиг ссылается за пределы модуля:' 'The config points outside the module:') $err" >&2
     return 1
   fi
   chmod 0644 "$dst"
@@ -1222,12 +1230,20 @@ cmd_backup_list() { # [target_dir]
     printf '%s\t%s\n' "${f##*/}" "$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
   done
 }
+# A restored conf is installed and executed as root, so it must be non-empty,
+# valid shell data, a valid config, and must not point nfqws2 at Lua outside
+# the module.
+_restore_conf_ok() { # <conf>
+  [ -s "$1" ] || return 1
+  sh -n "$1" >/dev/null 2>&1 && validate_conf "$1" >/dev/null 2>&1 && conf_trusted_paths_ok "$1" >/dev/null 2>&1
+}
+
 _apply_restored_backup() { # <tmp dir>
   local tmp="$1"
   local f
   local as
   if [ -f "$tmp/nfqws2.conf" ]; then
-    if ! sh -n "$tmp/nfqws2.conf" >/dev/null 2>&1 || ! validate_conf "$tmp/nfqws2.conf" >/dev/null 2>&1; then
+    if ! _restore_conf_ok "$tmp/nfqws2.conf"; then
       rm -rf "$tmp"; echo "Конфиг в архиве не прошёл проверку" >&2; return 1
     fi
     cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null
@@ -1238,13 +1254,21 @@ _apply_restored_backup() { # <tmp dir>
   done
   [ -f "$tmp/apps.list" ] && cp -f "$tmp/apps.list" "$CONFDIR/apps.list"
   [ -f "$tmp/home_wifi.list" ] && cp -f "$tmp/home_wifi.list" "$HOME_FILE"
+  for f in "$tmp"/strategies/*.conf; do [ -f "$f" ] && strategy_name_ok "${f##*/}" && _restore_conf_ok "$f" && cp -f "$f" "$USER_STRATEGIES_DIR/"; done
+  for f in "$tmp"/imports/*.conf; do [ -f "$f" ] && strategy_name_ok "${f##*/}" && _restore_conf_ok "$f" && cp -f "$f" "$IMPORTS_DIR/"; done
   if [ -f "$tmp/active_strategy" ]; then
     as=$(head -n 1 "$tmp/active_strategy" 2>/dev/null | tr -d '\r\n')
-    case "$as" in default) ;; *) strategy_name_ok "${as#imp:}" || as=default ;; esac
+    if [ "$as" != "default" ]; then
+      # A name that does not resolve (renamed, or skipped above) would leave the
+      # service unable to start, so fall back to the built-in default.
+      if ! strategy_name_ok "${as#imp:}"; then
+        as=default
+      elif ! strategy_file "$as" >/dev/null 2>&1; then
+        as=default
+      fi
+    fi
     printf '%s\n' "$as" > "$ACTIVE_FILE"
   fi
-  for f in "$tmp"/strategies/*.conf; do [ -f "$f" ] && strategy_name_ok "${f##*/}" && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$USER_STRATEGIES_DIR/"; done
-  for f in "$tmp"/imports/*.conf; do [ -f "$f" ] && strategy_name_ok "${f##*/}" && sh -n "$f" >/dev/null 2>&1 && validate_conf "$f" >/dev/null 2>&1 && cp -f "$f" "$IMPORTS_DIR/"; done
   [ -s "$tmp/ui.json" ] && b64e < "$tmp/ui.json" | tr -d '\n'
   echo
   rm -rf "$tmp"
