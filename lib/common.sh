@@ -7,6 +7,7 @@
 . "$MODDIR/lib/core.sh"
 . "$MODDIR/lib/conf.sh"
 . "$MODDIR/lib/fw.sh"
+. "$MODDIR/lib/bench.sh"
 . "$MODDIR/lib/net.sh"
 . "$MODDIR/lib/probe.sh"
 . "$MODDIR/lib/system.sh"

@@ -17,7 +17,7 @@ nfqws2-android/
 ├── binaries/               # Architecture-specific binaries (android-arm, arm64, x86, x86_64)
 ├── blobs/                  # Binary fake payload packets (QUIC Initial, TLS ClientHello, HTTP)
 ├── defaults/               # Default fallback configs, strategy definitions, and list templates
-├── lib/                    # Shared shell library: common.sh (aggregator) + core/conf/fw/net/probe/system.sh
+├── lib/                    # Shared shell library: common.sh (aggregator) + core/conf/fw/bench/net/probe/system.sh
 ├── lists/                  # Active domain and IP target/exclusion lists
 ├── lua/                    # Lua desync engine scripts (zapret-auto.lua, zapret-lib.lua, etc.)
 ├── strategies/             # Strategy configuration files (*.conf) and meta.tsv
@@ -35,7 +35,7 @@ nfqws2-android/
 ### Component Roles
 - **Core Daemon (`bin/nfqws2`)**: Native C binary compiled with LuaJIT and libnetfilter_queue support. Intercepts packets matching iptables rules and applies packet fragmentation, fake payloads, out-of-order sequencing, and SNI desynchronization.
 - **Service Controller (`service.sh`)**: Manages the lifecycle of `nfqws2`, applies iptables rules, monitors VPN interfaces, controls watchdog processes (`smartkill`, `wlwatch`, `watchdog`, `netwatch`), and performs automated traffic rollback if a restart fails.
-- **Library (`lib/`)**: POSIX shell library split by domain — `common.sh` is the aggregator every script sources, and the implementation lives in `core.sh` (paths, constants, logging, file/pid helpers), `conf.sh` (config validation, argument assembly, strategies, imports), `fw.sh` (netfilter wrappers, chains, rules, firewall lifecycle), `net.sh` (interfaces, VPN pause, Wi-Fi, network identity), `probe.sh` (health/whitelist/CDN diagnostics) and `system.sh` (sysctl, cgroup/CPU, wakelocks, stealth). 340+ functions; firewall rule manipulation, process management, config parsing, state persistence, interface detection and lock synchronization.
+- **Library (`lib/`)**: POSIX shell library split by domain — `common.sh` is the aggregator every script sources, and the implementation lives in `core.sh` (paths, constants, logging, file/pid helpers), `conf.sh` (config validation, argument assembly, strategies, imports), `fw.sh` (netfilter wrappers, chains, rules, firewall lifecycle), `bench.sh` (parallel strategy bench slots and cleanup), `net.sh` (interfaces, VPN pause, Wi-Fi, network identity), `probe.sh` (health/whitelist/CDN diagnostics) and `system.sh` (sysctl, cgroup/CPU, wakelocks, stealth). 340+ functions; firewall rule manipulation, process management, config parsing, state persistence, interface detection and lock synchronization.
 - **Control Interface (`bin/nfqws2-ctl`)**: The primary CLI entry point for both interactive terminal use and the WebUI. Exposes commands for service control, strategy selection, app filtering, diagnostics, configuration linting, and JSON status reporting.
 - **WebUI (`webroot/`)**: Responsive, lightweight Material 3 web application running inside root manager WebUI containers (KernelSU/APatch) or via local HTTP daemon. Interacts with the backend solely via `nfqws2-ctl`.
 
