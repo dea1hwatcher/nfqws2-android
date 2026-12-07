@@ -130,6 +130,24 @@ validate_conf "$CONFFILE" >/dev/null 2>&1; assert_rc 1 $? "command substitution 
 out=$(validate_conf "$CONFFILE" 2>&1)
 assert_contains "$out" "line 2" "the offending line number is reported"
 
+printf 'A=1 # trailing comment\nB="x;y|z&w<v>"\n' > "$CONFFILE"
+validate_conf "$CONFFILE"; assert_rc 0 $? "comments and quoted metacharacters pass"
+
+printf 'A=1\nB="line one\nline two"\n' > "$CONFFILE"
+validate_conf "$CONFFILE"; assert_rc 0 $? "a quoted value may span lines"
+
+printf 'A=1\nB=;id\n' > "$CONFFILE"
+validate_conf "$CONFFILE" >/dev/null 2>&1; assert_rc 1 $? "a command in an unquoted value is rejected"
+
+printf 'A=1\nid\n' > "$CONFFILE"
+validate_conf "$CONFFILE" >/dev/null 2>&1; assert_rc 1 $? "a bare command line is rejected"
+
+printf 'A=1\nPATH=/tmp\n' > "$CONFFILE"
+validate_conf "$CONFFILE" >/dev/null 2>&1; assert_rc 1 $? "assigning PATH is rejected"
+
+printf 'A=1\nB="unterminated\n' > "$CONFFILE"
+validate_conf "$CONFFILE" >/dev/null 2>&1; assert_rc 1 $? "an unterminated quote is rejected"
+
 # ── dry_run_check and validate_conf_file ──────────────────────────────────────
 section "dry_run_check and validate_conf_file"
 
@@ -489,6 +507,11 @@ echo 'NFQWS_BASE_ARGS="--blob=test:@$BLOBS_DIR/nonexistent_blob_xyz.bin"' > "$ba
 assert_rc 1 "$(validate_strategy_blob_references "$bad_conf" >/dev/null 2>&1; echo $?)" "detects missing blob reference"
 bad_err=$(validate_strategy_blob_references "$bad_conf" 2>&1)
 assert_match "$bad_err" '^Error: blob or script file not found:' "missing blob error has clean format without timestamp"
+
+outside_conf="$SANDBOX/outside_blob.conf"
+echo 'NFQWS_BASE_ARGS="--lua-init=@/sdcard/Download/evil.lua"' > "$outside_conf"
+assert_rc 1 "$(validate_strategy_blob_references "$outside_conf" >/dev/null 2>&1; echo $?)" "a Lua script outside the module is rejected"
+assert_contains "$(validate_strategy_blob_references "$outside_conf" 2>&1)" "outside the module" "and the error says why"
 
 section "heal_blob self-healing"
 test_heal_blob="$SANDBOX/blobs_test/zero_256.bin"

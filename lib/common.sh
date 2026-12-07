@@ -223,12 +223,88 @@ rotate_logs() {
   fi
 }
 
+# The config is sourced as shell, so validation must guarantee that the file is
+# nothing but assignments: comments and blank lines, then KEY=value where the
+# value is a quoted string (may span lines) or a bare word without shell
+# metacharacters. Anything else would turn an imported or restored file into
+# code running as root.
 validate_conf() {
   awk '
-    BEGIN { ok = 1 }
-    /`/ { printf "line %d: backtick is forbidden\n", NR; ok = 0 }
-    /\$\(/ { printf "line %d: $( is forbidden\n", NR; ok = 0 }
-    END { exit ok ? 0 : 1 }
+    BEGIN {
+      split("PATH IFS ENV BASH_ENV SHELLOPTS BASHOPTS GLOBIGNORE CDPATH FIGNORE PROMPT_COMMAND TMPDIR HOME PS1 PS2 PS3 PS4 CONFDIR MODDIR STATE_DIR LOG_DIR LISTS_DIR STRATEGIES_DIR USER_STRATEGIES_DIR IMPORTS_DIR BLOBS_DIR LUA_DIR NFQWS_BIN PIDFILE WD_PIDFILE WN_PIDFILE WL_PIDFILE SK_PIDFILE ARGS_FILE ACTIVE_FILE HOME_FILE FW_SIG_FILE SERVICE_LOG NFQWS_LOG SNAPSHOT_DIR IPT_CAP_CACHE LIST_COUNTS_CACHE FW_RESTORE_DIR LISTS_PENDING_DIR NET_STRATEGIES_DIR SMART_DIR", _bad, " ")
+      for (_i in _bad) BAD[_bad[_i]] = 1
+      SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.,:/=+@%*^~${}-"
+      SQ = sprintf("%c", 39)
+      st = "BOL"; bad = 0; name = ""
+    }
+    function fail(msg) {
+      if (!bad) printf "line %d: %s\n", NR, msg
+      bad = 1
+      exit 1
+    }
+    {
+      line = $0
+      gsub(/\r/, "", line)
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (c == "`") fail("backtick is forbidden")
+        if (c == "$" && substr(line, i + 1, 1) == "(") fail("$( is forbidden")
+        if (st == "BOL") {
+          if (c == "#") { st = "COMMENT"; break }
+          if (c == " " || c == "\t") continue
+          if (c ~ /[A-Za-z_]/) { name = c; st = "NAME"; continue }
+          fail("expected KEY=value")
+        }
+        if (st == "COMMENT") break
+        if (st == "NAME") {
+          if (c ~ /[A-Za-z0-9_]/) { name = name c; continue }
+          if (c == "=") {
+            if (name in BAD) fail("assignment to " name " is not allowed")
+            if (name ~ /^LD_/ || name ~ /^PYTHON/ || name ~ /^PERL/) fail("assignment to " name " is not allowed")
+            st = "PRE"; continue
+          }
+          fail("expected = after " name)
+        }
+        if (st == "PRE") {
+          if (c == "\"") { st = "DQ"; continue }
+          if (c == SQ) { st = "SQ"; continue }
+          if (c == " " || c == "\t") { st = "AFTER"; continue }
+          st = "UNQ"
+        }
+        if (st == "UNQ") {
+          if (index(SAFE, c) > 0) continue
+          if (c == " " || c == "\t") { st = "AFTER"; continue }
+          fail("character " c " is not allowed in an unquoted value")
+        }
+        if (st == "DQ") {
+          if (c == "\\") { i++; continue }
+          if (c == "\"") { st = "AFTER"; continue }
+          continue
+        }
+        if (st == "SQ") {
+          if (c == SQ) { st = "AFTER"; continue }
+          continue
+        }
+        if (st == "AFTER") {
+          if (c == " " || c == "\t") continue
+          if (c == "#") { st = "COMMENT"; break }
+          fail("unexpected text after the value")
+        }
+      }
+      if (st == "DQ" || st == "SQ") next   # quoted value continues on the next line
+      if (st == "NAME") fail("expected = after " name)
+      st = "BOL"
+    }
+    END {
+      if (st == "DQ" || st == "SQ") {
+        if (!bad) {
+          printf "line %d: unterminated quote\n", NR
+          bad = 1
+        }
+      }
+      exit bad ? 1 : 0
+    }
   ' "$1"
 }
 
@@ -1056,6 +1132,24 @@ validate_strategy_blob_references() { # <args_or_conffile>
 '
   for f in $refs; do
     IFS="$old_ifs"
+    # A config may only load scripts/blobs shipped with the module (MODDIR) or
+    # placed by root (CONFDIR). Anything else — /sdcard, /data/local/tmp — would
+    # let an imported file make nfqws2 execute attacker-supplied Lua as root.
+    case "$f" in
+      "$MODDIR"/*|"$CONFDIR"/*) ;;
+      *)
+        echo "Error: @ reference outside the module is not allowed: $f"
+        missing=$((missing + 1))
+        continue
+        ;;
+    esac
+    case "$f" in
+      */../*|*/..|*/./*|*/.)
+        echo "Error: @ reference with relative segments is not allowed: $f"
+        missing=$((missing + 1))
+        continue
+        ;;
+    esac
     if [ ! -f "$f" ]; then
       heal_blob "$f" 2>/dev/null || true
     fi
