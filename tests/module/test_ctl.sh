@@ -452,8 +452,14 @@ assert_contains "$ctl_out" "недопустимые файлы" "and the error 
 
 evil_link="$SANDBOX/evil_link"; rm -rf "$evil_link"; mkdir -p "$evil_link"
 printf 'nfqws2-backup 1\n' > "$evil_link/BACKUP"
-if ln -s /data/adb/nfqws2/nfqws2.conf "$evil_link/nfqws2.conf" 2>/dev/null; then
+ln -s /data/adb/nfqws2/nfqws2.conf "$evil_link/nfqws2.conf" 2>/dev/null || true
+if [ -L "$evil_link/nfqws2.conf" ]; then
   (cd "$evil_link" && tar -cf "$SANDBOX/evil_symlink.tar" .) 2>/dev/null
+elif command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+  _py=$(command -v python3 2>/dev/null || command -v python)
+  "$_py" -c 'import sys,tarfile,io; buf=io.BytesIO(); tf=tarfile.open(fileobj=buf,mode="w"); b=b"nfqws2-backup 1\n"; ti=tarfile.TarInfo("BACKUP"); ti.size=len(b); tf.addfile(ti,io.BytesIO(b)); sl=tarfile.TarInfo("nfqws2.conf"); sl.type=tarfile.SYMTYPE; sl.linkname="/data/adb/nfqws2/nfqws2.conf"; tf.addfile(sl); tf.close(); sys.stdout.buffer.write(buf.getvalue())' > "$SANDBOX/evil_symlink.tar" 2>/dev/null
+fi
+if [ -f "$SANDBOX/evil_symlink.tar" ]; then
   ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_symlink.tar" | tr -d '\n')"
   assert_rc 1 "$ctl_rc" "a symlink member is rejected"
 fi
@@ -1148,8 +1154,8 @@ assert_eq "0" "$(wc -c < "$LOG_DIR/nfqws2-debug.log" | tr -d ' ')" "nfqws2-debug
 assert_file "$LOG_DIR/auto.log" "auto.log stays present (truncated in place)"
 assert_eq "0" "$(wc -c < "$LOG_DIR/auto.log" | tr -d ' ')" "auto.log truncated to 0 bytes"
 
-section "new Flowseal strategies validate, preserve wssize_compensate order, and lint clean"
-for s in youtube_ws youtube_ws2 alt alt4 alt7 alt9 alt11 alt13 alt14 exp fake_tls_auto_alt fake_tls_auto_alt3 fake-tls-auto-alt4 circular exp1 exp2 exp3 exp4; do
+section "new Flowseal and NetZapret strategies validate, preserve wssize_compensate order, and lint clean"
+for s in youtube_ws youtube_ws2 universal_v13 alt alt4 alt7 alt9 alt11 alt13 alt14 exp fake_tls_auto_alt fake_tls_auto_alt3 fake-tls-auto-alt4 circular exp1 exp2 exp3 exp4; do
   ctl set-strategy "$s" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "switch to $s succeeds"
   sh -n "$CONFFILE" 2>/dev/null

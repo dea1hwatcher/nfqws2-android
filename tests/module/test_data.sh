@@ -484,10 +484,14 @@ section "upstreams metadata"
 
 UPSTREAMS="$REPO_DIR/upstreams.json"
 assert_file "$UPSTREAMS" "upstreams.json exists"
-for proj in zapret2 ext nfqws-menu flowseal zapret2-next; do
+for proj in zapret2 ext nfqws-menu flowseal zapret2-next netzapret; do
   assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
 done
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
+assert_contains "$(cat "$REPO_DIR/lua/zapret-antidpi.lua")" "function wssize_fixer" "zapret-antidpi provides upstream wssize_fixer"
+assert_contains "$(cat "$REPO_DIR/lua/zapret-lib.lua")" "function pos_parse" "zapret-lib provides upstream pos_parse"
+assert_contains "$(cat "$REPO_DIR/strategies/universal_v13.conf")" "quic_upgrade" "universal_v13 pairs quic_upgrade after fake in QUIC profile"
+assert_contains "$(cat "$REPO_DIR/lists/ipset.list")" "3.127.64.0/20" "lists/ipset.list carries netzapret Roblox subnet 3.127.64.0/20"
 
 harness_finish

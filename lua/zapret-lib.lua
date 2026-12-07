@@ -154,14 +154,17 @@ function apply_arg_prefix(desync)
 	if desync.arg.__prefix_applied then return end
 	for a,v in pairs(desync.arg) do
 		local c = string.sub(v,1,1)
-		if c=='#' then
+		if c=='-' and string.sub(v,2,2)=='#' then
+			local blb = blob(desync,string.sub(v,3))
+			desync.arg[a] = tostring(type(blb)=='string' and -#blb or 0)
+		elseif c=='#' then
 			local blb = blob(desync,string.sub(v,2))
 			desync.arg[a] = tostring(type(blb)=='string' and #blb or 0)
 		elseif c=='%' then
 			desync.arg[a] = blob(desync,string.sub(v,2))
 		elseif c=='\\' then
 			c = string.sub(v,2,2);
-			if c=='#' or c=='%' then
+			if c=='#' or c=='%' or c=='-' and string.sub(v,3,3)=='#' then
 				desync.arg[a] = string.sub(v,2)
 			end
 		end
@@ -342,7 +345,19 @@ function pos_range_str(range)
 	return range.from.mode..range.from.pos..(range.upper_cutoff and '<' or '-')..range.to.mode..range.to.pos
 end
 function pos_str(desync, pos)
-	return pos.mode..pos_get(desync, pos.mode)
+	return pos.mode..(desync and pos_get(desync, pos.mode) or pos.pos)
+end
+function pos_parse(spos)
+	local mode = string.sub(spos,1,1)
+	if mode=='x' or mode=='a' then
+		return {mode=mode, pos=0}
+	elseif mode=='b' or mode=='n' or mode=='d' or mode=='s' or mode=='p' then
+		local pos = tonumber(string.sub(spos,2))
+		if pos and pos>=0 then
+			return {mode=mode, pos=math.floor(pos)}
+		end
+	end
+	return nil
 end
 
 

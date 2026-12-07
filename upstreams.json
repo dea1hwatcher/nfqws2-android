@@ -1,6 +1,6 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-12-06",
+  "updated": "2026-12-07",
   "module": "nfqws2-android v3.2.4",
   "projects": [
     {
@@ -9,10 +9,10 @@
       "repo": "bol-van/zapret2",
       "branch": "master",
       "track": "commits",
-      "ref": "d384ae2c08cec5ef7fd824a312df5f2de6e2ab7d",
-      "label": "v1.0.9+ (01.12)",
-      "date": "2026-12-01T22:46:24+03:00",
-      "use": "Бинарник nfqws2 (сборка в CI на базе v1.0.9+ d384ae2c0: LUAEXPORT=1, --interpreter, package.loadlib в sandbox); фиксы rst() и stopif() в lua/zapret-antidpi.lua и zapret-auto.lua дотянуты до d384ae2c0; коммит 4d635a68 (02.12) затронул только docs/compile/builder-linux"
+      "ref": "26446da17beb8cae7aedf2aa4db2f6164cad864d",
+      "label": "v1.0.9+ (07.12)",
+      "date": "2026-12-07T13:51:05+03:00",
+      "use": "Бинарник nfqws2 (CI build PIN 26446da17: LUAEXPORT=1, --interpreter, PIE, ConntrackClearLuaIfCutoff cleanup, lua_init_scripts stack fix, -#/\\-# arg prefix); в lua/zapret-antidpi.lua и lua/zapret-lib.lua перенесены wssize_fixer(), pos_parse(), pos_str() и -#/-\\# (в стратегиях с connbytes 1:15 сохраняется wssize+wssize_compensate)"
     },
     {
       "id": "ext",
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "703c8d5bb4ebe4885a43202aa79b6f275c5fa661",
-      "label": "703c8d5 (05.12)",
-      "date": "2026-12-05T21:14:13Z",
-      "use": "PR #45 (hardcorp74 +tcp_seq=1000) и PR #46 (фикс неработающего pos=1→2 из-за zapret-lib delete_pos_1 и покрытие wireguard_keepalive для MartinBacker/Uvvi2/eduncey/hardcorp74/alt6/general, пресетов Flowseal и defaults/nfqws2.conf); агрегированный lists/ipset_as.list сохранён, cc8f213f hosts i.ytimg.com не переносится"
+      "ref": "1cdda060465bc37760da26aef357a0e95256fc5b",
+      "label": "1cdda06 (07.12)",
+      "date": "2026-12-07T06:46:08Z",
+      "use": "PR #45/#46 и агрегированный lists/ipset_as.list перенесены; коммиты до 1cdda06 затрагивают только hosts-пиннинг (i.ytimg.com — пропущено по политике), DNS-пресеты роутера и installer_warpscout"
     },
     {
       "id": "flowseal",
@@ -66,10 +66,10 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "3b1291badd849ae5ecae535f83a67ec8446b634c",
-      "label": "v5.104 (06.12)",
-      "date": "2026-12-06T01:42:46Z",
-      "use": "Кандидаты умного режима для Google (43-46, Yt #51 и Yv36/Yv37/gVideo12 как 54-56), обновления списков исключений (Blizzard/OEM/DNS-тесты/AnyCubic/NetEase, koronapay.com, wowhead.com, curseforge.com, rutube.sport, fatsecret.com; mihoyo.com уже в exclude.list)"
+      "ref": "fba92711b994808cb8bbe6bccae9bca285bbabe9",
+      "label": "v5.105 (06.12)",
+      "date": "2026-12-06T21:30:30+05:00",
+      "use": "Кандидаты умного режима Google и списки исключений v5.104 перенесены; v5.105 проверена — затронуты только роутерный LuCI/WARP/TPROXY и hosts-блок i.ytimg.com (пропущен)"
     },
     {
       "id": "nfqws2-keenetic",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "7db4ce2d4219e5968f9887c87da619350326c7f1",
-      "label": "v2.0.1-rc.8 (06.12)",
-      "date": "2026-12-06T06:46:51Z",
-      "use": "STUN Discord voice ports 3478-3481, desync рецепты GoogleVideo (релизы до v2.0.1-rc.8 / 7db4ce2d проверены: только OpenWrt/LuCI/WARP UI и tachyon-core)"
+      "ref": "d5cdc92bd342d7fec82f3e6616cc5f89d50eb259",
+      "label": "v2.0.1-rc.14 (07.12)",
+      "date": "2026-12-07T14:41:02+03:00",
+      "use": "STUN Discord voice ports 3478-3481 и desync рецепты; релизы до v2.0.1-rc.14 / d5cdc92b проверены (только OpenWrt/LuCI/WARP/Sing-Box/tachyon-stream)"
     },
     {
       "id": "bindhosts",
@@ -126,6 +126,17 @@
       "label": "v0.2.7 (29.11)",
       "date": "2026-11-29T14:40:10+03:00",
       "use": "v0.2.7: правки исключений user.list/exclude.list/ipset_exclude.list в MartinBacker/circular/circular1/fake_disorder/universal_v13, --payload=discord_ip_discovery,stun в fake_disorder и badsum+tcp_ts_up для strategy=4 в eduncey"
+    },
+    {
+      "id": "netzapret",
+      "name": "NetZapret — пресеты и подсети",
+      "repo": "RixyPow/netzapret",
+      "branch": "master",
+      "track": "commits",
+      "ref": "021a1d7da90d0ca2365b8b13d4c1759588e2aa5d",
+      "label": "v1.8.0+ (07.12)",
+      "date": "2026-12-07T14:24:39+03:00",
+      "use": "Добавлен quic_upgrade после fake в QUIC-профиль strategies/universal_v13.conf и подсеть Roblox/AWS 3.127.64.0/20 в lists/ipset.list (домены i1..i9.ytimg.com уже покрыты суффиксом ytimg.com)"
     }
   ]
 }

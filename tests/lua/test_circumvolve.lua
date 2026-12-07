@@ -356,6 +356,16 @@ do
 		local s = z2k_bytes_to_string(big)
 		check(#s == 5000 and string.byte(s, 5000) == (5000 % 251), "z2k_bytes_to_string handles 5000B without stack overflow")
 	end
+
+	-- Verify zapret2 upstream pos_parse / pos_str(nil, ...) / -# prefix
+	if pos_parse and pos_str and apply_arg_prefix then
+		local p = pos_parse("d3")
+		check(p and p.mode == "d" and p.pos == 3, "pos_parse parses d3 position")
+		check(pos_str(nil, p) == "d3", "pos_str handles nil desync using parsed pos")
+		local fake_d = { sample = "abcdef", arg = { neg = "-#sample", esc = "\\-#sample" } }
+		apply_arg_prefix(fake_d)
+		check(fake_d.arg.neg == "-6" and fake_d.arg.esc == "-#sample", "apply_arg_prefix expands -# and \\-# prefixes")
+	end
 end
 
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")
