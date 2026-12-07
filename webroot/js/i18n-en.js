@@ -311,6 +311,7 @@ EN = {
  "Копировать": "Copy",
  "Состояние": "Status",
  "Конфиг": "Config",
+ "Тестирование": "Testing",
  "Выбранная стратегия заменит nfqws2.conf, прежний сохранится как .bak. Ваши переключатели, режим списков и фильтр приложений сохранятся.": "The selected strategy replaces nfqws2.conf, the previous one is kept as .bak. Your switches, list mode and app filter are kept.",
  "Режим цвета": "Color mode",
  "Чёрный фон AMOLED": "AMOLED black background",

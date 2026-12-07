@@ -32,6 +32,8 @@ function truthy(cond, msg) { cond ? ok(msg) : fail(msg); }
 // Setup sandbox environment simulating WebUI globals
 const sandbox = {
   console,
+  setTimeout: () => 1,
+  clearTimeout: () => {},
   t: (s, ...args) => {
     let r = s;
     for (let i = 0; i < args.length; i++) r = r.split('{' + i + '}').join(args[i]);
@@ -438,6 +440,12 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
   vm.runInContext('$ = id => (_els[id] = _els[id] || { textContent: "", innerHTML: "", hidden: false, disabled: false, dataset: {}, attrs: {}, setAttribute: function(){}, querySelectorAll: () => [], querySelector: () => null, classList: { toggle: () => {}, add: () => {}, remove: () => {} }, insertAdjacentHTML: () => {} }); dcRenderStability();', sandbox);
   const stabHtml = vm.runInContext('(_els["dc-stab-box"] || {}).innerHTML || ""', sandbox);
   truthy(stabHtml.includes('Адаптивный ТСПУ') && stabHtml.includes('dcOpenAdaptiveBench'), 'dcRenderStability renders adaptive warning and bench shortcut');
+
+  const navTargets = [];
+  sandbox.navigate = p => navTargets.push(p);
+  sandbox.startBenchFromRec();
+  sandbox.dcOpenAdaptiveBench();
+  eq('bench,bench', navTargets.join(','), 'startBenchFromRec and dcOpenAdaptiveBench both navigate to bench tab');
 
   console.log('\n----------------------------------------\nPASS  ' + pass + ' checks');
   if (failures.length) {

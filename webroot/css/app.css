@@ -130,7 +130,7 @@ html[data-mode="dark"] { --tk-keyword: #569cd6; --tk-string: #ce9178; --tk-strin
   .logs-page.split.active, .logs-page.split.leaving { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
   .log-view { height: calc(100dvh - var(--top-inset) - var(--appbar-height) - var(--navbar-height) - var(--bottom-inset) - 96px); }
   .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap) 24px; align-items: start; }
-  .page[data-page="wifi"], .page[data-page="apps"], .page[data-page="test"], .page[data-page="diag"] { max-width: 820px; margin: 0 auto; width: 100%; }
+  .page[data-page="bench"], .page[data-page="wifi"], .page[data-page="apps"], .page[data-page="test"], .page[data-page="diag"] { max-width: 820px; margin: 0 auto; width: 100%; }
 }
 
 /* Overlay scroll lock */

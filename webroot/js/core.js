@@ -594,6 +594,7 @@ const PAGE_META = {
   logs:     {title: 'Журналы', init: () => loadLog(),
              actions: [{icon: 'refresh', label: 'Обновить журнал', fn: () => loadLog()}]},
   config:   {title: 'Конфиг', init: () => confInit()},
+  bench:    {title: 'Тестирование', init: () => initBenchSelector()},
   settings: {title: 'Настройки', child: true, init: () => renderSettings()},
   smart:    {title: 'Умный режим', child: true, parent: 'settings', init: () => smartInit()},
   wifi:     {title: 'Домашняя Wi‑Fi', child: true, parent: 'settings', init: () => wifiInit()},
@@ -676,7 +677,7 @@ function showPage(page, mode, slide){
 }
 
 /* ── Horizontal tab paging with velocity catch-up ───────────────────────── */
-const TOP_PAGES = ['control', 'lists', 'logs', 'config'];
+const TOP_PAGES = ['control', 'lists', 'logs', 'config', 'bench'];
 const SLIDE_EASE = 'cubic-bezier(.2, .8, .2, 1)';
 function pageBox(el){
   const r = el.getBoundingClientRect();
@@ -921,6 +922,12 @@ const NAV_QUICK = {
     {icon: 'edit', label: t('Редактировать'), onClick: () => goThen('config', () => openSlideEditor('conf'))},
     {icon: 'upload', label: t('Импортировать'), onClick: () => goThen('config', () => $('impFile').click())},
     {icon: 'share', label: t('Поделиться'), onClick: () => shareFileMenu(document.querySelector('.nav-dest[data-page="config"]'), CONFFILE_PATH)}
+  ],
+  bench: () => [
+    benchRunning
+      ? {icon: 'stop', label: t('Остановить'), onClick: () => goThen('bench', runBench)}
+      : {icon: 'play', label: t('Запустить тестирование'), onClick: () => goThen('bench', runBench)},
+    {icon: 'tune', label: t('Стратегии для теста'), onClick: () => goThen('bench', openBenchSelectSheet)}
   ]
 };
 document.querySelectorAll('.nav-dest').forEach(b => onLongPress(b, null, () => {

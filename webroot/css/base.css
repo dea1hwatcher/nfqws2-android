@@ -269,7 +269,7 @@ body.nav-hidden .nav-bar {
 .nav-dest {
   position: relative;
   appearance: none; border: 0; background: none; cursor: pointer;
-  flex: 1 1 0; min-width: 0;
+  flex: 1 1 auto; min-width: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px;
   padding: 12px 0 16px;
   color: var(--md-sys-color-on-surface-variant);
@@ -294,9 +294,9 @@ body.nav-hidden .nav-bar {
 .nav-dest[aria-current="page"] .nav-ind { color: var(--md-sys-color-on-secondary-container); }
 .nav-dest[aria-current="page"] .nav-ind::before { transform: none; opacity: 1; }
 .nav-label {
-  max-width: 100%; padding: 0 4px;
+  max-width: 100%; padding: 0 2px;
   font-size: var(--ts-label-medium); line-height: var(--lh-label-medium); font-weight: var(--w-medium);
-  letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .nav-dest[aria-current="page"] .nav-label { color: var(--md-sys-color-on-surface); font-weight: var(--w-bold); }
 

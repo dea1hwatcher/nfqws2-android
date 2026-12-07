@@ -143,51 +143,6 @@
     <div class="pcol">
       <h2 class="subhead" data-t>Параметры</h2>
       <div class="list" id="sws"></div>
-
-      <div class="stack" id="bench-block" style="margin-top:16px;">
-        <div class="subhead-row">
-          <h2 class="subhead" data-t>Тестирование стратегий</h2>
-          <span class="pill tonal" id="bench-badge" hidden></span>
-        </div>
-
-        <div class="list">
-          <div class="list-item two-line clickable state" id="bench-select-row" role="button" tabindex="0"
-               aria-haspopup="dialog" aria-controls="bench-select-sheet" onclick="openBenchSelectSheet()">
-            <span class="li-icon"><svg aria-hidden="true" class="icon s24"><use href="#i-tune"/></svg></span>
-            <span class="li-text">
-              <span class="li-primary" data-t>Стратегии для теста</span>
-              <span class="li-secondary" id="bench-select-summary" data-t>Все доступные</span>
-            </span>
-            <span class="li-trail"><svg aria-hidden="true" class="icon s24"><use href="#i-chevron-right"/></svg></span>
-          </div>
-          <label class="list-item two-line clickable state" id="bench-fast-row">
-            <span class="li-icon"><svg aria-hidden="true" class="icon s24"><use href="#i-test"/></svg></span>
-            <span class="li-text">
-              <span class="li-primary" data-t>Быстрый режим</span>
-              <span class="li-secondary" data-t>TLS 1.3 скрининг и полная проверка топ-3</span>
-            </span>
-            <span class="li-trail">
-              <input type="checkbox" class="switch" role="switch" id="bench-fast-toggle"
-                     aria-label="Быстрый режим" data-ta="aria-label" checked
-                     onchange="setBenchFast(this.checked)">
-            </span>
-          </label>
-        </div>
-
-        <div class="group" id="bench-sec-all">
-          <div class="row">
-            <button class="btn with-icon state" id="bench-btn" onclick="runBench()">
-              <svg aria-hidden="true" class="icon s18"><use href="#i-play"/></svg><span data-t>Запустить тестирование</span>
-            </button>
-            <button class="btn tonal with-icon state" id="bench-copy-btn" onclick="copyBenchReport()" aria-label="Копировать отчёт" data-ta="aria-label">
-              <svg aria-hidden="true" class="icon s18"><use href="#i-copy"/></svg><span data-t>Копировать отчёт</span>
-            </button>
-          </div>
-        </div>
-
-        <div id="bench-best" class="group" hidden></div>
-        <div class="list" id="bench-list"></div>
-      </div>
     </div>
   </section>
 
@@ -296,6 +251,54 @@
         <div class="helper err" id="impMsg" hidden></div>
       </div>
       <div class="list" id="impList"></div>
+    </div>
+  </section>
+
+  <!-- Strategy testing -->
+  <section class="page" data-page="bench" aria-label="Тестирование" data-ta="aria-label">
+    <div class="stack" id="bench-block">
+      <div class="subhead-row">
+        <h2 class="subhead" data-t>Тестирование стратегий</h2>
+        <span class="pill tonal" id="bench-badge" hidden></span>
+      </div>
+
+      <div class="list">
+        <div class="list-item two-line clickable state" id="bench-select-row" role="button" tabindex="0"
+             aria-haspopup="dialog" aria-controls="bench-select-sheet" onclick="openBenchSelectSheet()">
+          <span class="li-icon"><svg aria-hidden="true" class="icon s24"><use href="#i-tune"/></svg></span>
+          <span class="li-text">
+            <span class="li-primary" data-t>Стратегии для теста</span>
+            <span class="li-secondary" id="bench-select-summary" data-t>Все доступные</span>
+          </span>
+          <span class="li-trail"><svg aria-hidden="true" class="icon s24"><use href="#i-chevron-right"/></svg></span>
+        </div>
+        <label class="list-item two-line clickable state" id="bench-fast-row">
+          <span class="li-icon"><svg aria-hidden="true" class="icon s24"><use href="#i-test"/></svg></span>
+          <span class="li-text">
+            <span class="li-primary" data-t>Быстрый режим</span>
+            <span class="li-secondary" data-t>TLS 1.3 скрининг и полная проверка топ-3</span>
+          </span>
+          <span class="li-trail">
+            <input type="checkbox" class="switch" role="switch" id="bench-fast-toggle"
+                   aria-label="Быстрый режим" data-ta="aria-label" checked
+                   onchange="setBenchFast(this.checked)">
+          </span>
+        </label>
+      </div>
+
+      <div class="group" id="bench-sec-all">
+        <div class="row">
+          <button class="btn with-icon state" id="bench-btn" onclick="runBench()">
+            <svg aria-hidden="true" class="icon s18"><use href="#i-play"/></svg><span data-t>Запустить тестирование</span>
+          </button>
+          <button class="btn tonal with-icon state" id="bench-copy-btn" onclick="copyBenchReport()" aria-label="Копировать отчёт" data-ta="aria-label">
+            <svg aria-hidden="true" class="icon s18"><use href="#i-copy"/></svg><span data-t>Копировать отчёт</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="bench-best" class="group" hidden></div>
+      <div class="list" id="bench-list"></div>
     </div>
   </section>
 
@@ -499,10 +502,14 @@
       <span class="nav-ind state"><svg aria-hidden="true" class="icon"><use href="#i-logs"/></svg></span>
       <span class="nav-label" data-t>Журналы</span>
     </button>
-  <button class="nav-dest" data-page="config">
+    <button class="nav-dest" data-page="config">
       <span class="nav-ind state"><svg aria-hidden="true" class="icon"><use href="#i-config"/></svg></span>
       <span class="nav-label" data-t>Конфиг</span>
-  </button>
+    </button>
+    <button class="nav-dest" data-page="bench">
+      <span class="nav-ind state"><svg aria-hidden="true" class="icon"><use href="#i-test"/></svg></span>
+      <span class="nav-label" data-t>Тестирование</span>
+    </button>
   </div>
 </nav>
 

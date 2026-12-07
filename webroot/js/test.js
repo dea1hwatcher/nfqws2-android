@@ -354,7 +354,7 @@ function renderDnsRow(i, name, ip, udp, doh, hijacked, detail){
 }
 
 function startBenchFromRec(){
-  navigate('control');
+  navigate('bench');
   setTimeout(() => {
     const el = $('bench-block');
     if(el) el.scrollIntoView({ behavior: 'smooth' });
@@ -1205,7 +1205,7 @@ function dcOpenAdaptiveBench(){
       if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
     }
   }
-  navigate('control');
+  navigate('bench');
   setTimeout(() => {
     const el = $('bench-block');
     if(el) el.scrollIntoView({ behavior: 'smooth' });

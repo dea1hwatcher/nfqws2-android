@@ -205,11 +205,24 @@ const VIEWPORTS = [
         out.themeVarsRule = (tvEl && tvEl.textContent ? tvEl.textContent : '').trim().slice(0, 6);
 
         // Generic overflow check on the containers that must never scroll sideways.
-        out.overflow = ['.content', '.hero', '.group'].map(sel => {
+        out.overflow = ['.content', '.hero', '.group', '.nav-bar-inner'].map(sel => {
           const el = q(sel);
-          return el ? el.scrollWidth - el.clientWidth : 0;
+          return el ? Math.max(0, el.scrollWidth - el.clientWidth) : 0;
         });
         out.docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+
+        // Bottom navigation destinations: verify 5 tabs including 'bench', untruncated labels >= 12px, and >= 48dp touch height.
+        const navBtns = [...document.querySelectorAll('#nav-bar .nav-dest')];
+        out.navPages = navBtns.map(b => b.dataset.page);
+        out.navMinHeight = navBtns.length ? Math.min(...navBtns.map(b => box(b).height)) : 0;
+        out.navClippedLabels = navBtns.filter(b => {
+          const lbl = b.querySelector('.nav-label');
+          return !lbl || (lbl.scrollWidth - lbl.clientWidth) > 1;
+        }).map(b => b.dataset.page);
+        out.navMinFontPx = navBtns.length ? Math.min(...navBtns.map(b => {
+          const lbl = b.querySelector('.nav-label');
+          return lbl ? parseFloat(cs(lbl).fontSize) : 0;
+        })) : 0;
 
         // Every tappable thing should be at least 40px in one dimension.
         out.tinyTargets = [...document.querySelectorAll('.btn, .icon-btn, .seg, .switch, .checkbox')]
@@ -268,9 +281,13 @@ const VIEWPORTS = [
         getComputedStyle(document.documentElement).getPropertyValue('--md-sys-color-primary').trim());
       eq('rgb(1, 2, 3)', overridden, 'a plain CSS rule can override a colour role');
 
-      // ── overflow ──
-      eq('0,0,0', geo.overflow.join(','), 'no container overflows horizontally');
+      // ── overflow & navigation bar ──
+      eq('0,0,0,0', geo.overflow.join(','), 'no container overflows horizontally');
       eq(0, geo.docOverflow, 'the document does not scroll sideways');
+      eq('control,lists,logs,config,bench', geo.navPages.join(','), 'bottom navigation includes all 5 tabs ending with bench');
+      eq('', geo.navClippedLabels.join(','), 'all bottom navigation labels fit without truncation');
+      truthy(geo.navMinFontPx >= 12, `navigation label font (${geo.navMinFontPx}px) meets 12px floor`);
+      truthy(geo.navMinHeight >= 48, `navigation touch targets (${Math.round(geo.navMinHeight)}dp) meet 48dp floor`);
       eq(0, geo.tinyTargets, 'no tappable control is below 32dp tall');
 
       await ctx.close();
@@ -514,15 +531,20 @@ const VIEWPORTS = [
     const benchSel = await page.evaluate(async () => {
       const wait = ms => new Promise(r => setTimeout(r, ms));
       const origPage = currentPage;
-      navigate('control');
-      await wait(120);
+      const navBtn = document.querySelector('#nav-bar .nav-dest[data-page="bench"]');
+      if (!navBtn) return { error: 'missing bottom nav button for bench' };
+      const navLabel = navBtn.querySelector('.nav-label')?.textContent?.trim() || '';
+      navBtn.click();
+      await wait(160);
       const ctrlPage = document.querySelector('section.page[data-page="control"]');
       const smartPage = document.querySelector('section.page[data-page="smart"]');
+      const benchPage = document.querySelector('section.page[data-page="bench"]');
       const benchBlock = document.getElementById('bench-block');
-      const swsEl = document.getElementById('sws');
-      const underSws = !!(ctrlPage && benchBlock && swsEl && ctrlPage.contains(benchBlock)
-        && (swsEl.compareDocumentPosition(benchBlock) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const inBenchPage = !!(benchPage && benchBlock && benchPage.contains(benchBlock) && benchPage.classList.contains('active'));
+      const notInControl = !!(ctrlPage && benchBlock && !ctrlPage.contains(benchBlock));
       const notInSmart = !!(smartPage && benchBlock && !smartPage.contains(benchBlock));
+      const appTitle = document.getElementById('app-title')?.textContent?.trim() || '';
+      const navAriaCur = navBtn.getAttribute('aria-current') || '';
       const fastChecked = !!document.getElementById('bench-fast-toggle')?.checked;
       const beforeSummary = document.getElementById('bench-select-summary')?.textContent?.trim() || '';
       const row = document.getElementById('bench-select-row');
@@ -547,13 +569,24 @@ const VIEWPORTS = [
       const savedRaw = localStorage.getItem('nfq_bench_strats');
       saveBenchSelection(null);
       renderBenchSelectSummary();
+      dcOpenAdaptiveBench();
+      const afterDcNav = currentPage;
       navigate(origPage || 'control');
       await wait(60);
-      return { underSws, notInSmart, fastChecked, beforeSummary, sheetOpen, sheetOverflow, filteredRows, afterSummary, closedListHtml, savedRaw };
+      return {
+        navLabel, navAriaCur, appTitle, inBenchPage, notInControl, notInSmart,
+        fastChecked, beforeSummary, sheetOpen, sheetOverflow, filteredRows,
+        afterSummary, closedListHtml, savedRaw, afterDcNav
+      };
     });
-    truthy(!benchSel.error, benchSel.error || 'bench-select-row exists in Control page');
-    truthy(benchSel.underSws, '#bench-block sits on the Control page below #sws (hotspot switch)');
-    truthy(benchSel.notInSmart, '#bench-block is no longer inside Smart page');
+    truthy(!benchSel.error, benchSel.error || 'Testing tab button exists in bottom nav');
+    eq('Тестирование', benchSel.navLabel, 'bottom nav item is labeled Тестирование');
+    eq('page', benchSel.navAriaCur, 'clicking Testing nav item sets aria-current="page"');
+    eq('Тестирование', benchSel.appTitle, 'app bar title updates to Тестирование');
+    eq('bench', benchSel.afterDcNav, 'dcOpenAdaptiveBench navigates to bench tab');
+    truthy(benchSel.inBenchPage, '#bench-block renders inside dedicated active bench page');
+    truthy(benchSel.notInControl, '#bench-block is removed from Control page');
+    truthy(benchSel.notInSmart, '#bench-block is not inside Smart page');
     truthy(benchSel.fastChecked, 'Fast mode toggle is enabled by default');
     truthy(/^Все доступные/.test(benchSel.beforeSummary), `initial summary shows all strategies (${benchSel.beforeSummary})`);
     truthy(benchSel.sheetOpen, 'clicking #bench-select-row opens #bench-select-sheet');
