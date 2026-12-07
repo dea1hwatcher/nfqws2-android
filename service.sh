@@ -134,7 +134,7 @@ start() {
       chmod 0755 "$NFQWS_BIN" 2>/dev/null
       [ -x "$NFQWS_BIN" ] || { log_msg "Error: executable $NFQWS_BIN not found"; return 1; }
     fi
-    local args="" dry_err
+    local args="" dry_err err
     if [ "${SVC_PREVALIDATED:-0}" = "1" ] && [ -s "$ARGS_FILE" ]; then
       args=$(cat "$ARGS_FILE" 2>/dev/null)
     fi
@@ -257,7 +257,7 @@ start() {
 # (under an existing svc_lock) and rollback() (standalone or 5s Watchdog Gate).
 _snapshot_restore_apply() { # [lock_held=0|1]
   local lock_held="${1:-0}" own_lock=0 res=0 prev_preval="${SVC_PREVALIDATED:-0}"
-  local prev_lock_held="${SVC_LOCK_HELD:-0}" prev_keep_fw="${SVC_KEEP_FW:-0}"
+  local prev_lock_held="${SVC_LOCK_HELD:-0}" prev_keep_fw="${SVC_KEEP_FW:-0}" prev_defer="${SVC_DEFER_SNAPSHOT:-0}"
   if [ ! -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
     log_msg "Rollback: no saved snapshot for rollback"
     return 1
@@ -287,7 +287,7 @@ _snapshot_restore_apply() { # [lock_held=0|1]
   SVC_PREVALIDATED=0
   start || res=$?
   SVC_PREVALIDATED="$prev_preval"
-  SVC_DEFER_SNAPSHOT=0
+  SVC_DEFER_SNAPSHOT="$prev_defer"
   SVC_KEEP_FW="$prev_keep_fw"
   SVC_LOCK_HELD="$prev_lock_held"
   if [ "$own_lock" = "1" ]; then
@@ -340,6 +340,8 @@ replace_daemon() {
     local old_pid err args dry_err start_rc
     local caller_defer="${SVC_DEFER_SNAPSHOT:-0}"
     local caller_preval="${SVC_PREVALIDATED:-0}"
+    local caller_lock="${SVC_LOCK_HELD:-0}"
+    local caller_keep="${SVC_KEEP_FW:-0}"
     old_pid=$(cat "$PIDFILE" 2>/dev/null)
     if [ -z "$old_pid" ]; then
       log_msg "replace: no pidfile — restart skipped"
@@ -397,10 +399,10 @@ replace_daemon() {
     SVC_PREVALIDATED=1
     start
     start_rc=$?
-    SVC_KEEP_FW=0
+    SVC_KEEP_FW="$caller_keep"
     SVC_PREVALIDATED="$caller_preval"
     SVC_DEFER_SNAPSHOT="$caller_defer"
-    SVC_LOCK_HELD=0
+    SVC_LOCK_HELD="$caller_lock"
     if [ "$start_rc" -ne 0 ]; then
       # the new configuration cannot come up: put the last working one back so
       # the phone is not left without a bypass until someone notices
