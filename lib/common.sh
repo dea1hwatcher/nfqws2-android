@@ -1525,8 +1525,23 @@ detect_limiter() {
   fi
 }
 
-has_multiport() {
-  has_ipt_feature "$1" -p tcp -m multiport --dports 80,443 -j RETURN
+_fw_chain_reset() { # <cmd> <table> <chain> <hook_chain> — empty our chain and unlink it from the hook
+  local CMD="$1" TBL="$2" CH="$3" HOOK="$4"
+  $CMD -w -t "$TBL" -N "$CH" 2>/dev/null
+  $CMD -w -t "$TBL" -F "$CH"
+  while $CMD -w -t "$TBL" -D "$HOOK" -j "$CH" 2>/dev/null; do :; done
+}
+
+_fw_chain_remove() { # <cmd> <table> <chain> <hook_chain...> — drop a chain left by an earlier run
+  local CMD="$1" TBL="$2" CH="$3" HOOK
+  shift 3
+  "$CMD" -w -t "$TBL" -S "$CH" >/dev/null 2>&1 || return 0
+  for HOOK in "$@"; do
+    while "$CMD" -w -t "$TBL" -D "$HOOK" -j "$CH" 2>/dev/null; do :; done
+  done
+  "$CMD" -w -t "$TBL" -F "$CH" 2>/dev/null
+  "$CMD" -w -t "$TBL" -X "$CH" 2>/dev/null
+  return 0
 }
 
 _fw_counter_chain() {
@@ -1637,6 +1652,33 @@ _fw_hook_exec() {
   fi
 }
 
+# Shared awk prologue for the two rule gatherers below: nft/legacy print the
+# same mark value with different leading zeros (0x00100000 vs 0x100000), so
+# both halves are compared as normalized text.
+_AWK_IPT_FUNCS='
+function nx(s,   p, a, b) {
+  p = index(s, "/")
+  if (p > 0) { a = substr(s, 1, p - 1); b = substr(s, p + 1) } else { a = s; b = "" }
+  sub(/^0x/, "", a); while (length(a) > 1 && substr(a, 1, 1) == "0") a = substr(a, 2)
+  if (b != "") {
+    sub(/^0x/, "", b); while (length(b) > 1 && substr(b, 1, 1) == "0") b = substr(b, 2)
+    return a "/" b
+  }
+  return a
+}
+function nx_eq(raw, ref) {
+  if (index(ref, "/") > 0 && index(raw, "/") == 0) return nx(raw) == nx(substr(ref, 1, index(ref, "/") - 1))
+  return nx(raw) == nx(ref)
+}
+function get_flag(line, pat,   idx, rest) {
+  idx = index(line, pat)
+  if (idx == 0) return ""
+  rest = substr(line, idx + length(pat))
+  sub(/[[:space:]].*$/, "", rest)
+  return rest
+}
+'
+
 _fw_hook_main_chains_batch() { # <cmd: iptables|ip6tables>
   local CMD="$1" save_out hook_in hook_tmp rc=0 base_dir
   command -v "$CMD-save" >/dev/null 2>&1 || return 1
@@ -1648,28 +1690,7 @@ _fw_hook_main_chains_batch() { # <cmd: iptables|ip6tables>
     -v post="$IPT_GROUP_POST" -v pre="$IPT_GROUP_PRE" -v fwd="$IPT_GROUP_FWD" -v natc="$IPT_GROUP_NAT" \
     -v bout="$BENCH_CHAIN_OUT" -v bin="$BENCH_CHAIN_IN" \
     -v hotspot="$ENABLE_HOTSPOT" -v natfix="$NAT_FIX" -v ttlicmp="$FILTER_TTL_ICMP" \
-    -v mp="$MARK_PROCESSED" -v mrenat="$MARK_RENAT" -v mttl="$MARK_TTL_ICMP" '
-    function nx(s,   p, a, b) {
-      p = index(s, "/")
-      if (p > 0) { a = substr(s, 1, p - 1); b = substr(s, p + 1) } else { a = s; b = "" }
-      sub(/^0x/, "", a); while (length(a) > 1 && substr(a, 1, 1) == "0") a = substr(a, 2)
-      if (b != "") {
-        sub(/^0x/, "", b); while (length(b) > 1 && substr(b, 1, 1) == "0") b = substr(b, 2)
-        return a "/" b
-      }
-      return a
-    }
-    function nx_eq(raw, ref) {
-      if (index(ref, "/") > 0 && index(raw, "/") == 0) return nx(raw) == nx(substr(ref, 1, index(ref, "/") - 1))
-      return nx(raw) == nx(ref)
-    }
-    function get_flag(line, pat,   idx, rest) {
-      idx = index(line, pat)
-      if (idx == 0) return ""
-      rest = substr(line, idx + length(pat))
-      sub(/[[:space:]].*$/, "", rest)
-      return rest
-    }
+    -v mp="$MARK_PROCESSED" -v mrenat="$MARK_RENAT" -v mttl="$MARK_TTL_ICMP" "$_AWK_IPT_FUNCS"'
     BEGIN { post_pos = 1; pre_pos = 1 }
     /^\*/ { t = substr($0, 2); next }
     t == "mangle" && /^-A / {
@@ -1770,11 +1791,7 @@ _fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
       post_next=$((post_next + 1))
     fi
     while "$CMD" -w -t nat -D POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null; do :; done
-    if [ "$use_exec" = "1" ]; then
-      ipt_exec "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
-    else
-      "$CMD" -w -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
-    fi
+    _fw_hook_exec "$use_exec" "$CMD" -t nat -I POSTROUTING 1 -j "$IPT_GROUP_NAT"
   fi
   if [ "$FILTER_TTL_ICMP" = "1" ]; then
     if _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_next" -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_TTL_ICMP" 2>/dev/null; then
@@ -1855,63 +1872,47 @@ _fw_add_mss_clamp() { # <cmd> <real_cmd> <chain> <out_if> <tcp_ports>
   _fw_add_rule "$CMD" "$CHAIN" "$OUT" tcp dports "$TP" "--tcp-flags syn,rst syn" "-j TCPMSS --set-mss $mss_val"
 }
 
-_fw_iface_rules() {
-  local CMD="$1" REAL_CMD="${FW_PROBE_CMD:-$1}" OUT="$2" IN="$3"
+# Rules for one packet path: POSTROUTING/PREROUTING for locally generated
+# traffic, FORWARD for hotspot clients. Only FWD lacks the "already processed"
+# RETURN guards and the NAT fix; the rest of the rule order is identical.
+_fw_flow_rules() { # <cmd> <real_cmd> <out_chain> <in_chain> <out_if> <in_if> <fwd:0|1>
+  local CMD="$1" REAL_CMD="$2" OC="$3" IC="$4" OUT="$5" IN="$6" FWD="$7"
   local UP="$IPT_UDP_EFF" TP="$IPT_TCP_PORTS"
 
-  # don't requeue packets already processed by nfqws2
-  $CMD -w -t mangle -A $IPT_GROUP_POST $OUT -m mark --mark $MARK_PROCESSED -j RETURN
-  $CMD -w -t mangle -A $IPT_GROUP_PRE $IN -m mark --mark $MARK_PROCESSED -j RETURN
+  if [ "$FWD" = "0" ]; then
+    # don't requeue packets already processed by nfqws2
+    $CMD -w -t mangle -A $OC $OUT -m mark --mark $MARK_PROCESSED -j RETURN
+    $CMD -w -t mangle -A $IC $IN -m mark --mark $MARK_PROCESSED -j RETURN
+  fi
 
   # TCP MSS Clamping must run BEFORE terminal NFQUEUE on SYN (packet #1)
-  _fw_add_mss_clamp "$CMD" "$REAL_CMD" $IPT_GROUP_POST "$OUT" "$TP"
+  _fw_add_mss_clamp "$CMD" "$REAL_CMD" $OC "$OUT" "$TP"
 
-  # outgoing (POSTROUTING)
-  [ -n "$UP" ] && _fw_add_rule "$CMD" $IPT_GROUP_POST "$OUT" udp dports "$UP" "" "$TARGET_OUT_UDP"
-  [ -n "$TP" ] && _fw_add_rule "$CMD" $IPT_GROUP_POST "$OUT" tcp dports "$TP" "" "$TARGET_OUT_TCP"
+  # outgoing
+  [ -n "$UP" ] && _fw_add_rule "$CMD" $OC "$OUT" udp dports "$UP" "" "$TARGET_OUT_UDP"
+  [ -n "$TP" ] && _fw_add_rule "$CMD" $OC "$OUT" tcp dports "$TP" "" "$TARGET_OUT_TCP"
 
   # FIN/RST go to nfqws for clean conntrack
   if [ -n "$TP" ]; then
-    _fw_add_rule "$CMD" $IPT_GROUP_POST "$OUT" tcp dports "$TP" "--tcp-flags fin fin" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_POST "$OUT" tcp dports "$TP" "--tcp-flags rst rst" "$JNFQ"
+    _fw_add_rule "$CMD" $OC "$OUT" tcp dports "$TP" "--tcp-flags fin fin" "$JNFQ"
+    _fw_add_rule "$CMD" $OC "$OUT" tcp dports "$TP" "--tcp-flags rst rst" "$JNFQ"
   fi
 
   # NAT fix for UDP (matches the connmark saved in mangle POSTROUTING)
-  if [ "$REAL_CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ] && [ -n "$UP" ]; then
-    $CMD -w -t nat -A $IPT_GROUP_NAT $OUT -p udp -m connmark --mark $MARK_RENAT -j MASQUERADE
+  if [ "$FWD" = "0" ]; then
+    if [ "$REAL_CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ] && [ -n "$UP" ]; then
+      $CMD -w -t nat -A $IPT_GROUP_NAT $OUT -p udp -m connmark --mark $MARK_RENAT -j MASQUERADE
+    fi
   fi
 
-  # incoming (PREROUTING)
+  # incoming
   if [ -n "$TP" ]; then
-    _fw_add_rule "$CMD" $IPT_GROUP_PRE "$IN" tcp sports "$TP" "--tcp-flags syn,ack syn,ack" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_PRE "$IN" tcp sports "$TP" "--tcp-flags fin fin" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_PRE "$IN" tcp sports "$TP" "--tcp-flags rst rst" "$JNFQ"
+    _fw_add_rule "$CMD" $IC "$IN" tcp sports "$TP" "--tcp-flags syn,ack syn,ack" "$JNFQ"
+    _fw_add_rule "$CMD" $IC "$IN" tcp sports "$TP" "--tcp-flags fin fin" "$JNFQ"
+    _fw_add_rule "$CMD" $IC "$IN" tcp sports "$TP" "--tcp-flags rst rst" "$JNFQ"
   fi
-
-  # Incoming data flow (connbytes or connmark_in)
-  [ -n "$UP" ] && _fw_add_rule "$CMD" $IPT_GROUP_PRE "$IN" udp sports "$UP" "" "$TARGET_IN_UDP"
-  [ -n "$TP" ] && _fw_add_rule "$CMD" $IPT_GROUP_PRE "$IN" tcp sports "$TP" "" "$TARGET_IN_TCP"
-}
-
-_fw_fwd_rules() { # <cmd> <real_cmd> <out_if> <in_if>
-  local CMD="$1"
-  local REAL_CMD="$2"
-  local OUT="$3"
-  local IN="$4"
-  local UP="$IPT_UDP_EFF"
-  local TP="$IPT_TCP_PORTS"
-  _fw_add_mss_clamp "$CMD" "$REAL_CMD" $IPT_GROUP_FWD "$OUT" "$TP"
-  [ -n "$UP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" udp dports "$UP" "" "$TARGET_OUT_UDP"
-  [ -n "$TP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" tcp dports "$TP" "" "$TARGET_OUT_TCP"
-  if [ -n "$TP" ]; then
-    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" tcp dports "$TP" "--tcp-flags fin fin" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$OUT" tcp dports "$TP" "--tcp-flags rst rst" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "--tcp-flags syn,ack syn,ack" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "--tcp-flags fin fin" "$JNFQ"
-    _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "--tcp-flags rst rst" "$JNFQ"
-  fi
-  [ -n "$UP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" udp sports "$UP" "" "$TARGET_IN_UDP"
-  [ -n "$TP" ] && _fw_add_rule "$CMD" $IPT_GROUP_FWD "$IN" tcp sports "$TP" "" "$TARGET_IN_TCP"
+  [ -n "$UP" ] && _fw_add_rule "$CMD" $IC "$IN" udp sports "$UP" "" "$TARGET_IN_UDP"
+  [ -n "$TP" ] && _fw_add_rule "$CMD" $IC "$IN" tcp sports "$TP" "" "$TARGET_IN_TCP"
 }
 
 _firewall_start() {
@@ -1966,15 +1967,12 @@ _firewall_start() {
   esac
 
   HAS_MULTIPORT=0
-  has_multiport "$REAL_CMD" && HAS_MULTIPORT=1
+  if has_ipt_feature "$REAL_CMD" -p tcp -m multiport --dports 80,443 -j RETURN; then
+    HAS_MULTIPORT=1
+  fi
 
-  $CMD -w -t mangle -N $IPT_GROUP_POST 2>/dev/null
-  $CMD -w -t mangle -F $IPT_GROUP_POST
-  while $CMD -w -t mangle -D POSTROUTING -j $IPT_GROUP_POST 2>/dev/null; do :; done
-
-  $CMD -w -t mangle -N $IPT_GROUP_PRE 2>/dev/null
-  $CMD -w -t mangle -F $IPT_GROUP_PRE
-  while $CMD -w -t mangle -D PREROUTING -j $IPT_GROUP_PRE 2>/dev/null; do :; done
+  _fw_chain_reset "$CMD" mangle $IPT_GROUP_POST POSTROUTING
+  _fw_chain_reset "$CMD" mangle $IPT_GROUP_PRE PREROUTING
 
   if [ "$LIMITER" = "connmark_out" ]; then
     # one counter chain serves TCP and UDP, and strategies tune the TCP limits:
@@ -1985,16 +1983,10 @@ _firewall_start() {
 
   if [ "$REAL_CMD" = "iptables" ]; then
     if [ "$NAT_FIX" = "1" ]; then
-      $CMD -w -t nat -N $IPT_GROUP_NAT 2>/dev/null
-      $CMD -w -t nat -F $IPT_GROUP_NAT
-      while $CMD -w -t nat -D POSTROUTING -j $IPT_GROUP_NAT 2>/dev/null; do :; done
+      _fw_chain_reset "$CMD" nat $IPT_GROUP_NAT POSTROUTING
     else
       # Hot-disable NAT_FIX=0: drop previously installed nat chain and CONNMARK rule
-      if "$REAL_CMD" -w -t nat -S $IPT_GROUP_NAT >/dev/null 2>&1; then
-        while "$REAL_CMD" -w -t nat -D POSTROUTING -j $IPT_GROUP_NAT 2>/dev/null; do :; done
-        "$REAL_CMD" -w -t nat -F $IPT_GROUP_NAT 2>/dev/null
-        "$REAL_CMD" -w -t nat -X $IPT_GROUP_NAT 2>/dev/null
-      fi
+      _fw_chain_remove "$REAL_CMD" nat $IPT_GROUP_NAT POSTROUTING
       while "$REAL_CMD" -w -t mangle -D POSTROUTING -m mark --mark $MARK_PROCESSED -j CONNMARK --set-xmark $MARK_RENAT 2>/dev/null; do :; done
     fi
   fi
@@ -2021,11 +2013,7 @@ _firewall_start() {
   local app_rc=0
   app_rules "$CMD" || app_rc=$?
   if [ "$app_rc" -eq 1 ] && [ "$CMD" = "_fw_batch_cmd" ]; then
-    if "$REAL_CMD" -w -t mangle -S $IPT_GROUP_APP >/dev/null 2>&1; then
-      while "$REAL_CMD" -w -t mangle -D $IPT_GROUP_POST -j $IPT_GROUP_APP 2>/dev/null; do :; done
-      "$REAL_CMD" -w -t mangle -F $IPT_GROUP_APP 2>/dev/null
-      "$REAL_CMD" -w -t mangle -X $IPT_GROUP_APP 2>/dev/null
-    fi
+    _fw_chain_remove "$REAL_CMD" mangle $IPT_GROUP_APP $IPT_GROUP_POST
   elif [ "$app_rc" -eq 2 ] && [ "$APP_MODE" = "include" ]; then
     # Fail closed for include mode: never route all apps into NFQUEUE when 0 UIDs or xt_owner is missing
     if [ "$CMD" != "_fw_batch_cmd" ]; then
@@ -2040,10 +2028,10 @@ _firewall_start() {
 
   if [ -n "$ISP_INTERFACE" ]; then
     for IF in $ISP_INTERFACE; do
-      _fw_iface_rules "$CMD" "-o $IF" "-i $IF"
+      _fw_flow_rules "$CMD" "$REAL_CMD" $IPT_GROUP_POST $IPT_GROUP_PRE "-o $IF" "-i $IF" 0
     done
   else
-    _fw_iface_rules "$CMD" "" ""
+    _fw_flow_rules "$CMD" "$REAL_CMD" $IPT_GROUP_POST $IPT_GROUP_PRE "" "" 0
   fi
 
   if [ "$CMD" != "_fw_batch_cmd" ]; then
@@ -2051,9 +2039,7 @@ _firewall_start() {
   fi
 
   if [ "$ENABLE_HOTSPOT" = "1" ]; then
-    $CMD -w -t mangle -N $IPT_GROUP_FWD 2>/dev/null
-    $CMD -w -t mangle -F $IPT_GROUP_FWD
-    while $CMD -w -t mangle -D FORWARD -j $IPT_GROUP_FWD 2>/dev/null; do :; done
+    _fw_chain_reset "$CMD" mangle $IPT_GROUP_FWD FORWARD
 
     $CMD -w -t mangle -A $IPT_GROUP_FWD -m mark --mark $MARK_PROCESSED -j RETURN
     if [ -z "$ISP_INTERFACE" ]; then
@@ -2069,10 +2055,10 @@ _firewall_start() {
 
     if [ -n "$ISP_INTERFACE" ]; then
       for IF in $ISP_INTERFACE; do
-        _fw_fwd_rules "$CMD" "$REAL_CMD" "-o $IF" "-i $IF"
+        _fw_flow_rules "$CMD" "$REAL_CMD" $IPT_GROUP_FWD $IPT_GROUP_FWD "-o $IF" "-i $IF" 1
       done
     else
-      _fw_fwd_rules "$CMD" "$REAL_CMD" "" ""
+      _fw_flow_rules "$CMD" "$REAL_CMD" $IPT_GROUP_FWD $IPT_GROUP_FWD "" "" 1
     fi
 
     $CMD -w -t mangle -I FORWARD 1 -j $IPT_GROUP_FWD
@@ -2082,9 +2068,7 @@ _firewall_start() {
     # are not buffered at all, and a `-F`/`-X` for a chain missing from that
     # transaction makes iptables-restore fail (then nothing starts).
     if "$REAL_CMD" -w -t mangle -S $IPT_GROUP_FWD >/dev/null 2>&1; then
-      while "$REAL_CMD" -w -t mangle -D FORWARD -j $IPT_GROUP_FWD 2>/dev/null; do :; done
-      "$REAL_CMD" -w -t mangle -F $IPT_GROUP_FWD 2>/dev/null
-      "$REAL_CMD" -w -t mangle -X $IPT_GROUP_FWD 2>/dev/null
+      _fw_chain_remove "$REAL_CMD" mangle $IPT_GROUP_FWD FORWARD
     fi
   fi
 }
@@ -2103,28 +2087,7 @@ _firewall_stop_batch() { # <iptables|ip6tables> [include_mq=0|1]
   in=$(printf '%s\n' "$save_out" | awk -v cmd="$CMD" -v inc_mq="$include_mq" \
     -v mchains=" $IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $IPT_GROUP_APP " \
     -v natc="$IPT_GROUP_NAT" -v mqc="$IPT_GROUP_MQ" \
-    -v mp="$MARK_PROCESSED" -v mrenat="$MARK_RENAT" -v mttl="$MARK_TTL_ICMP" '
-    function nx(s,   p, a, b) {
-      p = index(s, "/")
-      if (p > 0) { a = substr(s, 1, p - 1); b = substr(s, p + 1) } else { a = s; b = "" }
-      sub(/^0x/, "", a); while (length(a) > 1 && substr(a, 1, 1) == "0") a = substr(a, 2)
-      if (b != "") {
-        sub(/^0x/, "", b); while (length(b) > 1 && substr(b, 1, 1) == "0") b = substr(b, 2)
-        return a "/" b
-      }
-      return a
-    }
-    function nx_eq(raw, ref) {
-      if (index(ref, "/") > 0 && index(raw, "/") == 0) return nx(raw) == nx(substr(ref, 1, index(ref, "/") - 1))
-      return nx(raw) == nx(ref)
-    }
-    function get_flag(line, pat,   idx, rest) {
-      idx = index(line, pat)
-      if (idx == 0) return ""
-      rest = substr(line, idx + length(pat))
-      sub(/[[:space:]].*$/, "", rest)
-      return rest
-    }
+    -v mp="$MARK_PROCESSED" -v mrenat="$MARK_RENAT" -v mttl="$MARK_TTL_ICMP" "$_AWK_IPT_FUNCS"'
     function is_ours(tbl, ch) {
       if (tbl == "mangle") return index(mchains, " " ch " ") > 0
       if (tbl == "nat" && cmd == "iptables") return ch == natc
@@ -2221,6 +2184,16 @@ _firewall_stop() { # <iptables|ip6tables> [include_mq=0|1]
 # Meta QUIC: immediate REJECT (ICMP port unreachable) instead of silent drop,
 # forcing apps (Instagram, Facebook) to fall back to TCP immediately. Filter
 # table is used because mangle does not support REJECT targets.
+_meta_quic_reject() { # <cmd> <rule args...> -> 1 if REJECT is unsupported
+  local C="$1"
+  shift
+  "$C" -w -t filter -A "$IPT_GROUP_MQ" "$@" 2>/dev/null && return 0
+  log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
+  "$C" -w -t filter -F "$IPT_GROUP_MQ" 2>/dev/null
+  "$C" -w -t filter -X "$IPT_GROUP_MQ" 2>/dev/null
+  return 1
+}
+
 _meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
   local C="$1" n ex uids chunk
   command -v "$C" >/dev/null 2>&1 || return 0
@@ -2232,29 +2205,19 @@ _meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
   if app_mode_active && [ -s "$APP_UIDS_FILE" ] && has_ipt_feature "$C" -m owner --uid-owner 0 -j RETURN; then
     uids=$(cat "$APP_UIDS_FILE" 2>/dev/null | tr ',' '\n' | grep -E '^[0-9]+$' | sort -n -u)
     if [ "$APP_MODE" = "exclude" ]; then
+      # listed apps stay untouched, everything else is rejected
       for chunk in $uids; do
         $C -w -t filter -A $IPT_GROUP_MQ -m owner --uid-owner "$chunk" -j RETURN 2>/dev/null || true
       done
-      $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" 2>/dev/null || {
-        log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
-        $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
-        return 0
-      }
+      _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" || return 0
     else
+      # only the listed apps are rejected
       for chunk in $uids; do
-        $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -m owner --uid-owner "$chunk" -j REJECT --reject-with "$3" 2>/dev/null || {
-          log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
-          $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
-          return 0
-        }
+        _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -m owner --uid-owner "$chunk" -j REJECT --reject-with "$3" || return 0
       done
     fi
   else
-    $C -w -t filter -A $IPT_GROUP_MQ -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" 2>/dev/null || {
-      log_msg "$C: no REJECT support — Meta QUIC reject is unavailable"
-      $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
-      return 0
-    }
+    _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" || return 0
   fi
   $C -w -t filter -I OUTPUT 1 -j $IPT_GROUP_MQ
   if [ "$ENABLE_HOTSPOT" = "1" ]; then
@@ -2266,10 +2229,7 @@ meta_quic_stop() {
   local C
   for C in iptables ip6tables; do
     command -v "$C" >/dev/null 2>&1 || continue
-    $C -w -t filter -S $IPT_GROUP_MQ >/dev/null 2>&1 || continue
-    while $C -w -t filter -D OUTPUT -j $IPT_GROUP_MQ 2>/dev/null; do :; done
-    while $C -w -t filter -D FORWARD -j $IPT_GROUP_MQ 2>/dev/null; do :; done
-    $C -w -t filter -F $IPT_GROUP_MQ 2>/dev/null; $C -w -t filter -X $IPT_GROUP_MQ 2>/dev/null
+    _fw_chain_remove "$C" filter $IPT_GROUP_MQ OUTPUT FORWARD
   done
   return 0
 }
@@ -2281,12 +2241,6 @@ meta_quic_start() {
     _meta_quic_chain ip6tables "$META_NET6" icmp6-port-unreachable
   fi
 }
-
-firewall_iptables()  { _firewall_start iptables; }
-firewall_ip6tables() { [ "$IPV6_ENABLED" = "0" ] && return 0; _firewall_start ip6tables; }
-
-firewall_iptables_restore()  { _firewall_start_restore iptables; }
-firewall_ip6tables_restore() { [ "$IPV6_ENABLED" = "0" ] && return 0; _firewall_start_restore ip6tables; }
 
 bpf_offload_detach() {
   local tc_bin="/system/bin/tc"
@@ -2395,7 +2349,40 @@ restore_tether_offload() {
   fi
 }
 
-# check both rc: firewall_ip6tables returns 0 when IPv6 is off, masking an iptables failure
+# Apply one address family: iptables-restore when available (one transaction),
+# otherwise rule by rule. rc 2 means "fail closed" (include mode without UIDs):
+# the caller must tear both families down, so it is never retried as a failure.
+_fw_start_family() {
+  local CMD="$1" rc=0
+  if command -v "$CMD-restore" >/dev/null 2>&1; then
+    _firewall_start_restore "$CMD" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$rc" -eq 2 ]; then
+      return 2
+    fi
+    rc=0
+  fi
+  _firewall_start "$CMD" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    return 2
+  fi
+  if [ "$rc" -ne 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+_fw_start_abort() {
+  _firewall_stop iptables >/dev/null 2>&1 || true
+  _firewall_stop ip6tables >/dev/null 2>&1 || true
+  meta_quic_stop >/dev/null 2>&1 || true
+  FW_IN_START=0
+  FW_APP_UIDS=""
+  FW_APP_UIDS_SET=0
+}
+
 firewall_start() {
   local rc=0 v4_rc=0 v6_rc=0
   FW_IN_START=1
@@ -2404,51 +2391,28 @@ firewall_start() {
   sysctl_apply net.netfilter.nf_conntrack_acct 1
   FW_RESTORE_DIR="$STATE_DIR/firewall-restore"
   mkdir -p "$FW_RESTORE_DIR" 2>/dev/null
-  if command -v iptables-restore >/dev/null 2>&1; then
-    firewall_iptables_restore || v4_rc=$?
-    if [ "$v4_rc" -eq 2 ]; then
-      rc=2
-    elif [ "$v4_rc" -ne 0 ]; then
-      v4_rc=0
-      firewall_iptables || v4_rc=$?
-      if [ "$v4_rc" -eq 2 ]; then rc=2; elif [ "$v4_rc" -ne 0 ]; then rc=1; fi
-    fi
-  else
-    firewall_iptables || v4_rc=$?
-    if [ "$v4_rc" -eq 2 ]; then rc=2; elif [ "$v4_rc" -ne 0 ]; then rc=1; fi
-  fi
-  if [ "$rc" -eq 2 ]; then
-    _firewall_stop iptables >/dev/null 2>&1 || true
-    _firewall_stop ip6tables >/dev/null 2>&1 || true
-    meta_quic_stop >/dev/null 2>&1 || true
-    FW_IN_START=0
-    FW_APP_UIDS=""
-    FW_APP_UIDS_SET=0
+  _fw_start_family iptables || v4_rc=$?
+  if [ "$v4_rc" -eq 2 ]; then
+    _fw_start_abort
     return 1
+  fi
+  if [ "$v4_rc" -ne 0 ]; then
+    rc=1
   fi
   if [ "$IPV6_ENABLED" = "0" ]; then
     _firewall_stop ip6tables >/dev/null 2>&1 || true
-  elif command -v ip6tables-restore >/dev/null 2>&1; then
-    firewall_ip6tables_restore || v6_rc=$?
-    if [ "$v6_rc" -eq 2 ]; then
-      rc=2
-    elif [ "$v6_rc" -ne 0 ]; then
-      v6_rc=0
-      firewall_ip6tables || v6_rc=$?
-      if [ "$v6_rc" -eq 2 ]; then rc=2; elif [ "$v6_rc" -ne 0 ]; then rc=1; fi
-    fi
   else
-    firewall_ip6tables || v6_rc=$?
-    if [ "$v6_rc" -eq 2 ]; then rc=2; elif [ "$v6_rc" -ne 0 ]; then rc=1; fi
+    _fw_start_family ip6tables || v6_rc=$?
   fi
   FW_IN_START=0
   FW_APP_UIDS=""
   FW_APP_UIDS_SET=0
-  if [ "$rc" -eq 2 ]; then
-    _firewall_stop iptables >/dev/null 2>&1 || true
-    _firewall_stop ip6tables >/dev/null 2>&1 || true
-    meta_quic_stop >/dev/null 2>&1 || true
+  if [ "$v6_rc" -eq 2 ]; then
+    _fw_start_abort
     return 1
+  fi
+  if [ "$v6_rc" -ne 0 ]; then
+    rc=1
   fi
   if [ "$IPV6_ENABLED" = "1" ] && ! _firewall_family_ok ip6tables; then
     # logged on start, not on every watchdog re-apply; the doctor keeps showing it
