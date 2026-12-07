@@ -3526,15 +3526,18 @@ wl_probe() {
   else echo partial; fi
 }
 
-on_wifi() {
+_wlan_up() { # 0 when a Wi-Fi interface is up
   local d n="${NFQWS_SYSNET:-/sys/class/net}"
-  local s up=0 dev
   for d in "$n"/wlan* "$n"/swlan*; do
     [ -r "$d/operstate" ] || continue
-    s=$(cat "$d/operstate" 2>/dev/null)
-    [ "$s" = up ] && { up=1; break; }
+    [ "$(cat "$d/operstate" 2>/dev/null)" = up ] && return 0
   done
-  [ "$up" = 1 ] || return 1
+  return 1
+}
+
+on_wifi() {
+  local dev
+  _wlan_up || return 1
   # A phone sharing mobile data has wlan* up too; Wi-Fi means the traffic
   # actually leaves through wlan. No route: keep the old interface-based answer.
   dev=$(route_interface)
@@ -3593,7 +3596,7 @@ smart_active() { case "$NFQWS_BASE_ARGS" in *zapret-smart.lua*) return 0 ;; esac
 
 # Network ID & label: Wi-Fi by SSID, mobile by operator code. Offline if no route.
 smart_net_id() {
-  local dev ssid op name d n="${NFQWS_SYSNET:-/sys/class/net}" s
+  local dev ssid op name
   dev=$(route_interface)
   if [ -z "$dev" ]; then printf 'offline\t'; return 0; fi
   case "$dev" in
@@ -3606,14 +3609,10 @@ smart_net_id() {
       return 0
       ;;
     tun*|tap*|wg*|awg*|vpn*|warp*|ppp*|tailscale*|ipsec*)
-      for d in "$n"/wlan* "$n"/swlan*; do
-        [ -r "$d/operstate" ] || continue
-        s=$(cat "$d/operstate" 2>/dev/null)
-        if [ "$s" = up ] && ssid=$(current_ssid) && [ -n "$ssid" ]; then
-          printf 'wifi-%s\t%s' "$(printf '%s' "$ssid" | cksum | cut -d' ' -f1)" "$ssid"
-          return 0
-        fi
-      done
+      if _wlan_up && ssid=$(current_ssid) && [ -n "$ssid" ]; then
+        printf 'wifi-%s\t%s' "$(printf '%s' "$ssid" | cksum | cut -d' ' -f1)" "$ssid"
+        return 0
+      fi
       ;;
   esac
   op=$(getprop gsm.operator.numeric 2>/dev/null)
