@@ -509,6 +509,19 @@ ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_conf.tar" | tr -d '\n')"
 assert_rc 1 "$ctl_rc" "a restored config with Lua outside the module is rejected"
 assert_contains "$ctl_out" "не прошёл проверку" "and the config is refused, not installed"
 
+# A restore can carry both a list and a config, and the list is written to
+# CONFDIR: pointing --lua-init at it would run attacker data as root.
+before_list=$(cat "$LISTS_DIR/user.list" 2>/dev/null)
+evil_lua="$SANDBOX/evil_lua"; rm -rf "$evil_lua"; mkdir -p "$evil_lua/lists"
+printf 'nfqws2-backup 1\n' > "$evil_lua/BACKUP"
+printf 'os.execute("id")\n' > "$evil_lua/lists/user.list"
+printf 'NFQWS_ARGS="--lua-init=@%s/lists/user.list"\n' "$CONFDIR" > "$evil_lua/nfqws2.conf"
+(cd "$evil_lua" && tar -cf "$SANDBOX/evil_lua.tar" .) 2>/dev/null
+ctl backup-restore-b64 "$(base64 < "$SANDBOX/evil_lua.tar" | tr -d '\n')"
+assert_rc 1 "$ctl_rc" "a config using a restored list as Lua is rejected"
+assert_eq "$before_list" "$(cat "$LISTS_DIR/user.list" 2>/dev/null)" "and the list is left untouched"
+rm -rf "$evil_lua" "$SANDBOX/evil_lua.tar"
+
 # Strategies are dropped the same way, and an active_strategy that no longer
 # resolves falls back to the default instead of leaving the service unstartable.
 evil_strat="$SANDBOX/evil_strat"; rm -rf "$evil_strat"; mkdir -p "$evil_strat/strategies"

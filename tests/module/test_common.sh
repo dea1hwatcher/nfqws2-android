@@ -176,6 +176,28 @@ printf 'NFQWS_ARGS="--debug=@/data/local/tmp/nfqws.log"\n' >> "$CONFFILE"
 validate_conf_file "$CONFFILE" >/dev/null 2>&1
 assert_rc 1 $? "a debug log outside the module is rejected"
 
+# A restored archive can write CONFDIR lists, so a list file must never be
+# loadable as Lua (it would be a config-driven root code execution path).
+conf_reset
+printf 'NFQWS_ARGS="--lua-init=@%s/lists/user.list"\n' "$CONFDIR" >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 1 $? "a lua-init pointing at a config directory list is rejected"
+
+conf_reset
+printf 'NFQWS_ARGS="--debug=@%s/nfqws2.log"\n' "$LOG_DIR" >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 0 $? "a debug log inside the log directory is accepted"
+
+conf_reset
+printf 'NFQWS_ARGS="--pidfile=%s/x.pid"\n' "$STATE_DIR" >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 0 $? "a pidfile inside the state directory is accepted"
+
+conf_reset
+printf 'NFQWS_ARGS="--pidfile=/data/local/tmp/x.pid"\n' >> "$CONFFILE"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 1 $? "a pidfile outside the state directory is rejected"
+
 conf_reset
 printf 'NFQWS_ARGS="--lua-init=@$LUA_DIR/zapret-lib.lua"\n' >> "$CONFFILE"
 validate_conf_file "$CONFFILE" >/dev/null 2>&1
