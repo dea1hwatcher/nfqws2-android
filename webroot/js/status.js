@@ -188,8 +188,8 @@ let currentCatalogCategory = 'tcp_tls';
 function switchStratTab(tab){
   const isPresets = tab === 'presets';
   const tabPre = $('strat-tab-presets'), tabCat = $('strat-tab-catalogs');
-  if(tabPre) tabPre.classList.toggle('on', isPresets);
-  if(tabCat) tabCat.classList.toggle('on', !isPresets);
+  if(tabPre){ tabPre.classList.toggle('on', isPresets); tabPre.setAttribute('aria-selected', isPresets ? 'true' : 'false'); }
+  if(tabCat){ tabCat.classList.toggle('on', !isPresets); tabCat.setAttribute('aria-selected', !isPresets ? 'true' : 'false'); }
   const vPre = $('strat-presets-view'), vCat = $('strat-catalogs-view');
   if(vPre) vPre.hidden = !isPresets;
   if(vCat) vCat.hidden = isPresets;
@@ -222,12 +222,12 @@ async function loadCatalogCategory(cat){
     const tabIdx = line.indexOf('\t');
     const idx = tabIdx !== -1 ? line.slice(0, tabIdx) : '';
     const text = tabIdx !== -1 ? line.slice(tabIdx + 1) : line;
-    return '<div class="list-item two-line" style="align-items:flex-start;padding:10px 16px;">' +
-      '<span class="li-text" style="gap:4px;">' +
+    return '<div class="list-item two-line catalog-item">' +
+      '<span class="li-text">' +
         '<span class="li-primary t-label-large">#' + esc(idx) + '</span>' +
-        '<div class="li-mono" style="font-size:12px;line-height:1.4;word-break:break-all;color:var(--md-sys-color-on-surface-variant);">' + esc(text) + '</div>' +
+        '<div class="li-mono catalog-arg">' + esc(text) + '</div>' +
       '</span>' +
-      '<span class="li-trail" style="align-self:center;">' +
+      '<span class="li-trail self-center">' +
         '<button class="btn sm tonal with-icon state" onclick="applyCatalogModule(' + jsArg(cat) + ', ' + jsArg(idx) + ')">' +
           icon('check', 's16') + '<span>' + esc(t('Подменить')) + '</span>' +
         '</button>' +
@@ -242,7 +242,7 @@ async function applyCatalogModule(cat, idx){
   if(r.code === 0){
     toast(t('Модуль успешно подменён в действующем пресете'));
     closeSheet();
-    stat(true);
+    stat(true, true);
   } else {
     toast(errText(r, 'Не удалось подменить модуль'));
   }
@@ -254,7 +254,7 @@ async function rollbackStrategy(){
   if(r.code === 0){
     toast(t('Конфигурация успешно откатана'));
     closeSheet();
-    await stat(true);
+    await stat(true, true);
     await loadStrategies();
   } else {
     toast(t('Не удалось выполнить откат'));
@@ -298,7 +298,7 @@ async function restoreReplacedStrategy(name){
   if(r.code === 0){
     toast(t('Пресет восстановлен'));
     closeSheet();
-    stat(true);
+    stat(true, true);
   } else {
     toast(errText(r, 'Не удалось восстановить'));
   }
@@ -391,7 +391,7 @@ async function reapplyStealth(){
   const r = await withBusy(['stealth']);
   if(r.code === 0){
     toast(t('Скрытие успешно применено'));
-    await stat(true);
+    await stat(true, true);
     if(openSheetId === 'stealth-sheet') openStealthSheet();
   } else {
     toast(errText(r, 'Не удалось применить скрытие'));
@@ -557,13 +557,17 @@ function renderStatus(force){
   setHTML('warn', w, false);
 }
 
-let statPending = null;
-async function stat(quiet){
-  if(statPending) return statPending;
-  statPending = (async () => {
+let statPending = null, statEpoch = 0;
+async function stat(quiet, force){
+  const isForce = force !== undefined ? !!force : !quiet;
+  if(isForce) statEpoch++;
+  if(statPending && !isForce) return statPending;
+  const myEpoch = statEpoch;
+  const p = (async () => {
     if(!quiet) busy(true);
     const raw = await ctl(['json-status']);
     if(!quiet) busy(false);
+    if(myEpoch !== statEpoch) return;
     let j = null, a = raw.indexOf('{'), b = raw.lastIndexOf('}');
     if(a >= 0 && b > a){ try { j = JSON.parse(raw.slice(a, b + 1)); } catch(e) {} }
     if(!j){
@@ -584,7 +588,8 @@ async function stat(quiet){
     renderStatus();
     if(currentPage === 'lists'){ renderMode(); renderListFiles(); }
   })();
-  try { return await statPending; } finally { statPending = null; }
+  statPending = p;
+  try { return await p; } finally { if(statPending === p) statPending = null; }
 }
 
 /* Quiet auto-refresh while the screen is visible, skipped while busy */

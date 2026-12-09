@@ -240,23 +240,6 @@ function wrapTextMatchesInDom(root, matches, curIdx){
   }
 }
 
-function applySearchHighlights(html, query, curIdx){
-  if(!query || typeof document === 'undefined') return html;
-  const box = document.createElement('div');
-  box.innerHTML = html;
-  const text = box.textContent || '';
-  const qLower = query.toLowerCase(), tLower = text.toLowerCase();
-  const matches = [];
-  let idx = 0;
-  while((idx = tLower.indexOf(qLower, idx)) !== -1){
-    matches.push({ start: idx, end: idx + qLower.length });
-    idx += qLower.length;
-    if(matches.length > 5000) break;
-  }
-  wrapTextMatchesInDom(box, matches, curIdx);
-  return box.innerHTML;
-}
-
 function highlightEditor(){
   hlFrame = 0;
   const ta = $('panel-editor-text'), pre = $('ce-hl'), box = $('code-edit');
@@ -448,6 +431,7 @@ function openSlideEditor(type, key){
     hint: t('Имена пакетов по одному на строку, например com.example.app.'), load: ['get-list', 'apps']});
 }
 async function openEditorWith(o){
+  o.loading = !!o.load;
   o.original = o.dirty ? null : (o.load ? null : o.text);
   editorCtx = o;
   closeEditorSearch();
@@ -471,12 +455,13 @@ async function openEditorWith(o){
   editorReturnFocus = document.activeElement;
   $('code-edit').style.display = '';
   $('editor-panel').classList.add('open');
-  setBackgroundInert(true);
+  syncOverlayInert();
   scheduleSync();
   if(o.load){
     const r = await ctlx(o.load, 30000);
     if(editorCtx !== o) return;
     if(r.code){
+      o.loading = false;
       teardownEditor(true);
       editorCtx = null;
       scheduleSync();
@@ -485,6 +470,7 @@ async function openEditorWith(o){
     }
     try { ta.value = o.b64 ? unb64(r.out.replace(/\s+/g, '')) : r.out; }
     catch(e){
+      o.loading = false;
       teardownEditor(true);
       editorCtx = null;
       scheduleSync();
@@ -497,6 +483,7 @@ async function openEditorWith(o){
     if(dedupBtnAfter) dedupBtnAfter.disabled = false;
     highlightEditor();
   }
+  o.loading = false;
   o.original = o.dirty ? null : ta.value;
   updateEditorDirty();
   // Do not focus a large file: the keyboard pulls all text into the input context (TransactionTooLargeException)
@@ -513,7 +500,7 @@ function teardownEditor(large){
   ta.value = '';
   pre.textContent = '';
   panel.classList.remove('open');
-  if(!openSheetId) setBackgroundInert(false);
+  syncOverlayInert();
   if(large){ void panel.offsetHeight; panel.style.transition = ''; box.style.display = ''; }
   else setTimeout(() => { if(!editorCtx) box.style.display = ''; }, 480);
 }
@@ -603,6 +590,7 @@ if(searchInp){
       editorSearchNav(e.shiftKey ? -1 : 1);
     } else if(e.key === 'Escape'){
       e.preventDefault();
+      e.stopPropagation();
       closeEditorSearch();
     }
   });
@@ -615,6 +603,7 @@ if(editorPanel){
       openEditorSearch();
     } else if(e.key === 'Escape' && $('editor-search-bar') && !$('editor-search-bar').hidden){
       e.preventDefault();
+      e.stopPropagation();
       closeEditorSearch();
     }
   });

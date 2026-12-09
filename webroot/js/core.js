@@ -210,6 +210,23 @@ document.addEventListener('pointerdown', e => {
 }, {passive: true});
 
 document.addEventListener('keydown', e => {
+  if(e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End'){
+    const tab = e.target && e.target.closest && e.target.closest('[role="tablist"] > [role="tab"]');
+    if(tab){
+      const list = tab.closest('[role="tablist"]');
+      const tabs = list ? [...list.querySelectorAll('[role="tab"]:not([disabled])')].filter(t => t.offsetParent !== null) : [];
+      if(tabs.length > 1){
+        const idx = tabs.indexOf(tab);
+        if(idx >= 0){
+          e.preventDefault();
+          const next = e.key === 'Home' ? 0 : (e.key === 'End' ? tabs.length - 1 : (e.key === 'ArrowRight' ? (idx + 1) % tabs.length : (idx - 1 + tabs.length) % tabs.length));
+          tabs[next].focus();
+          tabs[next].click();
+          return;
+        }
+      }
+    }
+  }
   if(e.key !== 'Enter' && e.key !== ' ') return;
   const el = e.target && e.target.closest && e.target.closest('[role="button"]:not(button)');
   if(el && !el.classList.contains('is-disabled')){ e.preventDefault(); el.click(); }
@@ -232,7 +249,7 @@ function openMenu(anchor, items, opts){
     mi.type = 'button';
     mi.setAttribute('role', 'menuitem');
     mi.innerHTML = ('icon' in it ? '<span class="mi-icon">' + (it.icon ? icon(it.icon, 's24') :
-        '<span style="display:block;width:24px;height:24px"></span>') + '</span>' : '') +
+        '<span class="mi-pad"></span>') + '</span>' : '') +
       '<span class="mi-text">' + esc(it.label) + (it.sub ? '<span class="mi-sub">' + esc(it.sub) + '</span>' : '') + '</span>';
     mi.onclick = () => { close(); if(it.onClick) it.onClick(); };
     menu.append(mi);
@@ -325,29 +342,33 @@ function spawnRun(cmd, ms, onLine, opts){
     const fin = (c, extraErr) => {
       if(done) return; done = 1; clearTimeout(tm); clearTimeout(maxTm);
       setTimeout(() => { delete window[id]; }, 1000);
-      if(buf.replace(/[\r\n]/g, '')) take(buf.replace(/[\r\n]/g, ''));
+      const rem = buf.replace(/[\r\n]/g, '');
+      buf = '';
+      if(rem) take(rem, true);
       if(extraErr) err.push(extraErr);
       while(out.length && out[out.length - 1] === '') out.pop();   // trailing blank before the exit code
       res({code: rc != null ? rc : (+c || 0), out: out.join('\n'), err: err.join('\n')});
     };
     const armIdle = () => {
-      if(!idleMs) return;
+      if(done || !idleMs) return;
       clearTimeout(tm);
       tm = setTimeout(() => fin(-1, t('Таймаут')), idleMs);
     };
-    const take = rec => {
+    const take = (rec, flushing) => {
+      if(done && !flushing) return;
       if(rec.indexOf(RC_TAG) === 0){ rc = parseInt(rec.slice(RC_TAG.length), 10) || 0; return; }
-      armIdle();
+      if(!flushing) armIdle();
       out.push(rec);
       if(onLine) try { onLine(rec); } catch(e) {}
     };
     child.stdout.on('data', d => {
+      if(done) return;
       armIdle();
       buf += String(d).replace(/[\r\n]/g, '');
       let i;
-      while((i = buf.indexOf(REC)) >= 0){ take(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while(!done && (i = buf.indexOf(REC)) >= 0){ take(buf.slice(0, i)); buf = buf.slice(i + 1); }
     });
-    child.stderr.on('data', d => err.push(String(d)));
+    child.stderr.on('data', d => { if(!done) err.push(String(d)); });
     child.on('exit', c => fin(rc == null && c != null ? c : rc));
     child.on('error', e => fin(1, String(e)));
     window[id] = child;
@@ -420,7 +441,10 @@ function toast(m, action){
   const b = $('prompt-action');
   snackAction = action || null;
   b.hidden = !action;
-  if(action) b.textContent = action.label || t('Повторить');
+  if(action){
+    b.textContent = action.label || t('Повторить');
+    b.setAttribute('aria-label', b.textContent);
+  }
   const pc = $('prompt-container');
   pc.classList.add('show');
   clearTimeout(pc._t);
@@ -484,12 +508,39 @@ function onLongPress(root, sel, fn){
 }
 
 /* Busy indicator under the app bar */
-let busyCount = 0;
+let busyCount = 0, progressPct = null;
 function busy(on){
   busyCount = Math.max(0, busyCount + (on ? 1 : -1));
   const idle = busyCount === 0;
-  $('progress-top').hidden = idle;
+  if(progressPct === null) $('progress-top').hidden = idle;
   $('content').setAttribute('aria-busy', idle ? 'false' : 'true');
+}
+function setProgress(pct){
+  const top = $('progress-top');
+  if(!top) return;
+  const barWrap = top.firstElementChild;
+  const bar = barWrap && barWrap.firstElementChild;
+  if(pct == null){
+    progressPct = null;
+    if(barWrap){
+      barWrap.classList.remove('determinate');
+      barWrap.removeAttribute('aria-valuenow');
+      barWrap.removeAttribute('aria-valuemin');
+      barWrap.removeAttribute('aria-valuemax');
+    }
+    if(bar) bar.style.width = '';
+    top.hidden = (busyCount === 0);
+    return;
+  }
+  progressPct = Math.max(0, Math.min(100, Math.round(pct)));
+  top.hidden = false;
+  if(barWrap){
+    barWrap.classList.add('determinate');
+    barWrap.setAttribute('aria-valuemin', '0');
+    barWrap.setAttribute('aria-valuemax', '100');
+    barWrap.setAttribute('aria-valuenow', String(progressPct));
+  }
+  if(bar) bar.style.width = progressPct + '%';
 }
 async function withBusy(a, ms){
   busy(true);
@@ -527,13 +578,14 @@ function dialogResolve(val){
   if(!$('dialog-wrap').classList.contains('open')) return;
   const cb = dialogCb; dialogCb = null;
   $('dialog-wrap').classList.remove('open');
+  syncOverlayInert();
   const back = dialogReturnFocus; dialogReturnFocus = null;
   if(back && document.contains(back)) try { back.focus({preventScroll: true}); } catch(e) {}
   scheduleSync();
   if(cb) cb(val);
 }
 function mdDialog(opts){
-  if(dialogCb) dialogResolve(false);
+  if(dialogCb) dialogResolve(null);
   return new Promise(res => {
     dialogCb = res;
     dialogReturnFocus = document.activeElement;
@@ -550,9 +602,11 @@ function mdDialog(opts){
     const ok = $('d-ok');
     ok.className = 'btn text state' + (opts.danger ? ' danger' : '');
     ok.textContent = opts.ok || t('ОК');
+    ok.setAttribute('aria-label', ok.textContent);
     const cancel = $('d-cancel');
     cancel.hidden = opts.cancel === false;
     cancel.textContent = typeof opts.cancel === 'string' ? opts.cancel : t('Отмена');
+    cancel.setAttribute('aria-label', cancel.textContent);
     const f = $('d-field');
     f.hidden = !opts.input;
     if(opts.input){
@@ -565,22 +619,24 @@ function mdDialog(opts){
     /* alertdialog for interrupting confirmations only; an input is a plain dialog */
     dlg.setAttribute('role', opts.input ? 'dialog' : 'alertdialog');
     $('dialog-wrap').classList.add('open');
+    syncOverlayInert();
     scheduleSync();
     setTimeout(() => { (opts.input ? $('d-input') : dlg).focus(); }, 80);
   });
 }
-const mdConfirm = (title, text, o) => mdDialog(Object.assign({title, text}, o || {})).then(v => !!v);
+const mdConfirm = (title, text, o) => mdDialog(Object.assign({title, text}, o || {})).then(v => v === true);
 async function mdPrompt(title, text, value, label, extra){
   extra = extra || {};
   return mdDialog({title, text, ok: extra.ok || t('Сохранить'), icon: false,
     input: {value, label, type: extra.type, inputmode: extra.inputmode}})
-    .then(v => (v === false ? null : v));
+    .then(v => (v === false || v == null ? null : v));
 }
 $('d-ok').onclick = () => dialogResolve($('d-field').hidden ? true : $('d-input').value.trim());
 $('d-input').onkeydown = e => { if(e.key === 'Enter') dialogResolve($('d-input').value.trim()); };
 $('dialog-wrap').addEventListener('keydown', e => {
   if(e.key !== 'Tab') return;
-  const els = [...$('dialog').querySelectorAll('button, input')].filter(el => el.offsetParent !== null && !el.disabled);
+  const els = [...$('dialog').querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(el => el.offsetParent !== null);
   if(!els.length) return;
   const first = els[0], last = els[els.length - 1], a = document.activeElement;
   if(e.shiftKey && (a === first || a === $('dialog'))){ e.preventDefault(); last.focus(); }
@@ -594,13 +650,15 @@ const PAGE_META = {
   logs:     {title: 'Журналы', init: () => loadLog(),
              actions: [{icon: 'refresh', label: 'Обновить журнал', fn: () => loadLog()}]},
   config:   {title: 'Конфиг', init: () => confInit()},
-  bench:    {title: 'Тестирование', init: () => initBenchSelector()},
+  bench:    {title: 'Тестирование', init: () => {
+              initBenchSelector();
+              if(typeof testInit === 'function') testInit();
+            }},
   settings: {title: 'Настройки', child: true, init: () => renderSettings()},
   smart:    {title: 'Умный режим', child: true, parent: 'settings', init: () => smartInit()},
   wifi:     {title: 'Домашняя Wi‑Fi', child: true, parent: 'settings', init: () => wifiInit()},
   apps:     {title: 'Фильтр приложений', child: true, parent: 'settings', init: () => appsInit(),
              actions: [{icon: 'refresh', label: 'Обновить список приложений', fn: () => loadPk(true)}]},
-  test:     {title: 'Проверка доступности', child: true, parent: 'settings', init: () => testInit()},
   diag:     {title: 'Диагностика', child: true, parent: 'settings', init: () => diagInit(),
              actions: [{icon: 'refresh', label: 'Проверить снова', fn: () => diagInit()}]}
 };
@@ -613,7 +671,9 @@ function renderAppBar(page, animate){
   $('settings-btn').hidden = !!m.child;
   const tEl = $('app-title');
   tEl.textContent = t(m.title);
-  if(animate !== false && !isAnimationsDisabled()){ tEl.classList.remove('swap'); void tEl.offsetWidth; tEl.classList.add('swap'); }
+  if(animate !== false && !matchMedia('(prefers-reduced-motion: reduce)').matches && !isAnimationsDisabled()){
+    tEl.classList.remove('swap'); void tEl.offsetWidth; tEl.classList.add('swap');
+  }
   fillBarActions(m.actions);
 }
 function fillBarActions(actions){
@@ -704,7 +764,9 @@ function slidePages(from, to, opt){
   const timing = {duration: ms, easing: SLIDE_EASE, fill: 'forwards'};
   const a1 = from.animate([{transform: 'translateX(' + dx + 'px)'}, {transform: 'translateX(' + (-dir * W) + 'px)'}], timing);
   const a2 = to.animate([{transform: 'translateX(' + (dx + dir * W) + 'px)'}, {transform: 'none'}], timing);
+  let timer = 0;
   const cleanup = () => {
+    clearTimeout(timer);
     a1.cancel(); a2.cancel();
     from.classList.remove('leaving');
     from.style.cssText = '';
@@ -712,15 +774,16 @@ function slidePages(from, to, opt){
   };
   transitionCleanup = cleanup;
   a2.onfinish = cleanup;
+  timer = setTimeout(cleanup, ms + 250);
 }
 
 /* Horizontal swipe with vertical pan-y priority */
-const swipe = {st: 0}, pageInited = new Set(['control']);
+const swipe = {st: 0, dx: 0}, pageInited = new Set(['control']);
 function swipeBlocked(t){
-  if(!t || !t.closest || !t.closest('#content, #nav-bar, #app-bar') || t.closest('.no-swipe')) return true;
+  if(!t || !t.closest || !t.closest('#scroller, #content, #nav-bar, #app-bar') || t.closest('.no-swipe')) return true;
   const ed = t.closest('input, textarea, select, [contenteditable="true"]');
   if(ed && (ed === document.activeElement || ed.type === 'range')) return true;
-  for(let el = t; el && el.id !== 'content' && el.id !== 'nav-bar' && el.id !== 'app-bar'; el = el.parentElement){
+  for(let el = t; el && el.id !== 'scroller' && el.id !== 'content' && el.id !== 'nav-bar' && el.id !== 'app-bar'; el = el.parentElement){
     if(el.classList && el.classList.contains('log-view')) continue;
     if(el.scrollWidth > el.clientWidth + 1){
       const ox = getComputedStyle(el).overflowX;
@@ -779,7 +842,7 @@ document.addEventListener('pointerdown', e => {
   if(swipe.st || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
   if(!swipeAllowed() || swipeBlocked(e.target)) return;
   if(e.pointerType !== 'mouse' && (e.clientX < 10 || e.clientX > innerWidth - 10)) return;
-  swipe.st = 1; swipe.id = e.pointerId;
+  swipe.st = 1; swipe.id = e.pointerId; swipe.dx = 0;
   swipe.x0 = e.clientX; swipe.y0 = e.clientY;
   swipe.trail = [[e.timeStamp, e.clientX]];
 });
@@ -835,11 +898,9 @@ function navigate(page, slide){
     if(!PAGE_META[page].child) scroller.scrollTo({top: 0, behavior: (typeof isAnimationsDisabled === 'function' && isAnimationsDisabled()) ? 'auto' : 'smooth'});
     return;
   }
-  if(currentPage === 'test' && typeof stopTest === 'function' && typeof testRunning !== 'undefined' && testRunning){
-    stopTest();
-  }
-  if(currentPage === 'test' && typeof dcStopStability === 'function' && typeof dcStabRunning !== 'undefined' && dcStabRunning){
-    dcStopStability();
+  if(currentPage === 'bench'){
+    if(typeof stopTest === 'function' && typeof testRunning !== 'undefined' && testRunning) stopTest();
+    if(typeof dcStopStability === 'function' && typeof dcStabRunning !== 'undefined' && dcStabRunning) dcStopStability();
   }
   closeMenu();
   const d0 = pageDepth(currentPage), d1 = pageDepth(page);
@@ -927,7 +988,11 @@ const NAV_QUICK = {
     benchRunning
       ? {icon: 'stop', label: t('Остановить'), onClick: () => goThen('bench', runBench)}
       : {icon: 'play', label: t('Запустить тестирование'), onClick: () => goThen('bench', runBench)},
-    {icon: 'tune', label: t('Стратегии для теста'), onClick: () => goThen('bench', openBenchSelectSheet)}
+    {icon: 'tune', label: t('Стратегии для теста'), onClick: () => goThen('bench', openBenchSelectSheet)},
+    {icon: 'wifi', label: t('Проверка доступности'), onClick: () => goThen('bench', () => {
+      if(typeof selectBenchTab === 'function') selectBenchTab('reachability');
+      if(typeof runTest === 'function') runTest();
+    })}
   ]
 };
 document.querySelectorAll('.nav-dest').forEach(b => onLongPress(b, null, () => {
@@ -1011,9 +1076,9 @@ function stretchRelease(){
 }
 document.addEventListener('touchstart', e => {
   stretchRelease();
-  if(e.touches.length !== 1 || !e.target.closest || !e.target.closest('#content')) return;
+  if(e.touches.length !== 1 || !e.target.closest || !e.target.closest('#scroller, #content')) return;
   if(openSheetId || editorCtx || transitionCleanup || matchMedia('(prefers-reduced-motion: reduce)').matches || isAnimationsDisabled()) return;
-  for(let el = e.target; el && el.id !== 'content'; el = el.parentElement){
+  for(let el = e.target; el && el.id !== 'scroller' && el.id !== 'content'; el = el.parentElement){
     if(el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return;
   }
   stretch.el = document.querySelector('.page.active');
@@ -1076,12 +1141,22 @@ scroller.addEventListener('scroll', () => $('app-bar').classList.toggle('scrolle
 
 /* ── Modal bottom sheets: single shared scrim ───────────────────────────── */
 let openSheetId = null, sheetReturnFocus = null;
-function setBackgroundInert(on){
+function syncOverlayInert(){
   if(!('inert' in HTMLElement.prototype)) return;
+  const dlgEl = $('dialog-wrap');
+  const edEl = $('editor-panel');
+  const dlgOpen = !!(dlgEl && dlgEl.classList.contains('open'));
+  const edOpen = !!(edEl && edEl.classList.contains('open'));
+  const sheetOpen = !!openSheetId;
+  const baseInert = dlgOpen || edOpen || sheetOpen;
   ['#content', '.app-bar', '.nav-bar'].forEach(sel => {
     const el = document.querySelector(sel);
-    if(el) el.inert = on;
+    if(el) el.inert = baseInert;
   });
+  document.querySelectorAll('.sheet').forEach(el => {
+    el.inert = (el.id === openSheetId) ? (dlgOpen || edOpen) : false;
+  });
+  if(edEl) edEl.inert = edOpen ? dlgOpen : false;
 }
 function openSheet(id){
   if(openSheetId && openSheetId !== id) closeSheet();
@@ -1091,7 +1166,7 @@ function openSheet(id){
   el.tabIndex = -1;
   el.classList.add('open');
   $('sheet-scrim').classList.add('show');
-  setBackgroundInert(true);
+  syncOverlayInert();
   setTimeout(() => el.focus({ preventScroll: true }), 60);
   scheduleSync();
 }
@@ -1103,10 +1178,11 @@ function closeSheet(){
   if(el.id === 'bench-select-sheet' && $('bench-select-list')) $('bench-select-list').innerHTML = '';
   sheetScrimRelease();
   $('sheet-scrim').classList.remove('show');
-  setBackgroundInert(false);
-  if(sheetReturnFocus && sheetReturnFocus.focus) sheetReturnFocus.focus({ preventScroll: true });
+  const back = sheetReturnFocus;
   sheetReturnFocus = null;
   openSheetId = null;
+  syncOverlayInert();
+  if(back && back.focus) back.focus({ preventScroll: true });
   scheduleSync();
 }
 function openMonetModal(){ drawThemeUI(); openSheet('monet-modal'); }
@@ -1114,7 +1190,7 @@ function openMonetModal(){ drawThemeUI(); openSheet('monet-modal'); }
 /* ── Back handler: overlays -> child page -> home -> exit ───────────────── */
 function handleBack(allowExit){
   if(openMenuEntry){ closeMenu(); return true; }
-  if($('dialog-wrap').classList.contains('open')){ dialogResolve(false); return true; }
+  if($('dialog-wrap').classList.contains('open')){ dialogResolve(null); return true; }
   if($('editor-panel').classList.contains('open')){
     if(typeof closeEditorSearch === 'function' && !$('editor-search-bar').hidden){ closeEditorSearch(); return true; }
     closeSlideEditor(); return true;
@@ -1167,7 +1243,10 @@ addEventListener('popstate', e => {
   if(d < was) handleBack(true);
   scheduleSync();
 });
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, scheduleSync, true));
+['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => {
+  const layers = uiLayers();
+  if((layers ? layers + 1 : 0) !== histDepth) scheduleSync();
+}, true));
 
 function updateScrollLock(){
   const lock = !!(openSheetId || editorCtx || openMenuEntry || $('dialog-wrap').classList.contains('open'));
@@ -1240,22 +1319,22 @@ document.querySelectorAll('.sheet').forEach(initSheetDrag);
 
 /* ── List sheet: pull-down dismiss from top ─────────────────────────────── */
 function initSheetSwipe(sheet){
-  const list = sheet.querySelector('.sheet-scroll');
-  if(!list) return;
-  let y0 = 0, lastY = 0, lastT = 0, v = 0, state = '', inList = false;
+  if(!sheet) return;
+  let y0 = 0, lastY = 0, lastT = 0, v = 0, state = '', activeList = null;
   sheet.addEventListener('touchstart', e => {
     state = '';
+    const sc = e.target.closest('.sheet-scroll');
+    activeList = (sc && sheet.contains(sc)) ? sc : null;
     if(e.touches.length !== 1 || e.target.closest('.sheet-drag')) return;
     if(e.target.closest('.wheel, input[type=range]')) return;
     y0 = lastY = e.touches[0].clientY; lastT = e.timeStamp; v = 0;
-    inList = !!e.target.closest('.sheet-scroll');
-    state = !inList || list.scrollTop <= 0 ? 'wait' : 'scroll';
+    state = !activeList || activeList.scrollTop <= 0 ? 'wait' : 'scroll';
   }, {passive: true});
   sheet.addEventListener('touchmove', e => {
     if(!state || state === 'scroll') return;
     const y = e.touches[0].clientY, dy = y - y0;
     if(state === 'wait'){
-      if(dy < 0 || (inList && list.scrollTop > 0)){ state = 'scroll'; return; }
+      if(dy < 0 || (activeList && activeList.scrollTop > 0)){ state = 'scroll'; return; }
       if(e.cancelable) e.preventDefault();
       if(dy < 8) return;
       state = 'drag'; y0 = y; sheet.style.transition = 'none';

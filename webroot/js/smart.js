@@ -155,7 +155,7 @@ function renderSmart(){
         '<input type="text" id="smart-bench-domain" placeholder="' + esc(t('Свой домен (опционально)')) + '" aria-label="' + esc(t('Свой домен (опционально)')) + '" data-ta="placeholder,aria-label" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" value="' + esc(smartBenchDomain || '') + '" oninput="smartBenchDomain = this.value.trim()" onkeydown="if(event.key===\'Enter\')toggleSmartBench()" />' +
       '</div>' +
       '<div class="row mt-sm">' +
-        '<button class="btn with-icon state' + (smartBenchRunning ? ' tonal' : '') + '" id="smart-bench-btn" onclick="toggleSmartBench()">' +
+        '<button class="btn with-icon state' + (smartBenchRunning ? ' tonal' : '') + '" id="smart-bench-btn"' + (smartBenchStopping ? ' disabled' : '') + ' onclick="toggleSmartBench()">' +
           icon(smartBenchRunning ? 'pause' : 'play', 's18') +
           '<span>' + esc(smartBenchRunning ? t('Остановить') : t('Тестировать')) + '</span>' +
         '</button>' +
@@ -330,6 +330,7 @@ async function smartImport(files){
   smartLoad();
 }
 
+let smartBenchStopping = false;
 const SMART_BENCH_SLOTS = [
   ['tls', 'TLS (сайты)'],
   ['google', 'Google & YT'],
@@ -393,15 +394,21 @@ function renderSmartBenchList(){
 
 async function toggleSmartBench(){
   if(smartBenchRunning){
+    if(smartBenchStopping) return;
     smartBenchCancelled = true;
-    smartBenchRunning = false;
+    smartBenchStopping = true;
     smartBenchBadgeText = t('Остановлено');
     renderSmart();
     // a local flag alone leaves the ctl process probing and the uid-0 include
     // rule installed on the device, so stop the run there too
-    await ctlx(['probe-cancel']);
+    try { await ctlx(['probe-cancel']); } finally {
+      smartBenchStopping = false;
+      smartBenchRunning = false;
+      renderSmart();
+    }
     return;
   }
+  if(smartBenchStopping) return;
   const run = ++smartBenchRun;
   smartBenchRunning = true;
   smartBenchCancelled = false;

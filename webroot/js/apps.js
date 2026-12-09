@@ -145,7 +145,8 @@ function setAppTypeFilter(type){
 async function getAppsList(){
   if(appsCache) return appsCache;
   const r = await ctlx(['get-list', 'apps']);
-  appsCache = new Set((r.code ? '' : r.out).split('\n').map(s => s.trim()).filter(s => s && s[0] !== '#'));
+  if(r.code !== 0) return null;
+  appsCache = new Set((r.out || '').split('\n').map(s => s.trim()).filter(s => s && s[0] !== '#'));
   return appsCache;
 }
 /* Debounced: up to 120 rows are rebuilt per keystroke and innerHTML is the expensive part */
@@ -159,7 +160,7 @@ async function drawPk(animate){
   const s = await getAppsList();
   const hasWork = pkgs.some(isAppWork);
   const workChip = $('pk-chip-work');
-  if(workChip) workChip.style.display = hasWork ? '' : 'none';
+  if(workChip){ workChip.hidden = !hasWork; workChip.style.display = hasWork ? '' : 'none'; }
   if(!hasWork && appTypeFilter === 'work'){
     appTypeFilter = 'all';
     const wrap = $('pk-filter-chips');
@@ -195,10 +196,10 @@ async function drawPk(animate){
     const ub = (typeof b === 'object' && b && b.userId != null) ? Number(b.userId) : 0;
     return ua - ub;
   });
-  const selectedPkgs = new Set([...s].map(k => {
+  const selectedPkgs = s ? new Set([...s].map(k => {
     const i = k.indexOf(':');
     return i > 0 ? k.slice(i + 1) : k;
-  })).size;
+  })).size : 0;
   $('pk-count').textContent = t('Найдено {0} из {1}, выбрано {2}', shown.length, pkgs.length, selectedPkgs) +
     (shown.length > 120 ? '. ' + t('Показаны первые 120, уточните поиск') : '');
   const slice = shown.slice(0, 120);
@@ -243,6 +244,11 @@ async function drawPk(animate){
 }
 async function togglePkgKey(key, p, want){
   const s = await getAppsList();
+  if(!s){
+    toast(t('Не удалось загрузить apps.list — изменение отменено'));
+    await drawPk(false);
+    return;
+  }
   if(want){
     s.add(key);
   } else {

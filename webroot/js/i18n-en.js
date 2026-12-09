@@ -5,6 +5,8 @@ EN = {
  "Таймаут": "Timeout",
  "Нет моста ksu.exec": "No ksu.exec bridge",
  "Повторить": "Retry",
+ "Действие": "Action",
+ "Опрос службы…": "Checking service…",
  "ОК": "OK",
  "Отмена": "Cancel",
  "Значение": "Value",
@@ -346,7 +348,6 @@ EN = {
  "Информация о провайдере отсутствует": "No provider information",
  "Копировать отчёт": "Copy report",
  "Отчёт скопирован в буфер обмена": "Report copied to clipboard",
- "Сайты и сервисы": "Websites & services",
  "Блокировки TCP 16-20KB": "TCP 16-20KB blocking",
  "Проверка DNS и перехват": "DNS check & hijacking",
  "Категории проверок": "Test categories",
@@ -419,6 +420,10 @@ EN = {
   "Автоподбор стратегий": "Strategy auto-selection",
   "Нет результатов для отчёта": "No results for report",
   "Тестирование стратегий": "Strategy testing",
+  "Тестирование доменов": "Domain testing",
+  "Режимы тестирования": "Testing modes",
+  "Доступность": "Reachability",
+  "Домены": "Domains",
   "Стратегии для теста": "Strategies to test",
   "Все доступные": "All available",
   "Все доступные ({0})": "All available ({0})",
@@ -716,6 +721,8 @@ EN = {
   "Превышено время ожидания": "Timed out",
   "Тестирование прервано": "Benchmark interrupted",
   "Тестирование прервано по таймауту": "Benchmark timed out",
+  "Не удалось загрузить apps.list — изменение отменено": "Failed to load apps.list — change cancelled",
+  "Список домашних сетей ещё не загружен": "Home Wi-Fi list is not loaded yet",
   "Служба вернётся к стратегии по умолчанию (сейчас служба остановлена). Выученное сохранится.": "The service will switch back to the default strategy (currently stopped). Learned data is kept."
 };
 

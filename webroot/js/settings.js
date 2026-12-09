@@ -32,7 +32,6 @@ function renderSettings(force){
       {icon: 'auto', title: 'Умный режим', on: "navigate('smart')", chevron: true},
       {icon: 'apps', title: 'Фильтр приложений', on: "navigate('apps')", chevron: true},
       {icon: 'status', title: 'nfqws2 Helper', sub: t('Плитка быстрых настроек и уведомление о состоянии'), on: 'openHelperApp()', chevron: true},
-      {icon: 'test', title: 'Проверка доступности', on: "navigate('test')", chevron: true},
       {icon: 'medical', title: 'Диагностика', on: "navigate('diag')", chevron: true}
     ]],
     ['Резервная копия', [
@@ -145,18 +144,24 @@ function rerenderAll(){
   if(typeof renderBenchFastToggle === 'function') renderBenchFastToggle();
   if(currentPage === 'apps'){ renderAppModes(); drawPk(false); }
   if(currentPage === 'wifi') renderWifi();
-  if(currentPage === 'test') testInit();
+  if(currentPage === 'bench' && typeof testInit === 'function') testInit();
   if(currentPage === 'diag') diagInit();
   if(currentPage === 'logs') loadLog();
   if(currentPage === 'config'){ loadImports(); checkConfModified(); }
 }
 
 /* Home Wi-Fi */
-let homeList = [], currentSsid = '';
+let homeList = [], homeLoaded = false, currentSsid = '';
 async function wifiInit(){
   renderWifi();
   const [r1, r2] = await Promise.all([ctlx(['get-list', 'home']), ctlx(['wifi-ssid'])]);
-  homeList = (r1.code ? '' : r1.out).split('\n').map(s => s.replace(/\r$/, '')).filter(s => s.trim() && s.trim()[0] !== '#');
+  if(r1.code === 0){
+    homeLoaded = true;
+    homeList = (r1.out || '').split('\n').map(s => s.replace(/\r$/, '')).filter(s => s.trim() && s.trim()[0] !== '#');
+  } else {
+    homeLoaded = false;
+    toast(errText(r1, 'Не удалось загрузить home_wifi.list'));
+  }
   currentSsid = r2.code ? '' : r2.out.replace(/\n+$/, '');
   await stat(true);
   renderWifi();
@@ -184,6 +189,10 @@ function renderWifi(){
       esc(t('Домашних сетей пока нет. Подключитесь к своей Wi‑Fi — модуль сам предложит её добавить.')) + '</span></div>', false);
 }
 async function saveHomeList(list){
+  if(!homeLoaded){
+    toast(t('Список домашних сетей ещё не загружен'));
+    return false;
+  }
   const r = await withBusy(['save-list-b64', 'home', b64(list.join('\n') + (list.length ? '\n' : ''))], 30000);
   if(r.code){ toast(errText(r, 'Не удалось сохранить')); return false; }
   homeList = list;
@@ -462,7 +471,7 @@ function renderBenchSelectList(){
     const allInGroupSel = items.every(s => pendingBenchSet.has(s.name));
     const selCount = items.filter(s => pendingBenchSet.has(s.name)).length;
     parts.push(
-      '<div class="sheet-group" role="presentation" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+      '<div class="sheet-group sheet-group-row" role="presentation">' +
         '<span>' + esc(gt) + ' <span class="muted t-label-medium" data-bsgc="' + esc(g) + '">(' + selCount + '/' + items.length + ')</span></span>' +
         '<button type="button" class="btn text sm state" data-bsg="' + esc(g) + '">' +
           esc(allInGroupSel ? t('Снять') : t('Выбрать')) +
@@ -691,7 +700,7 @@ function renderBenchRow(idx, name, ok, total, avg_ms, top_fail, isRunning, yt_ok
   const stratTitle = typeof strategyName === 'function' ? strategyName(name) : name;
   if(isRunning){
     return '<div class="list-item two-line" id="benchrow' + idx + '">' +
-      '<span class="status info"><span class="spinner" style="width:14px;height:14px;"></span></span>' +
+      '<span class="status info"><span class="spinner sm"></span></span>' +
       '<span class="li-text">' +
         '<span class="li-primary truncate">' + esc(stratTitle) + ' <span class="muted li-mono">(' + esc(name) + ')</span></span>' +
         '<span class="li-secondary">' + esc(t('Тестирование соединений…')) + '</span>' +
@@ -722,16 +731,16 @@ function renderBenchRow(idx, name, ok, total, avg_ms, top_fail, isRunning, yt_ok
   let svcBadges = '';
   if(total > 0 && (yt_ok !== undefined || dc_ok !== undefined)){
     const ytPill = yt_ok > 0
-      ? '<span class="pill ok" style="padding:1px 6px;">YT ✓</span>'
-      : '<span class="pill tonal" style="padding:1px 6px;">YT ✗</span>';
+      ? '<span class="pill compact ok">YT ✓</span>'
+      : '<span class="pill compact tonal">YT ✗</span>';
     const dcPill = dc_ok > 0
-      ? '<span class="pill ok" style="padding:1px 6px;">DC ✓</span>'
-      : '<span class="pill tonal" style="padding:1px 6px;">DC ✗</span>';
-    svcBadges = ' <span style="display:inline-flex; gap:4px; margin-left:6px; vertical-align:middle;">' + ytPill + dcPill + '</span>';
+      ? '<span class="pill compact ok">DC ✓</span>'
+      : '<span class="pill compact tonal">DC ✗</span>';
+    svcBadges = ' <span class="badge-row">' + ytPill + dcPill + '</span>';
   }
   let regrBadge = '';
   if(broken && broken > 0){
-    regrBadge = ' <span class="pill bad" style="padding:1px 6px;" title="' + esc(t('Ломает ранее работавшие сайты')) + '">' + esc(t('Регрессия -{0}', broken)) + '</span>';
+    regrBadge = ' <span class="pill compact bad" title="' + esc(t('Ломает ранее работавшие сайты')) + '">' + esc(t('Регрессия -{0}', broken)) + '</span>';
   }
 
   const pct = total > 0 ? Math.round((ok / total) * 100) + '%' : '0%';
@@ -780,14 +789,14 @@ function renderBenchBest(name, ok, total, avg_ms, best_yt, best_dc){
     '</button>';
   }
 
-  el.innerHTML = '<div class="subhead-row" style="margin-top:0;">' +
+  el.innerHTML = '<div class="subhead-row mt-0">' +
     '<span class="subhead plain">' + esc(t('Лучшая стратегия по результатам прохода')) + '</span>' +
     '<span class="badge number tonal">' + esc(countBadge) + '</span>' +
   '</div>' +
   '<div class="t-body-medium">' +
     esc(descText) +
   '</div>' +
-  '<div class="row" style="margin-top:12px; gap:8px; flex-wrap:wrap;">' +
+  '<div class="row wrap gap-sm mt-md">' +
     '<button class="btn with-icon state ' + (isCurrent ? 'tonal' : '') + '" onclick="applyBenchStrategy(' + jsArg(name) + ')"' + (isCurrent ? ' disabled' : '') + '>' +
       icon(isCurrent ? 'check' : 'tune', 's18') +
       '<span>' + (isCurrent ? esc(t('Стратегия «{0}» уже действует', stratTitle)) : esc(t('Применить «{0}»', stratTitle))) + '</span>' +
@@ -828,6 +837,8 @@ function resetBenchResults(){
   if(best){ best.hidden = true; best.innerHTML = ''; }
 }
 
+let benchRunToken = 0;
+
 async function stopBench(){
   if(!benchRunning) return;
   benchCancelled = true;
@@ -843,10 +854,14 @@ async function runBench(){
   }
 
   if(typeof isSmartMode === 'function' && isSmartMode()){
-    const opt = await mdConfirm(t('Тестирование в умном режиме'),
-      t('Включён умный режим. Перейти в Умный режим для калибровки вариантов без перезапуска службы?'),
-      {ok: t('В умный режим'), cancel: t('Тестировать монолитные')});
-    if(opt){
+    const opt = await mdDialog({
+      title: t('Тестирование в умном режиме'),
+      text: t('Включён умный режим. Перейти в Умный режим для калибровки вариантов без перезапуска службы?'),
+      ok: t('В умный режим'),
+      cancel: t('Тестировать монолитные')
+    });
+    if(opt == null) return;
+    if(opt === true){
       if(typeof navigate === 'function') navigate('smart');
       setTimeout(() => {
         const sb = $('smart-bench-box');
@@ -856,6 +871,7 @@ async function runBench(){
     }
   }
 
+  const runToken = ++benchRunToken;
   benchRunning = true;
   benchCancelled = false;
   benchSlotsLabel = '';
@@ -865,13 +881,14 @@ async function runBench(){
 
   let gotBest = false;
   const onLine = l => {
-    if(benchCancelled) return;
+    if(benchCancelled || runToken !== benchRunToken) return;
     const p = l.split('\t');
     if(p[0] === 'BENCH_MODE') {
       // Bench reports concurrent slot count to display in badge
       benchSlotsLabel = (p[1] === 'parallel' && (+p[2] || 0) > 1) ? ' · ' + t('Параллельно: {0}', +p[2]) : '';
     } else if(p[0] === 'BENCH_START') {
       benchTotalStrats = +p[1] || 0;
+      if(typeof setProgress === 'function') setProgress(2);
       const badge = $('bench-badge');
       if(badge){
         badge.hidden = false;
@@ -880,6 +897,7 @@ async function runBench(){
       }
     } else if(p[0] === 'BENCH_RUN') {
       const idx = p[1], strat = p[2], total = p[3];
+      if(typeof setProgress === 'function' && (+total || 0) > 0) setProgress(5 + ((+idx) / (+total)) * 85);
       const badge = $('bench-badge');
       if(badge){
         badge.hidden = false;
@@ -911,6 +929,7 @@ async function runBench(){
       }
     } else if(p[0] === 'BENCH_VERIFY') {
       const strat = p[2] || '';
+      if(typeof setProgress === 'function') setProgress(95);
       const badge = $('bench-badge');
       if(badge && strat){
         badge.hidden = false;
@@ -941,6 +960,8 @@ async function runBench(){
     if(sel && sel.length) args.push('--strategies=' + sel.join(','));
     res = await ctlx(args, 2400000, onLine, { idleMs: 180000, maxMs: 2400000 });
   } finally {
+    if(runToken !== benchRunToken) return;
+    if(typeof setProgress === 'function') setProgress(null);
     benchRunning = false;
     const failed = !benchCancelled && ((res && res.code !== 0) || !gotBest);
     const timedOut = failed && res && (res.code === -1 || res.code === 124 || res.code === 143 || /таймаут|timeout/i.test(res.err || ''));
@@ -967,7 +988,7 @@ async function runBench(){
         }
       });
       if(failed){
-        if(timedOut) ctlx(['probe-cancel'], 8000).catch(() => {});
+        ctlx(['probe-cancel'], 8000).catch(() => {});
         const msg = timedOut
           ? t('Тестирование прервано по таймауту')
           : (typeof errText === 'function' ? errText(res || {}, 'Тестирование не удалось') : t('Тестирование не удалось'));

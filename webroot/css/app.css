@@ -24,6 +24,7 @@ pre.appear > * { animation: none; }
   background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);
   font-size: var(--ts-label-small); line-height: var(--lh-label-small); font-weight: var(--w-emph); white-space: nowrap;
   font-variant-numeric: tabular-nums; }
+.pill.compact { padding: 1px 6px; }
 .pill.tonal { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); }
 .pill.ok { background: color-mix(in srgb, var(--status-ok) 18%, transparent); color: var(--status-ok); }
 .pill.bad { background: color-mix(in srgb, var(--status-bad) 18%, transparent); color: var(--status-bad); }
@@ -64,10 +65,30 @@ pre.appear > * { animation: none; }
 .chip.filter:not(.selected) { padding-left: 16px; }
 .chip.filter.selected .chip-check { width: 18px; }
 
+/* Connected Button Group styling for #bench-subtabs (M3 Expressive) */
+#bench-subtabs { flex-wrap: nowrap; gap: 3px; }
+#bench-subtabs .chip {
+  flex: 1 1 0; min-width: 0; height: 44px; padding: 0 10px; justify-content: center;
+  border: 0; border-radius: var(--shape-small);
+  background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface);
+  transition: background-color var(--dur-short) var(--standard), color var(--dur-short) var(--standard),
+              border-radius var(--dur-medium) var(--spring);
+}
+#bench-subtabs .chip::before { inset: -2px 0; }
+#bench-subtabs .chip:first-child { border-start-start-radius: var(--shape-full); border-end-start-radius: var(--shape-full); }
+#bench-subtabs .chip:last-child { border-start-end-radius: var(--shape-full); border-end-end-radius: var(--shape-full); }
+#bench-subtabs .chip.selected,
+#bench-subtabs .chip:active { border-radius: var(--shape-full); }
+#bench-subtabs .chip.selected {
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
+  font-weight: var(--w-bold);
+}
+#bench-subtabs .chip > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+
 /* Main screen switch */
 .main-switch { display: flex; align-items: center; gap: 16px; min-height: 72px; padding: 16px 24px; cursor: pointer;
   border-radius: var(--shape-extra-large); background: var(--md-sys-color-surface-container-high);
-  font-size: 20px; line-height: 26px; font-weight: var(--w-medium);
+  font-size: var(--ts-title-large); line-height: var(--lh-title-large); font-weight: var(--w-medium);
   color: var(--md-sys-color-on-surface); transition: background-color var(--dur-medium) var(--standard), color var(--dur-medium) var(--standard); }
 .main-switch.on { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
 .grow { flex: 1 1 auto; min-width: 0; }
@@ -81,7 +102,7 @@ pre.appear > * { animation: none; }
 
 /* Editor: highlight layer under transparent text */
 .code-edit { position: relative; flex: 1; min-height: 0; overflow: hidden;
-  border-radius: var(--shape-card); background: var(--md-sys-color-surface-container-low); }
+  border-radius: var(--shape-medium); background: var(--md-sys-color-surface-container-low); }
 .code-edit > pre, .code-edit > textarea {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 16px; border: 0;
   font-family: var(--md-font-code); font-size: 13px; line-height: 1.6; letter-spacing: 0; word-spacing: 0;
@@ -96,9 +117,9 @@ pre.appear > * { animation: none; }
 .code-edit.plain > textarea { color: var(--md-sys-color-on-surface); -webkit-text-fill-color: currentColor; }
 
 /* Token colors: VS Code light/dark */
-:root { --tk-keyword: #0000ff; --tk-string: #a31515; --tk-string2: #811f3f; --tk-comment: #008000; --tk-number: #098658;
-  --tk-var2: #001080; --tk-type: #267f99; --tk-def: #0070c1; --tk-builtin: #795e26; --tk-atom: #0451a5;
-  --tk-error: #cd3131; --tk-warn: #b07a00; --tk-tag: #800000; }
+:root { --tk-keyword: #0000ff; --tk-string: #a31515; --tk-string2: #811f3f; --tk-comment: #008000; --tk-number: #06734a;
+  --tk-var2: #001080; --tk-type: #196b83; --tk-def: #0070c1; --tk-builtin: #795e26; --tk-atom: #0451a5;
+  --tk-error: #cd3131; --tk-warn: #875b00; --tk-tag: #800000; }
 html[data-mode="dark"] { --tk-keyword: #569cd6; --tk-string: #ce9178; --tk-string2: #d16969; --tk-comment: #6a9955; --tk-number: #b5cea8;
   --tk-var2: #9cdcfe; --tk-type: #4ec9b0; --tk-def: #4fc1ff; --tk-builtin: #dcdcaa; --tk-atom: #c586c0;
   --tk-error: #f48771; --tk-warn: #cca700; --tk-tag: #569cd6; }
@@ -119,25 +140,42 @@ html[data-mode="dark"] { --tk-keyword: #569cd6; --tk-string: #ce9178; --tk-strin
 .log-view .tk-variable, .code-edit .tk-variable { color: inherit; }
 
 .log-summary .list-item { min-height: 56px; }
+.list-item.catalog-item { align-items: flex-start; padding: 10px 16px; }
+.list-item.catalog-item .li-text { gap: 4px; }
+.catalog-arg { font-size: var(--ts-body-small); line-height: 1.4; word-break: break-all; color: var(--md-sys-color-on-surface-variant); }
 
-/* Landscape: two columns */
+/* Landscape: two columns + M3E Flexible Horizontal Nav Bar */
 @media (orientation: landscape) and (min-width: 700px) {
-  :root { --content-max: 1200px; }
+  :root { --content-max: 1200px; --navbar-height: 56px; }
   .sheet { max-width: 760px; }
+  .nav-bar-inner { width: auto; padding: 0 16px; gap: 6px; justify-content: center; }
+  .nav-dest {
+    flex: 0 0 auto; height: var(--navbar-height);
+    flex-direction: row; align-items: center; justify-content: center; gap: 8px; padding: 0 18px;
+  }
+  .nav-dest:focus-visible .nav-ind { outline: none; }
+  .nav-dest:focus-visible::after {
+    content: ""; position: absolute; inset: 4px 0; border-radius: var(--shape-full);
+    outline: 3px solid var(--md-sys-color-secondary); outline-offset: 2px;
+  }
+  .nav-dest[aria-current="page"]::before { transform: none; opacity: 1; }
+  .nav-ind { width: 24px; height: 24px; z-index: 1; }
+  .nav-ind::before { display: none; }
+  .nav-label { position: relative; z-index: 1; font-size: var(--ts-label-large); line-height: var(--lh-label-large); }
+  .nav-dest[aria-current="page"] .nav-label { color: var(--md-sys-color-on-secondary-container); }
   .page.split.active, .page.split.leaving {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; align-items: start; }
   .page.split > .pcol { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
   .logs-page.split.active, .logs-page.split.leaving { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
   .log-view { height: calc(100dvh - var(--top-inset) - var(--appbar-height) - var(--navbar-height) - var(--bottom-inset) - 96px); }
   .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap) 24px; align-items: start; }
-  .page[data-page="bench"], .page[data-page="wifi"], .page[data-page="apps"], .page[data-page="test"], .page[data-page="diag"] { max-width: 820px; margin: 0 auto; width: 100%; }
+  .page[data-page="bench"], .page[data-page="wifi"], .page[data-page="apps"], .page[data-page="diag"] { max-width: 820px; margin: 0 auto; width: 100%; }
 }
 
 /* Overlay scroll lock */
 html.scroll-locked, html.scroll-locked body { overflow: hidden; }
 .sheet, .sheet-scroll, .fs-body, .code-edit > textarea, .log-view, .menu { overscroll-behavior: contain; }
 .scrim, .dialog-scrim, .menu-back { touch-action: none; }
-.scrim, .dialog-wrap .dialog-scrim, .dialog-scrim { background: rgba(0, 0, 0, .45) !important; }
 
 /* Theme sheet */
 .theme-sheet { gap: 14px; }
@@ -244,13 +282,14 @@ html[data-containers="true"] #pk .list-item.selected + .list-item:not(.selected)
 }
 .editor-search-bar[hidden] { display: none !important; }
 .esb-inner {
-  display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 6px 0 12px;
+  display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 4px 0 12px;
   border-radius: var(--shape-full);
   background: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface);
   box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant);
   transition: box-shadow var(--dur-short) var(--standard);
 }
+.esb-inner .icon-btn.sm { width: 44px; height: 48px; }
 .esb-inner:focus-within {
   box-shadow: inset 0 0 0 2px var(--md-sys-color-primary);
 }
@@ -285,39 +324,60 @@ html[data-containers="true"] #pk .list-item.selected + .list-item:not(.selected)
 .whatsnew code { font-family: var(--md-font-code); font-size: .92em; padding: 0 3px; border-radius: 4px;
   background: var(--md-sys-color-surface-container-highest); }
 
-/* Hero Stealth Mode Pill (Bindhosts style) */
+/* Hero Stealth Mode Pill (48dp touch hit area wrapping visual pill) */
 .hero-stealth-pill {
   appearance: none;
   border: 0;
   display: inline-flex;
   align-items: center;
-  margin-top: 4px;
-  padding: 4px 12px;
+  min-height: 48px;
+  padding: 10px 0;
+  margin: -6px 0 -10px;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+  user-select: none;
+  touch-action: manipulation;
+}
+.hero-stealth-pill > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
   border-radius: var(--shape-full);
   font-size: var(--ts-label-medium);
   line-height: var(--lh-label-medium);
   font-weight: var(--w-medium);
   background: color-mix(in srgb, currentColor 10%, transparent);
   color: inherit;
-  cursor: pointer;
-  width: fit-content;
-  max-width: 100%;
-  user-select: none;
-  transition: background-color var(--dur-short) var(--standard);
+  transition: background-color var(--dur-short) var(--standard), transform var(--dur-short) var(--spring);
 }
-.hero-stealth-pill:hover {
-  background: color-mix(in srgb, currentColor 18%, transparent);
+.hero-stealth-pill:focus-visible { outline: none; }
+.hero-stealth-pill:focus-visible > span {
+  outline: 3px solid var(--md-sys-color-secondary);
+  outline-offset: 2px;
 }
-.hero-stealth-pill:active {
+@media (hover: hover) {
+  .hero-stealth-pill:hover > span {
+    background: color-mix(in srgb, currentColor 18%, transparent);
+  }
+}
+.hero-stealth-pill:active > span {
   transform: scale(.97);
 }
-.hero-stealth-pill.active {
+.hero-stealth-pill.active > span {
   color: var(--status-ok);
   background: color-mix(in srgb, var(--status-ok) 14%, transparent);
 }
-.hero.running .hero-stealth-pill.active {
+.hero.running .hero-stealth-pill.active > span {
   color: var(--md-sys-color-on-primary-container);
   background: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
+}
+.hero.paused .hero-stealth-pill.active > span {
+  color: var(--md-sys-color-on-tertiary-container);
+  background: color-mix(in srgb, var(--md-sys-color-tertiary) 18%, transparent);
 }
 .stealth-sheet-body {
   display: flex;

@@ -147,7 +147,7 @@ function roles(seedHex, dark, amoled, monochrome){
       R.outline = '#8e8e8e'; R.outlineVariant = '#444444';
       R.inverseSurface = '#e2e2e2'; R.inverseOnSurface = '#1b1b1b';
       R.inversePrimary = '#000000';
-      R.statusOk = '#6dd58c'; R.statusWarn = '#f0c14b'; R.statusBad = '#ffb4ab';
+      R.statusOk = '#79de96'; R.statusWarn = '#f0c14b'; R.statusBad = '#ffb4ab';
     } else {
       R.primary = p(80); R.onPrimary = p(20);
       R.primaryContainer = p(30); R.onPrimaryContainer = p(90);
@@ -169,7 +169,7 @@ function roles(seedHex, dark, amoled, monochrome){
       R.outline = p(60, 'neutralVariant'); R.outlineVariant = p(30, 'neutralVariant');
       R.inverseSurface = p(90, 'neutral'); R.inverseOnSurface = p(20, 'neutral');
       R.inversePrimary = p(40);
-      R.statusOk = '#6dd58c'; R.statusWarn = '#f0c14b'; R.statusBad = '#ffb4ab';
+      R.statusOk = '#79de96'; R.statusWarn = '#f0c14b'; R.statusBad = '#ffb4ab';
     }
   } else {
     if(isMono){
@@ -179,7 +179,7 @@ function roles(seedHex, dark, amoled, monochrome){
       R.secondaryContainer = '#e6e6e6'; R.onSecondaryContainer = '#1b1b1b';
       R.tertiary = '#606060'; R.onTertiary = '#ffffff';
       R.tertiaryContainer = '#e8e8e8'; R.onTertiaryContainer = '#1b1b1b';
-      R.error = e(40); R.onError = e(100); R.errorContainer = e(90); R.onErrorContainer = e(10);
+      R.error = e(38); R.onError = e(100); R.errorContainer = e(90); R.onErrorContainer = e(10);
       R.background = '#f9f9f9'; R.onBackground = '#1a1a1a';
       R.surface = '#f9f9f9'; R.onSurface = '#1a1a1a';
       R.surfaceVariant = '#e0e0e0'; R.onSurfaceVariant = '#444444';
@@ -192,7 +192,7 @@ function roles(seedHex, dark, amoled, monochrome){
       R.outline = '#757575'; R.outlineVariant = '#c6c6c6';
       R.inverseSurface = '#303030'; R.inverseOnSurface = '#f1f1f1';
       R.inversePrimary = '#ffffff';
-      R.statusOk = '#166a33'; R.statusWarn = '#6b5000'; R.statusBad = '#a01811';
+      R.statusOk = '#0c5425'; R.statusWarn = '#6b5000'; R.statusBad = '#a01811';
     } else {
       R.primary = p(40); R.onPrimary = p(100);
       R.primaryContainer = p(90); R.onPrimaryContainer = p(10);
@@ -200,7 +200,7 @@ function roles(seedHex, dark, amoled, monochrome){
       R.secondaryContainer = p(90, 'secondary'); R.onSecondaryContainer = p(10, 'secondary');
       R.tertiary = p(40, 'tertiary', TERTIARY_HUE); R.onTertiary = p(100, 'tertiary', TERTIARY_HUE);
       R.tertiaryContainer = p(90, 'tertiary', TERTIARY_HUE); R.onTertiaryContainer = p(10, 'tertiary', TERTIARY_HUE);
-      R.error = e(40); R.onError = e(100); R.errorContainer = e(90); R.onErrorContainer = e(10);
+      R.error = e(38); R.onError = e(100); R.errorContainer = e(90); R.onErrorContainer = e(10);
       R.background = p(98, 'neutral'); R.onBackground = p(10, 'neutral');
       R.surface = p(98, 'neutral'); R.onSurface = p(10, 'neutral');
       R.surfaceVariant = p(90, 'neutralVariant'); R.onSurfaceVariant = p(30, 'neutralVariant');
@@ -213,30 +213,12 @@ function roles(seedHex, dark, amoled, monochrome){
       R.outline = p(50, 'neutralVariant'); R.outlineVariant = p(80, 'neutralVariant');
       R.inverseSurface = p(20, 'neutral'); R.inverseOnSurface = p(95, 'neutral');
       R.inversePrimary = p(80);
-      R.statusOk = '#166a33'; R.statusWarn = '#6b5000'; R.statusBad = '#a01811';
+      R.statusOk = '#0c5425'; R.statusWarn = '#6b5000'; R.statusBad = '#a01811';
     }
   }
   if(isMono){
-    R.primaryFixed = '#e2e2e2'; R.primaryFixedDim = '#c6c6c6'; R.primaryFixedVariant = '#444444';
-    R.onPrimaryFixed = '#181818'; R.onPrimaryFixedVariant = '#444444';
-    R.secondaryFixed = '#e2e2e2'; R.secondaryFixedDim = '#c6c6c6'; R.secondaryFixedVariant = '#444444';
-    R.onSecondaryFixed = '#181818'; R.onSecondaryFixedVariant = '#444444';
-    R.tertiaryFixed = '#e2e2e2'; R.tertiaryFixedDim = '#c6c6c6';
-    R.tertiaryFixedVariant = '#444444'; R.onTertiaryFixed = '#181818';
-    R.onTertiaryFixedVariant = '#444444';
-    R.errorFixed = '#e2e2e2'; R.errorFixedDim = '#c6c6c6';
-    R.onErrorFixed = '#181818'; R.onErrorFixedVariant = '#444444';
     R.surfaceTint = dark ? '#ffffff' : '#000000'; R.shadow = '#000000'; R.scrim = '#000000';
   } else {
-    R.primaryFixed = p(90); R.primaryFixedDim = p(80); R.primaryFixedVariant = p(30);
-    R.onPrimaryFixed = p(10); R.onPrimaryFixedVariant = p(30);
-    R.secondaryFixed = p(90, 'secondary'); R.secondaryFixedDim = p(80, 'secondary'); R.secondaryFixedVariant = p(30, 'secondary');
-    R.onSecondaryFixed = p(10, 'secondary'); R.onSecondaryFixedVariant = p(30, 'secondary');
-    R.tertiaryFixed = p(90, 'tertiary', TERTIARY_HUE); R.tertiaryFixedDim = p(80, 'tertiary', TERTIARY_HUE);
-    R.tertiaryFixedVariant = p(30, 'tertiary', TERTIARY_HUE); R.onTertiaryFixed = p(10, 'tertiary', TERTIARY_HUE);
-    R.onTertiaryFixedVariant = p(30, 'tertiary', TERTIARY_HUE);
-    R.errorFixed = e(90); R.errorFixedDim = e(80);
-    R.onErrorFixed = e(10); R.onErrorFixedVariant = e(30);
     R.surfaceTint = dark ? p(80) : p(40); R.shadow = '#000000'; R.scrim = '#000000';
   }
   return R;
@@ -262,18 +244,7 @@ const ROLE_VAR = {
   outline: '--md-sys-color-outline', outlineVariant: '--md-sys-color-outline-variant',
   inverseSurface: '--md-sys-color-inverse-surface', inverseOnSurface: '--md-sys-color-inverse-on-surface',
   inversePrimary: '--md-sys-color-inverse-primary',
-  surfaceTint: '--md-sys-color-surface-tint', shadow: '--md-sys-color-shadow',
-  primaryFixed: '--md-sys-color-primary-fixed', primaryFixedDim: '--md-sys-color-primary-fixed-dim',
-  primaryFixedVariant: '--md-sys-color-primary-fixed-variant', onPrimaryFixed: '--md-sys-color-on-primary-fixed',
-  onPrimaryFixedVariant: '--md-sys-color-on-primary-fixed-variant',
-  secondaryFixed: '--md-sys-color-secondary-fixed', secondaryFixedDim: '--md-sys-color-secondary-fixed-dim',
-  secondaryFixedVariant: '--md-sys-color-secondary-fixed-variant', onSecondaryFixed: '--md-sys-color-on-secondary-fixed',
-  onSecondaryFixedVariant: '--md-sys-color-on-secondary-fixed-variant',
-  tertiaryFixed: '--md-sys-color-tertiary-fixed', tertiaryFixedDim: '--md-sys-color-tertiary-fixed-dim',
-  tertiaryFixedVariant: '--md-sys-color-tertiary-fixed-variant', onTertiaryFixed: '--md-sys-color-on-tertiary-fixed',
-  onTertiaryFixedVariant: '--md-sys-color-on-tertiary-fixed-variant',
-  errorFixed: '--md-sys-color-error-fixed', errorFixedDim: '--md-sys-color-error-fixed-dim',
-  onErrorFixed: '--md-sys-color-on-error-fixed', onErrorFixedVariant: '--md-sys-color-on-error-fixed-variant'
+  surfaceTint: '--md-sys-color-surface-tint', shadow: '--md-sys-color-shadow'
 };
 function applyTheme(skipUI){
   const dark = isDark();
@@ -478,6 +449,7 @@ async function detectSystemMonet(showToastNotice){
   if(!hex){
     for(const m of Array.from(out.matchAll(/(?:_|[#"'=:|]|(?:0x))([0-9a-fA-F]{6,8})\b/g)).reverse()){
       let h = m[1];
+      if(h.length === 7) continue;
       if(h.length === 8) h = h.slice(2);
       const c = ('#' + h).toLowerCase();
       if(c !== '#e2e2e9' && c !== '#000000' && c !== '#ffffff' && c !== '#111318'){ hex = c; break; }

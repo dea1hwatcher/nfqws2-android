@@ -185,8 +185,7 @@ const TEST_TABS = [
   ['web', 'Сайты'],
   ['ru', 'RU-сайты'],
   ['tcp16', 'TCP 16K'],
-  ['dns', 'DNS'],
-  ['domain', 'Домен']
+  ['dns', 'DNS']
 ];
 
 function openTestTabMenu(anchor){
@@ -197,6 +196,22 @@ function openTestTabMenu(anchor){
   })));
 }
 
+let currentBenchTab = 'strategies';
+const BENCH_TABS = ['strategies', 'reachability', 'domain'];
+
+function selectBenchTab(tab){
+  currentBenchTab = BENCH_TABS.includes(tab) ? tab : 'strategies';
+  document.querySelectorAll('#bench-subtabs .chip[data-btab]').forEach(btn => {
+    const on = btn.dataset.btab === currentBenchTab;
+    btn.classList.toggle('selected', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  if($('bench-block')) $('bench-block').hidden = currentBenchTab !== 'strategies';
+  if($('test-block')) $('test-block').hidden = currentBenchTab !== 'reachability';
+  if($('test-sec-domain')) $('test-sec-domain').hidden = currentBenchTab !== 'domain';
+  if(currentBenchTab === 'reachability' && !netInfoData) testInit();
+}
+
 function testInit(){
   stat(true).then(renderTestWarn);
   renderTestWarn();
@@ -204,29 +219,14 @@ function testInit(){
 }
 
 function selectTestTab(tab){
-  currentTestTab = tab;
   const tabItem = TEST_TABS.find(x => x[0] === tab) || TEST_TABS[0];
+  currentTestTab = tabItem[0];
   const lbl = $('test-tab-label');
   if(lbl) lbl.textContent = t(tabItem[1]);
 
-  const showWeb = tab === 'all' || tab === 'web' || tab === 'ru';
-  const showTcp = tab === 'all' || tab === 'tcp16';
-  const showDns = tab === 'all' || tab === 'dns';
-  const dom = tab === 'domain';
-  ['tb', 'test-warn', 'test-recommendation', 'test-empty', 'test-quic-status'].forEach(id => {
-    const el = $(id);
-    if(!el) return;
-    if(dom){ if(!el.hidden) el.dataset.domHidden = '1'; el.hidden = true; }
-    else if(el.dataset.domHidden){ delete el.dataset.domHidden; el.hidden = false; }
-  });
-  if($('test-sec-domain')) $('test-sec-domain').hidden = !dom;
-  if(!dom && typeof dcStopStability === 'function' && dcStabRunning) dcStopStability();
-  if(dom){
-    if($('test-sec-web')) $('test-sec-web').hidden = true;
-    if($('test-sec-tcp16')) $('test-sec-tcp16').hidden = true;
-    if($('test-sec-dns')) $('test-sec-dns').hidden = true;
-    return;
-  }
+  const showWeb = currentTestTab === 'all' || currentTestTab === 'web' || currentTestTab === 'ru';
+  const showTcp = currentTestTab === 'all' || currentTestTab === 'tcp16';
+  const showDns = currentTestTab === 'all' || currentTestTab === 'dns';
 
   if($('test-sec-web')) $('test-sec-web').hidden = !showWeb;
   if($('test-sec-tcp16')) $('test-sec-tcp16').hidden = !showTcp;
@@ -282,7 +282,7 @@ function renderTestWarn(){
 
 function testRow(i, h){
   return '<div class="list-item two-line" id="trow' + i + '">' +
-    '<span class="status info" id="ti' + i + '"><span class="spinner" style="width:14px;height:14px;"></span></span>' +
+    '<span class="status info" id="ti' + i + '"><span class="spinner sm"></span></span>' +
     '<span class="li-text"><span class="li-primary li-mono truncate">' + esc(h) + '</span>' +
       '<span class="li-secondary" id="ts' + i + '">' + esc(t('Проверка…')) + '</span></span>' +
     '<span class="li-trail li-value" id="tr' + i + '">…</span>' +
@@ -354,12 +354,14 @@ function renderDnsRow(i, name, ip, udp, doh, hijacked, detail){
 }
 
 function startBenchFromRec(){
+  const wasBench = typeof currentPage !== 'undefined' && currentPage === 'bench';
+  if(typeof selectBenchTab === 'function') selectBenchTab('strategies');
   navigate('bench');
   setTimeout(() => {
     const el = $('bench-block');
     if(el) el.scrollIntoView({ behavior: 'smooth' });
     if(typeof runBench === 'function') runBench();
-  }, 150);
+  }, wasBench ? 0 : 150);
 }
 
 function resetTestResults(){
@@ -461,7 +463,7 @@ async function runTest(){
   let tool = '';
 
   const onLine = l => {
-    if(testCancelled) return;
+    if(testCancelled || runToken !== testRunToken) return;
     const p = l.split('\t');
     if(p[0] === 'tool') {
       tool = p[1];
@@ -483,6 +485,10 @@ async function runTest(){
       const active = webResults[p[1]].list.filter(x => !x.skip);
       const rowEl = $('tr' + p[1]);
       if(rowEl) rowEl.textContent = active.filter(x => x.ok).length + '/' + active.length;
+      if(hosts.length > 0 && typeof setProgress === 'function'){
+        const doneCount = Object.values(webResults).filter(x => x.list && x.list.length >= 4).length;
+        setProgress(10 + (doneCount / hosts.length) * 80);
+      }
       if(webResults[p[1]].list.length === 4) finishTestRow(p[1], webResults[p[1]].list);
     } else if(p[0] === 'T16') {
       const idx = p[1], provider = p[2], ip = p[3], port = p[4], st = p[5], detail = p[6];
@@ -521,7 +527,7 @@ async function runTest(){
     const args = ['probe-dpi', currentTestTab];
     if(targetDomain) args.push(targetDomain);
     const r = await ctlx(args, 180000, onLine);
-    if(!testCancelled){
+    if(!testCancelled && runToken === testRunToken){
       if(tool === 'none' || (r.code && !hosts.length && (currentTestTab === 'web' || targetDomain))) {
         await runTestWebView(targetDomain);
       } else {
@@ -533,6 +539,8 @@ async function runTest(){
       }
     }
   } finally {
+    if(runToken !== testRunToken) return;
+    if(typeof setProgress === 'function') setProgress(null);
     testRunning = false;
     if(testCancelled){
       document.querySelectorAll('#tr .list-item, #test-tcp16-list .list-item, #test-dns-list .list-item').forEach(el => {
@@ -607,6 +615,7 @@ async function runTestWebView(targetDomain){
       }
     }
     webResults[i] = { host: h, list: out };
+    if(typeof setProgress === 'function') setProgress(((i + 1) / hosts.length) * 100);
     finishTestRow(i, out);
   }
 }
@@ -750,17 +759,17 @@ function renderRecommendation(){
   const isCurrent = rec.strategy && cur === rec.strategy;
   const stratTitle = rec.strategy ? (typeof strategyName === 'function' ? strategyName(rec.strategy) : rec.strategy) : '';
 
-  let html = '<div class="subhead-row" style="margin-top:0;">' +
+  let html = '<div class="subhead-row mt-0">' +
     '<span class="subhead plain">' + esc(t('Автоподбор стратегии')) + '</span>' +
     '<span class="pill tonal badge">' + esc(rec.title) + '</span>' +
   '</div>' +
   '<div class="t-body-medium">' + esc(rec.reason) + '</div>';
 
   if(rec.dnsWarning){
-    html += '<div class="helper err" style="margin-top:8px;">' + icon('warn', 's16') + ' ' + esc(rec.dnsWarning) + '</div>';
+    html += '<div class="helper err mt-sm">' + icon('warn', 's16') + ' ' + esc(rec.dnsWarning) + '</div>';
   }
 
-  html += '<div class="row" style="margin-top:12px; flex-wrap:wrap; gap:8px;">';
+  html += '<div class="row wrap gap-sm mt-md">';
   if(rec.strategy){
     html += '<button class="btn with-icon state ' + (isCurrent ? 'tonal' : '') + '" onclick="applyRecommendedStrategy(' + jsArg(rec.strategy) + ')"' + (isCurrent ? ' disabled' : '') + '>' +
       icon(isCurrent ? 'check' : 'tune', 's18') +
@@ -786,6 +795,7 @@ function renderRecommendation(){
   html += '</div>';
 
   el.innerHTML = html;
+  updateAddHostsBtn();
 }
 
 async function applyRecommendedStrategy(name){
@@ -843,7 +853,7 @@ function renderQuicIndicator(){
     descText = t('Протокол QUIC (HTTP/3) работает без искажений со стороны ТСПУ.');
   }
 
-  let html = '<div class="subhead-row" style="margin-top:0;">' +
+  let html = '<div class="subhead-row mt-0">' +
     '<span class="subhead plain">' + esc(t('Диагностика QUIC & TLS')) + '</span>' +
     '<span class="pill tonal badge ' + quicBadgeClass + '">' + esc(quicBadgeText) + '</span>' +
   '</div>';
@@ -853,21 +863,22 @@ function renderQuicIndicator(){
   }
 
   if(tlsDiffSummary){
-    html += '<div class="helper ' + (isInfoTls ? 'info' : 'err') + '" style="margin-top:8px;">' + icon(isInfoTls ? 'info' : 'warn', 's16') + ' ' + esc(tlsDiffSummary) + '</div>';
+    html += '<div class="helper ' + (isInfoTls ? 'info' : 'err') + ' mt-sm">' + icon(isInfoTls ? 'info' : 'warn', 's16') + ' ' + esc(tlsDiffSummary) + '</div>';
   }
 
   if(discoveredGoogleVideoCdn){
-    html += '<div class="helper" style="margin-top:8px;">' + icon('play', 's16') + ' ' + esc(t('Региональный CDN YouTube / GoogleVideo: {0}', discoveredGoogleVideoCdn)) + '</div>';
+    html += '<div class="helper mt-sm">' + icon('play', 's16') + ' ' + esc(t('Региональный CDN YouTube / GoogleVideo: {0}', discoveredGoogleVideoCdn)) + '</div>';
     if(discoveredGoogleVideoOrigin && discoveredGoogleVideoOrigin.kind === 'isp_cache'){
-      html += '<div class="helper warn" style="margin-top:4px;">' + icon('warn', 's16') + ' ' +
+      html += '<div class="helper warn mt-xs">' + icon('warn', 's16') + ' ' +
         esc(t('Кэш провайдера GGC ({0}) — может открываться без обхода и не показателен для сложных узлов Google', discoveredGoogleVideoOrigin.ip || '?')) + '</div>';
     } else if(discoveredGoogleVideoOrigin && discoveredGoogleVideoOrigin.kind === 'google' && discoveredGoogleVideoOrigin.ip){
-      html += '<div class="helper info" style="margin-top:4px;">' + icon('info', 's16') + ' ' +
+      html += '<div class="helper info mt-xs">' + icon('info', 's16') + ' ' +
         esc(t('Собственный узел Google CDN ({0})', discoveredGoogleVideoOrigin.ip)) + '</div>';
     }
   }
 
   el.innerHTML = html;
+  updateAddHostsBtn();
 }
 
 function copyTestReport(){
@@ -1028,7 +1039,7 @@ function dcRender(q, st, done){
     acts.push('<button class="btn tonal with-icon state" id="dc-stab-btn" onclick="dcToggleStability(' + jsArg(q) + ')">' + icon('test', 's18') + '<span>' + esc(t('Проба стабильности (30 с)')) + '</span></button>');
     acts.push('<button class="btn text with-icon state" onclick="dcDiscoverPageHosts(' + jsArg(q) + ')">' + icon('globe', 's18') + '<span>' + esc(t('Ресурсы страницы')) + '</span></button>');
     dcLast = st;
-    if(acts.length) out.push('<div class="row" style="flex-wrap:wrap; gap:8px;">' + acts.join('') + '</div>');
+    if(acts.length) out.push('<div class="row wrap gap-sm">' + acts.join('') + '</div>');
   }
   return out.join('');
 }
@@ -1165,17 +1176,17 @@ function dcRenderStability(){
   }
 
   let html = '<div class="card outlined">' +
-    '<div class="subhead-row" style="margin-top:0;">' +
+    '<div class="subhead-row mt-0">' +
       '<span class="subhead plain">' + esc(t('Проба стабильности')) + ' · <span class="li-mono">' + esc(st.domain) + '</span></span>' +
       '<span class="pill tonal badge ' + badgeClass + '">' +
-        (!st.done && !st.stopped ? '<span class="spinner" style="width:12px;height:12px;margin-right:6px;"></span>' : '') +
+        (!st.done && !st.stopped ? '<span class="spinner xs mr-xs"></span>' : '') +
         esc(badgeText) +
       '</span>' +
     '</div>' +
     '<div class="t-body-medium">' + esc(descText) + '</div>';
 
   if(st.windows && st.windows.length){
-    html += '<div class="chips" style="margin-top:10px;">' +
+    html += '<div class="chips mt-md">' +
       st.windows.map(w => {
         const wCls = w.fail === 0 ? 'ok' : (w.ok > 0 ? 'warn' : 'bad');
         return '<span class="pill tonal ' + wCls + '">' + esc(t('{0}с: {1}/{2}', w.label, w.ok, w.ok + w.fail)) + '</span>';
@@ -1184,7 +1195,7 @@ function dcRenderStability(){
   }
 
   if(st.done && !st.stopped && st.verdict === 'adaptive'){
-    html += '<div class="row" style="margin-top:12px; flex-wrap:wrap; gap:8px;">' +
+    html += '<div class="row wrap gap-sm mt-md">' +
       '<button type="button" class="btn tonal sm with-icon state" onclick="dcOpenAdaptiveBench()">' +
         icon('tune', 's16') + '<span>' + esc(t('Выбрать адаптивные стратегии для теста')) + '</span>' +
       '</button>' +
@@ -1193,6 +1204,7 @@ function dcRenderStability(){
 
   html += '</div>';
   el.innerHTML = html;
+  updateAddHostsBtn();
 }
 
 function dcOpenAdaptiveBench(){
@@ -1205,11 +1217,13 @@ function dcOpenAdaptiveBench(){
       if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
     }
   }
+  const wasBench = typeof currentPage !== 'undefined' && currentPage === 'bench';
+  if(typeof selectBenchTab === 'function') selectBenchTab('strategies');
   navigate('bench');
   setTimeout(() => {
     const el = $('bench-block');
     if(el) el.scrollIntoView({ behavior: 'smooth' });
-  }, 150);
+  }, wasBench ? 0 : 150);
 }
 function dcRow(ic, title, sub, status){
   const sic = {ok: 'check', warn: 'warn', bad: 'error'}[status];
@@ -1266,22 +1280,22 @@ function renderPageHostsList(domain, done){
     return;
   }
 
-  let html = '<div class="subhead-row" style="margin-top:16px;">' +
+  let html = '<div class="subhead-row mt-lg">' +
     '<span class="subhead plain">' + esc(t('Ресурсы страницы ({0})', dcPageHosts.length)) + '</span>' +
-    (done ? '' : '<span class="spinner" style="width:14px;height:14px;"></span>') +
+    (done ? '' : '<span class="spinner sm"></span>') +
   '</div>';
 
   html += '<div class="list">';
   dcPageHosts.forEach((it, idx) => {
     const isBlocked = it.st === 'blocked';
     const stBadge = isBlocked
-      ? '<span class="pill bad" style="padding:1px 6px;">' + esc(t('Блок')) + '</span>'
-      : '<span class="pill ok" style="padding:1px 6px;">OK · ' + esc(it.ms) + ' ' + esc(t('мс')) + '</span>';
+      ? '<span class="pill compact bad">' + esc(t('Блок')) + '</span>'
+      : '<span class="pill compact ok">OK · ' + esc(it.ms) + ' ' + esc(t('мс')) + '</span>';
 
-    html += '<label class="list-item two-line" style="cursor:pointer;">' +
+    html += '<label class="list-item two-line clickable">' +
       '<input type="checkbox" class="checkbox" id="ph-cb-' + idx + '" ' + (it.checked ? 'checked' : '') +
         ' onchange="dcPageHosts[' + idx + '].checked = this.checked; updateAddHostsBtn()">' +
-      '<span class="li-text" style="margin-left:8px;">' +
+      '<span class="li-text ml-sm">' +
         '<span class="li-primary truncate">' + esc(it.host) + '</span>' +
         '<span class="li-secondary">' + stBadge + '</span>' +
       '</span>' +
@@ -1290,7 +1304,7 @@ function renderPageHostsList(domain, done){
   html += '</div>';
 
   if(done && dcPageHosts.length){
-    html += '<div class="row" style="margin-top:8px; gap:8px;">' +
+    html += '<div class="row mt-sm gap-sm">' +
       '<button class="btn tonal with-icon state" id="dc-add-hosts-btn" onclick="dcAddSelectedHosts()">' +
         icon('add', 's18') +
         '<span>' + esc(t('Добавить выбранные в user.list')) + '</span>' +
@@ -1299,6 +1313,7 @@ function renderPageHostsList(domain, done){
   }
 
   el.innerHTML = html;
+  updateAddHostsBtn();
 }
 
 function updateAddHostsBtn(){
@@ -1328,8 +1343,8 @@ async function dcOpenList(file, entry){
   openSlideEditor('list', file.replace(/\.list$/, ''));
   const o = editorCtx;
   if(!o) return;
-  for(let i = 0; i < 300 && editorCtx === o && o.original === undefined; i++) await new Promise(r => setTimeout(r, 100));
-  if(editorCtx !== o || o.original === undefined) return;
+  for(let i = 0; i < 300 && editorCtx === o && o.loading; i++) await new Promise(r => setTimeout(r, 100));
+  if(editorCtx !== o || o.loading) return;
   openEditorSearch();
   const inp = $('editor-search-input');
   if(inp){
