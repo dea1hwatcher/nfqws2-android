@@ -80,7 +80,7 @@
       "ref": "v1.5.2",
       "label": "v1.5.2 (04.12)",
       "date": "2026-12-04T11:41:22Z",
-      "use": "Перенос http_req перед circular и udp_out=4:udp_in=1 (5d60c506), удаление нерабочего midhost=host-2 в стратегии 3 (9d6b6992) в defaults/nfqws2.conf; 9 блобов a17cb4bc пропущены (6 дублей и 3 неиспользуемых), MAX_PKT_OUT_TCP=64 (PR #161) пропущен ради лимита PKT_LIMIT_OUT=15 на Android, исключения fb0f1a65 уже покрыты без microsoft/nvidia/twitch/steamcommunity"
+      "use": "Перенос http_req перед circular и udp_out=4:udp_in=1 (5d60c506), удаление нерабочего midhost=host-2 в стратегии 3 (9d6b6992) и отсутствие ip_id=zero (8c91454a) в defaults/nfqws2.conf; 9 блобов a17cb4bc пропущены (6 дублей и 3 неиспользуемых), MAX_PKT_OUT_TCP=64 (PR #161) пропущен ради лимита PKT_LIMIT_OUT=15 на Android, исключения fb0f1a65 уже покрыты без microsoft/nvidia/twitch/steamcommunity"
     },
     {
       "id": "tachyon",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "8bb476cc1c37db4fff75001fbac764a731451c25",
-      "label": "v2.0.2-beta.6 (08.12)",
-      "date": "2026-12-08T23:22:43+03:00",
-      "use": "STUN Discord voice ports 3478-3481 и desync рецепты; релизы до v2.0.2-beta.6 / 8bb476cc1 проверены (только OpenWrt/LuCI/WARP/Sing-Box/Mieru/tachyon-stream)"
+      "ref": "179ab27880cc8c563e137aaff233af4722a433fa",
+      "label": "v2.0.2-beta.9 (09.12)",
+      "date": "2026-12-09T09:14:37+03:00",
+      "use": "STUN Discord voice ports 3478-3481 и desync рецепты; коммиты до v2.0.2-beta.9 / 179ab2788 проверены (только OpenWrt/LuCI/WARP/Sing-Box failover и пороги priority, LAN-изоляция и дедуп Telegram)"
     },
     {
       "id": "bindhosts",
@@ -133,10 +133,10 @@
       "repo": "RixyPow/netzapret",
       "branch": "master",
       "track": "commits",
-      "ref": "7268d45e8fbf93ac3abe22b29ae02fd80e312491",
-      "label": "v1.8.0+ (09.12)",
-      "date": "2026-12-09T00:33:22+03:00",
-      "use": "Добавлен quic_upgrade после fake в QUIC-профиль strategies/universal_v13.conf и подсеть Roblox/AWS 3.127.64.0/20 в lists/ipset.list; ветка до 7268d45e8 проверена (4 блоба Google из Flowseal 2.0.0 и tls_clienthello_www_sferum_ru.bin 661 Б уже совпадают; Universal V14 nz-video.lua/--wf-tcp-empty и списки Sing-Box/EA относятся только к Windows WinDivert и не переносятся)"
+      "ref": "9a39ecf5e8251c6eed369c21d88aa38a457bc186",
+      "label": "v1.9.1 (09.12)",
+      "date": "2026-12-09T01:07:19+03:00",
+      "use": "Добавлен quic_upgrade после fake в QUIC-профиль strategies/universal_v13.conf и подсети Roblox/AWS (3.127.64.0/20, 18.196.208.0/20, 52.28.208.0/20) в lists/ipset.list и defaults/lists/ipset.list; ветка до v1.9.1 / 9a39ecf5e проверена (4 блоба Google из Flowseal 2.0.0 и tls_clienthello_www_sferum_ru.bin 661 Б уже совпадают; albion/albion-network DefaultOff и не проверялись вживую, 5.188.125.0/24 уже покрыта 5.188.124.0/22; Universal V14 nz-video.lua/--wf-tcp-empty, VLESS xudp, TUN stack, Defender UTF-8, MCP 1.2.0 и списки Sing-Box/EA относятся только к Windows WinDivert/Sing-Box и не переносятся)"
     }
   ]
 }

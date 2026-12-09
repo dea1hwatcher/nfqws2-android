@@ -553,8 +553,8 @@ for sha in \
   9790228c041c11e0a5b67613749ea136fd0e65ed \
   c22e6737de98354dbcd7fbdb62470d3dee86fd8c \
   3ef3068925af7874443ba8e49c548ce9ce7dd3c9 \
-  8bb476cc1c37db4fff75001fbac764a731451c25 \
-  7268d45e8fbf93ac3abe22b29ae02fd80e312491; do
+  179ab27880cc8c563e137aaff233af4722a433fa \
+  9a39ecf5e8251c6eed369c21d88aa38a457bc186; do
   assert_contains "$(cat "$UPSTREAMS")" "\"ref\": \"$sha\"" "upstreams.json records synced ref $sha"
 done
 assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
@@ -577,6 +577,10 @@ assert_contains "$(cat "$REPO_DIR/strategies/universal_v13.conf")" "quic_upgrade
 assert_contains "$(cat "$REPO_DIR/defaults/nfqws2.conf")" "--lua-desync=multisplit:pos=1,midsld" "defaults/nfqws2.conf preserves pos=1 split (nfqws-menu PR #47)"
 assert_contains "$(cat "$REPO_DIR/strategies/MartinBacker.conf")" "--lua-desync=multisplit:pos=1,midsld" "MartinBacker preserves pos=1 split (nfqws-menu PR #47)"
 assert_contains "$(cat "$REPO_DIR/lists/ipset.list")" "3.127.64.0/20" "lists/ipset.list carries netzapret Roblox subnet 3.127.64.0/20"
+assert_contains "$(cat "$REPO_DIR/lists/ipset.list")" "18.196.208.0/20" "lists/ipset.list carries netzapret Roblox subnet 18.196.208.0/20"
+assert_contains "$(cat "$REPO_DIR/lists/ipset.list")" "52.28.208.0/20" "lists/ipset.list carries netzapret Roblox subnet 52.28.208.0/20"
+assert_contains "$(cat "$REPO_DIR/defaults/lists/ipset.list")" "18.196.208.0/20" "defaults/lists/ipset.list carries netzapret Roblox subnet 18.196.208.0/20"
+assert_contains "$(cat "$REPO_DIR/defaults/lists/ipset.list")" "52.28.208.0/20" "defaults/lists/ipset.list carries netzapret Roblox subnet 52.28.208.0/20"
 assert_contains "$(cat "$REPO_DIR/defaults/lists/exclude.list")" "xmeye.org" "defaults/lists/exclude.list includes XMeye P2P excludes"
 assert_contains "$(cat "$REPO_DIR/lists/exclude.list")" "xmeye.org" "lists/exclude.list includes XMeye P2P excludes"
 
