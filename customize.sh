@@ -3,10 +3,10 @@
 # grab own info (version)
 version=$(sed -n 's/^version=//p' "$MODPATH/module.prop" | tr -d '\r')
 
-ui_print "******************"
+ui_print "********************"
 ui_print "- nfqws2-android"
 ui_print "- $version "
-ui_print "******************"
+ui_print "********************"
 
 case "$ARCH" in
   arm64) BIN=android-arm64 ;;
