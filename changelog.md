@@ -1,3 +1,17 @@
+### Изменения в v3.3.0:
+
+RU
+
+- Обновления стратегий и списков
+- Обновление WebUI
+- Добавлены проверки ТСПУ
+
+EN
+
+- Updated strategies and lists
+- Updated WebUI
+- Added TSPU diagnostics
+
 ### Изменения в v3.2.4:
 
 RU
