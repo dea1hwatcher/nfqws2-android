@@ -306,7 +306,11 @@ body.nav-hidden .nav-bar {
   font-size: var(--ts-label-medium); line-height: var(--lh-label-medium); font-weight: var(--w-medium);
   letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.nav-dest[aria-current="page"] .nav-label { color: var(--md-sys-color-on-surface); font-weight: var(--w-bold); }
+.nav-dest[aria-current="page"] .nav-label { color: var(--md-sys-color-on-surface); font-weight: var(--w-emph); }
+@media (max-width: 420px) {
+  .nav-ind { width: 52px; }
+  .nav-label { padding: 0; letter-spacing: 0; }
+}
 
 /* Content and pages */
 .content {
