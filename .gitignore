@@ -1,3 +1,5 @@
 # built by CI
 binaries/
+bin/pkglist.jar
+bin/pkglist.dex
 all_strategies/

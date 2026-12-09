@@ -21,7 +21,7 @@ jobs:
       - name: Shell script syntax (dash, same as sh on Android)
         run: |
           rc=0
-          for f in service.sh action.sh post-fs-data.sh boot-completed.sh customize.sh uninstall.sh lib/*.sh bin/nfqws2-ctl system/bin/*; do
+          for f in service.sh action.sh post-fs-data.sh boot-completed.sh customize.sh uninstall.sh lib/*.sh lib/ctl/*.sh bin/nfqws2-ctl system/bin/*; do
             sh -n "$f" || { echo "::error file=$f::syntax error"; rc=1; }
           done
           exit $rc
@@ -32,6 +32,7 @@ jobs:
           rc=0
           for f in lua/*.lua; do
             luac -p "$f" || { echo "::error file=$f::lua syntax error"; rc=1; }
+            luajit -bl "$f" >/dev/null || { echo "::error file=$f::luajit syntax error"; rc=1; }
           done
           (cd lua && luajit -e "dofile('../tests/lua/luajit-prelude.lua')" \
             -e "dofile('zapret-lib.lua') dofile('zapret-antidpi.lua') dofile('zapret-auto.lua') dofile('z2k-circumvolve.lua') dofile('z2k-quic-crypto.lua') dofile('../tests/lua/test_circumvolve.lua')") \
@@ -44,6 +45,17 @@ jobs:
           rm -rf "$smart_h"
           exit $rc
 
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build pkglist (javac + d8)
+        run: |
+          bash .github/scripts/build-pkglist.sh /tmp/pkglist-check
+          test -s /tmp/pkglist-check/pkglist.jar
+          rm -rf /tmp/pkglist-check
+
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -55,10 +67,15 @@ jobs:
         working-directory: webroot
         run: |
           rc=0
-          for f in js/*.js; do
+          : > /tmp/webui-all.js
+          scripts=$(sed -n 's/.*<script[^>]*src="\([^"]*\)".*/\1/p' index.html)
+          for f in $scripts; do
             node --check "$f" || { echo "::error file=webroot/$f::syntax error"; rc=1; }
+            cat "$f" >> /tmp/webui-all.js
+            printf '\n' >> /tmp/webui-all.js
           done
-          cat js/*.js > /tmp/webui-all.js && node --check /tmp/webui-all.js || rc=1
+          node --check /tmp/webui-all.js || rc=1
+          rm -f /tmp/webui-all.js
           exit $rc
 
       - name: WebUI static checks & CSP

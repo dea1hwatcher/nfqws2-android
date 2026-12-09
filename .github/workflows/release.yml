@@ -37,11 +37,18 @@ jobs:
         with:
           node-version: 22
 
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-1.63.0
+
       - name: Playwright for the rendered-geometry suite
         run: |
-          npm install --no-save --no-audit --no-fund playwright@1.63.0
-          npx playwright install --with-deps chromium
-          echo "NODE_PATH=$PWD/node_modules" >> "$GITHUB_ENV"
+          mkdir -p /tmp/pw
+          npm --prefix /tmp/pw install --no-save --no-audit --no-fund playwright@1.63.0
+          /tmp/pw/node_modules/.bin/playwright install --with-deps chromium
+          echo "NODE_PATH=/tmp/pw/node_modules" >> "$GITHUB_ENV"
 
       - name: Regression suite (full)
         run: sh tests/run.sh
@@ -56,6 +63,7 @@ jobs:
 
       - name: module.prop version matches the tag
         run: |
+          set -eu
           ver=$(sed -n 's/^version=//p' module.prop | tr -d '\r')
           [ "$ver" = "$TAG" ] || { echo "::error::module.prop: version=$ver, tag is $TAG"; exit 1; }
 
@@ -85,6 +93,8 @@ jobs:
         run: |
           set -eu
           out="nfqws2-android-$TAG.zip"
+          chmod 755 action.sh boot-completed.sh customize.sh post-fs-data.sh service.sh uninstall.sh \
+            bin/nfqws2-ctl lib/*.sh lib/ctl/*.sh system/bin/* binaries/*/* 2>/dev/null || true
           zip -q -r -9 -X "$out" \
             module.prop icon.png customize.sh post-fs-data.sh service.sh action.sh boot-completed.sh uninstall.sh README.md README_EN.md LICENSE changelog.md \
             META-INF bin binaries blobs defaults lib lists lua strategies strategy-catalogs system webroot \
@@ -92,7 +102,16 @@ jobs:
           unzip -l "$out" | grep -Eq '[[:space:]]META-INF/com/google/android/update-binary$'
           unzip -l "$out" | grep -Eq '[[:space:]]post-fs-data\.sh$'
           unzip -l "$out" | grep -Eq '[[:space:]]boot-completed\.sh$'
+          unzip -l "$out" | grep -Eq '[[:space:]]bin/nfqws2-ctl$'
           unzip -l "$out" | grep -Eq '[[:space:]]system/bin/nfqws2-ctl$'
+          unzip -l "$out" | grep -Eq '[[:space:]]lib/common\.sh$'
+          unzip -l "$out" | grep -Eq '[[:space:]]lib/ctl/core\.sh$'
+          for abi in android-arm android-arm64 android-x86 android-x86_64; do
+            unzip -l "$out" | grep -Eq "[[:space:]]binaries/$abi/nfqws2$"
+          done
+          unzip -l "$out" | grep -Eq '[[:space:]]bin/pkglist\.jar$'
+          ! unzip -l "$out" | grep -Eq '[[:space:]]bin/pkglist\.dex$'
+          ! unzip -l "$out" | grep -Eq '[[:space:]]lua/zapret-tests\.lua$'
           unzip -l "$out" | tail -n 1
           echo "ZIP=$out" >> "$GITHUB_ENV"
 
@@ -102,24 +121,32 @@ jobs:
           PYTHONIOENCODING: utf-8
           LC_ALL: C.UTF-8
         run: |
+          set -eu
           python3 -c "
           import sys, re
           text = open('changelog.md', encoding='utf-8').read()
-          m = re.search(r'### [^\n]*' + re.escape(sys.argv[1]) + r':\s*([\s\S]*?)(?=### |\Z)', text)
-          notes = m.group(1).strip() if m else text
-          open('release-notes.md', 'w', encoding='utf-8').write(notes + '\n')
+          tag = sys.argv[1]
+          m = re.search(r'^### (?:[^\n]*\s)?' + re.escape(tag) + r'(?::|\s|$)[^\n]*\n([\s\S]*?)(?=^### |\Z)', text, re.MULTILINE)
+          if not m or not m.group(1).strip():
+              sys.stderr.write(f'::error::changelog.md has no release notes for {tag}\n')
+              sys.exit(1)
+          open('release-notes.md', 'w', encoding='utf-8').write(m.group(1).strip() + '\n')
           " "$TAG"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if gh release view "$TAG" --json assets -q '.assets[].name' | grep -q '\.zip$'; then
+            zip_url=$(gh release view "$TAG" --json assets -q '(.assets[] | select(.name | endswith(".zip")) | .url) // empty')
+            if [ -n "$zip_url" ]; then
               echo "zip already attached"
             else
               gh release upload "$TAG" "$ZIP"
+              zip_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$ZIP"
             fi
             gh release edit "$TAG" --notes-file release-notes.md
           else
             gh release create "$TAG" "$ZIP" --title "$TAG" --notes-file release-notes.md --target "$GITHUB_SHA"
+            zip_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$ZIP"
           fi
+          echo "ZIP_URL=$zip_url" >> "$GITHUB_ENV"
 
       - name: Update update.json on main
         run: |
@@ -127,13 +154,21 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
           code=$(git show "$GITHUB_SHA:module.prop" | sed -n 's/^versionCode=//p' | tr -d '\r')
+          case "$code" in ''|*[!0-9]*) echo "::error::invalid versionCode: $code"; exit 1 ;; esac
           jq -n --arg v "$TAG" --argjson c "$code" \
-                --arg z "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$ZIP" \
+                --arg z "${ZIP_URL:-https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/$ZIP}" \
                 --arg l "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/changelog.md" \
                 '{version: $v, versionCode: $c, zipUrl: $z, changelog: $l}' > update.json
+          jq -e '.version and (.versionCode | type == "number") and .zipUrl and .changelog' update.json >/dev/null
           git config user.name "github-actions[bot]"
           git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
           git add update.json
           git diff --cached --quiet && exit 0
           git commit -m "update.json: $TAG"
-          git push origin HEAD:main
+          attempt=0
+          until git push origin HEAD:main; do
+            attempt=$((attempt + 1))
+            [ "$attempt" -lt 3 ] || exit 1
+            git fetch origin main
+            git rebase origin/main
+          done

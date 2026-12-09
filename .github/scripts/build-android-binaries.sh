@@ -30,7 +30,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-$REPO_DIR}"
 
 ZAPRET2_REPO="${ZAPRET2_REPO:-https://github.com/bol-van/zapret2.git}"
 ZAPRET2_TAG="${ZAPRET2_TAG:-master}"
-ZAPRET2_SHA="${ZAPRET2_SHA:-26446da17beb8cae7aedf2aa4db2f6164cad864d}" # v1.0.9+ (07.12)
+ZAPRET2_SHA="${ZAPRET2_SHA:-9790228c041c11e0a5b67613749ea136fd0e65ed}" # v1.0.9+ (09.12)
 
 LUAJIT_RELEASE="${LUAJIT_RELEASE:-2.1-20250826}"
 LUAJIT_VER="2.1"
@@ -86,11 +86,17 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 fetch_verified() { # <url> <dest> <sha256>
+  if [ -f "$2" ] && printf '%s  %s\n' "$3" "$2" | sha256sum -c - >/dev/null 2>&1; then
+    return 0
+  fi
   curl -sSLf -o "$2" "$1"
   printf '%s  %s\n' "$3" "$2" | sha256sum -c -
 }
 
-ELF_CLEANER="$WORK_DIR/elf-cleaner"
+SRC_CACHE="${NFQWS_SRC_CACHE:-$WORK_DIR/sources}"
+mkdir -p "$SRC_CACHE"
+
+ELF_CLEANER="$SRC_CACHE/elf-cleaner-$ELF_CLEANER_VER"
 if command -v termux-elf-cleaner >/dev/null 2>&1; then
   ELF_CLEANER=$(command -v termux-elf-cleaner)
 else
@@ -102,8 +108,6 @@ else
 fi
 
 # ── 3. Source archives cache ──────────────────────────────────────────────────
-SRC_CACHE="$WORK_DIR/sources"
-mkdir -p "$SRC_CACHE"
 
 echo "==> Fetching third-party dependency source tarballs..."
 fetch_verified "https://github.com/openresty/luajit2/archive/refs/tags/v${LUAJIT_RELEASE}.tar.gz" \
@@ -116,13 +120,14 @@ fetch_verified "https://www.netfilter.org/pub/libnetfilter_queue/libnetfilter_qu
   "$SRC_CACHE/libnetfilter_queue.tar.bz2" "$LIBNETFILTER_QUEUE_SHA256"
 
 echo "==> Fetching zapret2 $ZAPRET2_SHA (tag $ZAPRET2_TAG)..."
-git init -q "$SRC_CACHE/zapret2"
-git -C "$SRC_CACHE/zapret2" fetch -q --depth 1 "$ZAPRET2_REPO" "$ZAPRET2_SHA"
-git -C "$SRC_CACHE/zapret2" checkout -q FETCH_HEAD
+rm -rf "$WORK_DIR/zapret2"
+git init -q "$WORK_DIR/zapret2"
+git -C "$WORK_DIR/zapret2" fetch -q --depth 1 "$ZAPRET2_REPO" "$ZAPRET2_SHA"
+git -C "$WORK_DIR/zapret2" checkout -q FETCH_HEAD
 
 echo "==> Applying nfqws2-keenetic 001-tls-reasm-fastpath.patch..."
-git -C "$SRC_CACHE/zapret2" apply "$PATCHES_DIR/001-tls-reasm-fastpath.patch" || \
-  patch --batch --fuzz=0 -p1 -d "$SRC_CACHE/zapret2" < "$PATCHES_DIR/001-tls-reasm-fastpath.patch"
+git -C "$WORK_DIR/zapret2" apply "$PATCHES_DIR/001-tls-reasm-fastpath.patch" || \
+  patch --batch --fuzz=0 -p1 -d "$WORK_DIR/zapret2" < "$PATCHES_DIR/001-tls-reasm-fastpath.patch"
 
 # ── 4. Architecture build function ───────────────────────────────────────────
 READELF="$TOOLCHAIN/bin/llvm-readelf"
@@ -272,7 +277,7 @@ build_single_abi() {
   # C) Build zapret2 nfqws2
   echo "--- [$abi] Building nfqws2 binary ---"
   local zapret_src="$build_dir/zapret2"
-  cp -a "$SRC_CACHE/zapret2" "$zapret_src"
+  cp -a "$WORK_DIR/zapret2" "$zapret_src"
   (
     cd "$zapret_src/nfq2"
     CC="$CC" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
@@ -293,7 +298,7 @@ build_single_abi() {
   # D) Clean ELF binary
   if [ -n "$ELF_CLEANER" ] && [ -x "$ELF_CLEANER" ]; then
     echo "--- [$abi] Running termux-elf-cleaner ---"
-    "$ELF_CLEANER" --api-level "$API" "$built_bin" || true
+    "$ELF_CLEANER" --api-level "$API" "$built_bin"
   fi
 
   # verify the exact file that will be shipped

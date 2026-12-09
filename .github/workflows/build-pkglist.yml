@@ -26,7 +26,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: pkglist
-          path: |
-            build/pkglist/pkglist.jar
-            build/pkglist/pkglist.dex
+          path: build/pkglist/pkglist.jar
           if-no-files-found: error

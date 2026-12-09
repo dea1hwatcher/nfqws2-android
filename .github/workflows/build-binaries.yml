@@ -28,7 +28,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y gcc-multilib libcap-dev
 
+      - name: Cache build dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/nfqws2-sources
+          key: ${{ runner.os }}-nfqws2-src-v1-${{ hashFiles('.github/scripts/build-android-binaries.sh') }}
+
       - name: Build nfqws2 for ${{ matrix.abi }}
+        env:
+          NFQWS_SRC_CACHE: ~/.cache/nfqws2-sources
         run: |
           bash .github/scripts/build-android-binaries.sh "${{ matrix.abi }}"
 

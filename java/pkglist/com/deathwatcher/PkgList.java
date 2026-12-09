@@ -65,7 +65,9 @@ public class PkgList {
         if (appsListFile != null) {
             readSelected(new File(appsListFile), selectedPkgs);
         } else {
-            File defApps = new File("/data/adb/modules/nfqws2-android/apps.list");
+            String confDir = System.getenv("CONFDIR");
+            File defApps = confDir != null ? new File(confDir, "apps.list") : new File("/data/adb/nfqws2/apps.list");
+            if (!defApps.exists()) defApps = new File("/data/adb/modules/nfqws2-android/apps.list");
             if (defApps.exists()) readSelected(defApps, selectedPkgs);
         }
 
@@ -186,7 +188,7 @@ public class PkgList {
                 }
             }
         } catch (Throwable t) {
-            // Output minimal info or error
+            System.err.println("PkgList error: " + t);
         }
 
         Collections.sort(items);
@@ -209,20 +211,28 @@ public class PkgList {
         sb.append("]\n");
         String json = sb.toString();
         if (outFile != null) {
+            File out = new File(outFile);
+            File parent = out.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            File tmp = new File(outFile + ".tmp");
+            FileOutputStream fos = null;
             try {
-                File out = new File(outFile);
-                File parent = out.getParentFile();
-                if (parent != null && !parent.exists()) parent.mkdirs();
-                FileOutputStream fos = new FileOutputStream(out);
-                try {
+                fos = new FileOutputStream(tmp);
+                fos.write(json.getBytes("UTF-8"));
+                fos.flush();
+                fos.close();
+                fos = null;
+                if (!tmp.renameTo(out)) {
+                    fos = new FileOutputStream(out);
                     fos.write(json.getBytes("UTF-8"));
                     fos.flush();
-                } finally {
-                    fos.close();
                 }
-            } catch (Throwable t) {
-                System.out.print(json);
                 return;
+            } catch (Throwable t) {
+                System.err.println("PkgList write error: " + t);
+            } finally {
+                if (fos != null) try { fos.close(); } catch (Throwable ignored) {}
+                if (tmp.exists()) tmp.delete();
             }
         }
         System.out.print(json);
@@ -426,7 +436,22 @@ public class PkgList {
         return Collections.emptyList();
     }
 
-    private static String drawableToBase64Png(Object drawable) {
+    private static boolean gInitDone = false;
+    private static boolean gInitOk = false;
+    private static Object gArgb8888 = null;
+    private static Object gPngFormat = null;
+    private static Method gCreateBitmap = null;
+    private static Method gRecycleBitmap = null;
+    private static Method gCompressBitmap = null;
+    private static Constructor<?> gCanvasCtor = null;
+    private static Method gDrawableSetBounds = null;
+    private static Method gDrawableDraw = null;
+    private static Method gEncodeToString = null;
+    private static int gBase64NoWrap = 2;
+
+    private static synchronized boolean initGraphicsReflect() {
+        if (gInitDone) return gInitOk;
+        gInitDone = true;
         try {
             Class<?> drawableCls = Class.forName("android.graphics.drawable.Drawable");
             Class<?> bitmapCls = Class.forName("android.graphics.Bitmap");
@@ -434,36 +459,47 @@ public class PkgList {
             Class<?> canvasCls = Class.forName("android.graphics.Canvas");
             Class<?> compressFormatCls = Class.forName("android.graphics.Bitmap$CompressFormat");
             Class<?> base64Cls = Class.forName("android.util.Base64");
+
+            gArgb8888 = configCls.getField("ARGB_8888").get(null);
+            gCreateBitmap = bitmapCls.getMethod("createBitmap", int.class, int.class, configCls);
+            gRecycleBitmap = bitmapCls.getMethod("recycle");
+            gCanvasCtor = canvasCls.getConstructor(bitmapCls);
+            gDrawableSetBounds = drawableCls.getMethod("setBounds", int.class, int.class, int.class, int.class);
+            gDrawableDraw = drawableCls.getMethod("draw", canvasCls);
+            gPngFormat = compressFormatCls.getField("PNG").get(null);
+            gCompressBitmap = bitmapCls.getMethod("compress", compressFormatCls, int.class, OutputStream.class);
+            gEncodeToString = base64Cls.getMethod("encodeToString", byte[].class, int.class);
+            gBase64NoWrap = base64Cls.getField("NO_WRAP").getInt(null);
+            gInitOk = true;
+        } catch (Throwable ignored) {
+            gInitOk = false;
+        }
+        return gInitOk;
+    }
+
+    private static String drawableToBase64Png(Object drawable) {
+        if (!initGraphicsReflect()) return "";
+        Object bitmap = null;
+        try {
             int size = 48;
-            Field argb8888Field = configCls.getField("ARGB_8888");
-            Object argb8888 = argb8888Field.get(null);
-            Method createBitmap = bitmapCls.getMethod("createBitmap", int.class, int.class, configCls);
-            Method recycle = bitmapCls.getMethod("recycle");
-            Object bitmap = createBitmap.invoke(null, size, size, argb8888);
+            bitmap = gCreateBitmap.invoke(null, size, size, gArgb8888);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             byte[] bytes;
             try {
-                Constructor<?> canvasCtor = canvasCls.getConstructor(bitmapCls);
-                Object canvas = canvasCtor.newInstance(bitmap);
-                Method setBounds = drawableCls.getMethod("setBounds", int.class, int.class, int.class, int.class);
-                setBounds.invoke(drawable, 0, 0, size, size);
-                Method draw = drawableCls.getMethod("draw", canvasCls);
-                draw.invoke(drawable, canvas);
-                Field pngField = compressFormatCls.getField("PNG");
-                Object pngFormat = pngField.get(null);
-                Method compress = bitmapCls.getMethod("compress", compressFormatCls, int.class, OutputStream.class);
-                compress.invoke(bitmap, pngFormat, 100, baos);
+                Object canvas = gCanvasCtor.newInstance(bitmap);
+                gDrawableSetBounds.invoke(drawable, 0, 0, size, size);
+                gDrawableDraw.invoke(drawable, canvas);
+                gCompressBitmap.invoke(bitmap, gPngFormat, 100, baos);
                 bytes = baos.toByteArray();
             } finally {
                 // the bitmap is native memory: release it even when drawing or
                 // compression throws, and never leave the stream to the GC
-                try { recycle.invoke(bitmap); } catch (Throwable ignored) {}
+                if (bitmap != null) {
+                    try { gRecycleBitmap.invoke(bitmap); } catch (Throwable ignored) {}
+                }
                 try { baos.close(); } catch (Throwable ignored) {}
             }
-            Method encodeToString = base64Cls.getMethod("encodeToString", byte[].class, int.class);
-            Field noWrapField = base64Cls.getField("NO_WRAP");
-            int noWrap = noWrapField.getInt(null);
-            String b64 = (String) encodeToString.invoke(null, bytes, noWrap);
+            String b64 = (String) gEncodeToString.invoke(null, bytes, gBase64NoWrap);
             return "data:image/png;base64," + b64;
         } catch (Throwable ignored) {
             return "";
