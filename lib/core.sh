@@ -359,6 +359,22 @@ has_ip() {
 # WebUI-shown content strings follow NFQWS_LANG; service logs stay Russian.
 M() { if [ "$NFQWS_LANG" = "en" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 
+# Print one string without handing it to an external command.
+# Android's /system/bin/sh is mksh, and its printf is the toybox binary at
+# /system/bin/printf: one argv element above MAX_ARG_STRLEN (128 KiB) fails with
+# E2BIG — "printf: Argument list too long". The whole argument set of smart.conf
+# is ~134 KiB, so dumping $args or one of its parts has to stay inside the
+# shell. mksh has a `print` builtin for that; in dash, bash and busybox ash
+# printf itself is built in, so nothing leaves the process either way.
+print_safe() { # <string>
+  if [ -n "${KSH_VERSION:-}" ]; then
+    print -r -- "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+
 # ---------------------------------------------------------------- status in module.prop
 # Managers (Magisk, KernelSU, APatch) show description in the module list,
 # so write live state there following the bindhosts standard:

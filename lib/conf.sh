@@ -254,10 +254,15 @@ conf_trusted_paths_ok() { # <conf file> -> prints offenders, 0 when all are trus
     NFQWS_ARGS_CUSTOM=""
     NFQWS_EXTRA_ARGS=""
     . "$1" >/dev/null 2>&1 || exit 1
-    printf '%s\n' "$NFQWS_BASE_ARGS" "$NFQWS_ARGS" "$NFQWS_ARGS_QUIC" \
-      "$NFQWS_ARGS_UDP" "$NFQWS_ARGS_IPSET" "$NFQWS_ARGS_CUSTOM" "$NFQWS_EXTRA_ARGS"
+    print_safe "$NFQWS_BASE_ARGS"
+    print_safe "$NFQWS_ARGS"
+    print_safe "$NFQWS_ARGS_QUIC"
+    print_safe "$NFQWS_ARGS_UDP"
+    print_safe "$NFQWS_ARGS_IPSET"
+    print_safe "$NFQWS_ARGS_CUSTOM"
+    print_safe "$NFQWS_EXTRA_ARGS"
   ) || return 1
-  printf '%s\n' "$args" | awk -v modroot="$MODDIR/" -v logroot="$LOG_DIR/" -v stroot="$STATE_DIR/" '
+  print_safe "$args" | awk -v modroot="$MODDIR/" -v logroot="$LOG_DIR/" -v stroot="$STATE_DIR/" '
     function under(p, base) { return substr(p, 1, length(base)) == base }
     BEGIN { bad = 0 }
     {
@@ -325,7 +330,7 @@ rewrite_keenetic_paths() {
 }
 
 norm_args() {
-  printf '%s\n' "$1" \
+  print_safe "$1" \
     | sed -e 's/^[[:space:]]*#.*$//' -e 's/\\//g' \
     | awk '{ for (i=1; i<=NF; i++) printf "%s ", $i } END { print "" }' \
     | rewrite_keenetic_paths \
@@ -493,7 +498,7 @@ _startup_args() {
   [ -n "$ipset" ] && args="$args $tcp $ipset $ipset_ex --ipset-ip=0.0.0.0 --new"
   args="$args $tcp $extra"
 
-  printf '%s' "$args" | tr -s ' ' | lists_dedup | stat_inject | ttl_inject
+  print_safe "$args" | tr -s ' ' | lists_dedup | stat_inject | ttl_inject
 }
 
 dry_run_check() { # <args...>
@@ -537,7 +542,7 @@ validate_conf_file() { # <conf_file> [args_out_file]
     args=$(NFQWS_VALIDATE_ALL=1 _startup_args)
     dry_run_check "$args" || exit 1
     if [ -n "$args_out" ]; then
-      printf '%s\n' "$args" > "$args_out" 2>/dev/null || true
+      print_safe "$args" > "$args_out" 2>/dev/null || true
     fi
   )
   rc=$?
@@ -576,7 +581,7 @@ collect_capture_ports() { # <proto: tcp|udp> [args_string]
   if [ -z "$args" ]; then
     args="$NFQWS_ARGS $NFQWS_ARGS_QUIC $NFQWS_ARGS_UDP $NFQWS_ARGS_CUSTOM"
   fi
-  printf '%s\n' "$args" | awk -v proto="$proto" '
+  print_safe "$args" | awk -v proto="$proto" '
     BEGIN { pat = "--filter-" proto "=" }
     {
       s = $0
@@ -711,7 +716,7 @@ validate_strategy_blob_references() { # <args_or_conffile>
     content=$(cat "$content" 2>/dev/null)
   fi
 
-  refs=$(printf '%s\n' "$content" | _extract_at_paths 1)
+  refs=$(print_safe "$content" | _extract_at_paths 1)
   old_ifs="$IFS"
   IFS='
 '

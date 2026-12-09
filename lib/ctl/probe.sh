@@ -1078,7 +1078,7 @@ cmd_domain_check() {
 
   printf 'MODE\t%s\n' "$(current_mode 2>/dev/null || echo custom)"
   args=$(_startup_args 2>/dev/null)
-  used=$(printf '%s\n' "$args" | tr ' ' '\n' | awk -F= '
+  used=$(print_safe "$args" | tr ' ' '\n' | awk -F= '
     $1 ~ /^--(hostlist|hostlist-exclude|hostlist-auto|ipset|ipset-exclude)$/ { print substr($1, 3), substr($0, length($1) + 2) }')
 
 # Domain lists: attached to engine vs idle

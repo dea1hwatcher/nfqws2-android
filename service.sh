@@ -148,7 +148,7 @@ start() {
       ensure_eol "$LISTS_DIR/auto.list"
 
       args=$(_startup_args)
-      printf '%s\n' "$args" > "$ARGS_FILE"
+      print_safe "$args" > "$ARGS_FILE"
       smart_net_update
 
       if ! dry_err=$(dry_run_check "$args"); then
@@ -357,7 +357,7 @@ replace_daemon() {
       args=$(cat "$ARGS_FILE" 2>/dev/null)
     else
       args=$(_startup_args)
-      printf '%s\n' "$args" > "$ARGS_FILE"
+      print_safe "$args" > "$ARGS_FILE"
     fi
     smart_net_update
 

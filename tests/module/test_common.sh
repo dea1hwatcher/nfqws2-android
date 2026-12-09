@@ -396,6 +396,52 @@ assert_contains "$(_startup_args)" "--hostlist=$LISTS_DIR/user.list" "the list i
 conf_reset
 reload_conf
 
+# ── large argument sets ───────────────────────────────────────────────────────
+# Android's /system/bin/sh is mksh, and its printf is the toybox binary at
+# /system/bin/printf: one argv element above MAX_ARG_STRLEN (128 KiB) dies with
+# E2BIG. smart.conf's argument set is ~134 KiB, which is how
+# "printf: Argument list too long" reached the device log — the strategy could
+# not be applied at all. Reproduce that shell here: printf refuses a big argv,
+# and mksh's `print` builtin is the only way to dump a value.
+section "large argument sets stay inside the shell"
+print() {
+  [ "$1" = "-r" ] && shift
+  [ "$1" = "--" ] && shift
+  command printf '%s\n' "$1"
+}
+printf() {
+  case "$1" in
+    '%s\n'|'%s') [ "${#2}" -le 131072 ] ||
+      { echo "printf: Argument list too long" >&2; return 126; } ;;
+  esac
+  command printf "$@"
+}
+KSH_VERSION="test"
+
+conf_reset
+awk 'BEGIN { s = ""; for (i = 1; i <= 6000; i++) s = s " --hostlist-domains=h" i ".example.com"
+             print "NFQWS_ARGS_CUSTOM=\"" s "\"" }' >> "$CONFFILE"
+reload_conf
+args=$(NFQWS_VALIDATE_ALL=1 _startup_args 2>&1)
+assert_ge "${#args}" 131073 "the sample argument set is above the 128 KiB argv limit"
+
+err=$(validate_conf_file "$CONFFILE" "$SANDBOX/args.out" 2>&1)
+assert_eq "" "$err" "validate_conf_file: no value is passed to printf as one big argument"
+assert_eq "$(( ${#args} + 1 ))" "$(wc -c < "$SANDBOX/args.out" | tr -d ' ')" \
+  "validate_conf_file writes the whole argument set to the args file"
+
+conf_trusted_paths_ok "$CONFFILE" >/dev/null 2>&1
+assert_rc 0 $? "conf_trusted_paths_ok accepts a large argument set"
+assert_contains "$(collect_capture_ports tcp "$args" 2>&1)" "443" \
+  "collect_capture_ports still reads the ports out of a large set"
+assert_contains "$(norm_args "$args" 2>&1)" "--hostlist-domains=h1.example.com" \
+  "norm_args still normalises a large value"
+
+unset -f print printf
+unset KSH_VERSION
+conf_reset
+reload_conf
+
 section "port_list_add"
 assert_eq "443,5349,19294:19344,49152:65535,590:1400,3478:3482" \
   "$(port_list_add 443,590:600,1400,3478:3481,5349,19294:19344,49152:65535 590:1400 3478:3482)" \

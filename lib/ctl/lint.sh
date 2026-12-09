@@ -33,8 +33,8 @@ lint_config() { # <conffile>
   trap 'trap - EXIT; rm -rf "$d"; exit 130' INT TERM
   rm -rf "$d"; mkdir -p "$d" || { trap - EXIT INT TERM; return 1; }
 
-  printf '%s\n' "$args" | tr ' ' '\n' | sed -n 's/^--lua-init=@//p' | grep -v '^$' > "$d/lua"
-  printf '%s\n' "$args" | tr ' ' '\n' | sed -n 's/^--blob=\([^:]*\):.*/\1/p' | grep -v '^$' > "$d/blobs"
+  print_safe "$args" | tr ' ' '\n' | sed -n 's/^--lua-init=@//p' | grep -v '^$' > "$d/lua"
+  print_safe "$args" | tr ' ' '\n' | sed -n 's/^--blob=\([^:]*\):.*/\1/p' | grep -v '^$' > "$d/blobs"
   : > "$d/funcs"; : > "$d/used"
   if [ -s "$d/lua" ]; then
     local lf
@@ -57,7 +57,7 @@ lint_config() { # <conffile>
         }
       }' | sort -u > "$d/used"
   fi
-  printf '%s' "$args" > "$d/args"
+  print_safe "$args" > "$d/args"
 
   # the smart orchestrator reads strategy=N itself, so the tags are meaningful
   # there even without circular
