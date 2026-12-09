@@ -442,6 +442,7 @@ if [ -x "${NFQWS2_TEST_BIN:-}" ]; then
   out=$(cd "$REPO_DIR/lua" && "$NFQWS2_TEST_BIN" --user=root --intercept=0 --lua-init=@zapret-lib.lua --lua-init=@zapret-antidpi.lua \
     --lua-init=@zapret-auto.lua --lua-init=@z2k-circumvolve.lua --lua-init=@z2k-quic-crypto.lua --lua-init=@zapret-smart.lua \
     "--lua-init=SMART_TEST_HOME='$H'" --lua-init=@"$TESTS_DIR/lua/test_smart.lua" 2>&1)
+  assert_rc 0 "$?" "nfqws2 exited 0 running tests/lua/test_smart.lua"
   assert_contains "$out" "PASS" "tests/lua/test_smart.lua passes"
   printf '%s\n' "$out" | grep -E '^   FAIL' || true
 
@@ -449,6 +450,7 @@ if [ -x "${NFQWS2_TEST_BIN:-}" ]; then
   out_c=$(cd "$REPO_DIR/lua" && "$NFQWS2_TEST_BIN" --user=root --intercept=0 --lua-init=@zapret-lib.lua --lua-init=@zapret-antidpi.lua \
     --lua-init=@zapret-auto.lua --lua-init=@z2k-circumvolve.lua --lua-init=@z2k-quic-crypto.lua \
     --lua-init=@"$TESTS_DIR/lua/test_circumvolve.lua" 2>&1)
+  assert_rc 0 "$?" "nfqws2 exited 0 running tests/lua/test_circumvolve.lua"
   assert_contains "$out_c" "PASS" "tests/lua/test_circumvolve.lua passes"
   printf '%s\n' "$out_c" | grep -E '^   FAIL' || true
 elif command -v luajit >/dev/null 2>&1; then
@@ -457,18 +459,28 @@ elif command -v luajit >/dev/null 2>&1; then
   H="$SANDBOX/smarthome"; mkdir -p "$H/state" "$H/smart" "$H/logs"
   out=$(cd "$REPO_DIR/lua" && luajit -e "dofile('$TESTS_DIR/lua/luajit-prelude.lua')" -e "SMART_TEST_HOME='$H'" \
     -e "dofile('zapret-lib.lua') dofile('zapret-antidpi.lua') dofile('zapret-auto.lua') dofile('z2k-circumvolve.lua') dofile('z2k-quic-crypto.lua') dofile('zapret-smart.lua') dofile('$TESTS_DIR/lua/test_smart.lua')" 2>&1)
+  assert_rc 0 "$?" "luajit exited 0 running tests/lua/test_smart.lua"
   assert_contains "$out" "PASS" "tests/lua/test_smart.lua passes"
   printf '%s\n' "$out" | grep -E '^   FAIL|^luajit:' || true
 
   section "CircumVolve Lua primitives & QUIC crypto (LuaJIT)"
   out_c=$(cd "$REPO_DIR/lua" && luajit -e "dofile('$TESTS_DIR/lua/luajit-prelude.lua')" \
     -e "dofile('zapret-lib.lua') dofile('zapret-antidpi.lua') dofile('zapret-auto.lua') dofile('z2k-circumvolve.lua') dofile('z2k-quic-crypto.lua') dofile('$TESTS_DIR/lua/test_circumvolve.lua')" 2>&1)
+  assert_rc 0 "$?" "luajit exited 0 running tests/lua/test_circumvolve.lua"
   assert_contains "$out_c" "PASS" "tests/lua/test_circumvolve.lua passes"
   printf '%s\n' "$out_c" | grep -E '^   FAIL|^luajit:' || true
 else
   section "Lua orchestrator & CircumVolve tests"
   printf '   SKIP  no NFQWS2_TEST_BIN or luajit on host; Lua suites skipped\n'
 fi
+
+section "SLD2 and SHARED public suffix parity between Lua and smart.sh"
+lua_sld2=$(sed -n '/^local SLD2 =/,/^local SHARED =/p' "$REPO_DIR/lua/zapret-smart.lua" | grep -v '^local SHARED' | tr '"{}[],=1\n\t' ' ' | sed 's/local SLD2//g' | tr ' ' '\n' | grep -E '^[a-z]{2,4}$' | LC_ALL=C sort | tr '\n' ' ')
+sh_sld2=$(sed -n '/^smart_site_key()/,/^}/p' "$REPO_DIR/lib/ctl/smart.sh" | grep 'split("' | head -n 1 | sed 's/.*split("\([^"]*\)".*/\1/' | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')
+assert_eq "$lua_sld2" "$sh_sld2" "SLD2 lists in zapret-smart.lua and lib/ctl/smart.sh match"
+lua_shared=$(sed -n '/^local SHARED =/,/^local function shared_zone/p' "$REPO_DIR/lua/zapret-smart.lua" | tr '"{}[],=\n\t' ' ' | grep -oE '[a-z0-9-]+\.[a-z]+' | LC_ALL=C sort | tr '\n' ' ')
+sh_shared=$(sed -n '/^smart_site_key()/,/^}/p' "$REPO_DIR/lib/ctl/smart.sh" | grep 'split("' | tail -n 1 | sed 's/.*split("\([^"]*\)".*/\1/' | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')
+assert_eq "$lua_shared" "$sh_shared" "SHARED suffix lists in zapret-smart.lua and lib/ctl/smart.sh match"
 
 section "smart.conf HTTP strategies 61..66 and clean multidisorder fooling"
 smart_conf_text=$(cat "$REPO_DIR/strategies/smart.conf")

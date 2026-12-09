@@ -19,18 +19,7 @@ const CORE_JS = path.join(REPO, 'webroot', 'js', 'core.js');
 const I18N_JS = path.join(REPO, 'webroot', 'js', 'i18n-en.js');
 const INDEX_HTML = path.join(REPO, 'webroot', 'index.html');
 
-let pass = 0;
-const failures = [];
-let section = '';
-
-function sect(name) { section = name; process.stdout.write(`\n== ${name}\n`); }
-function ok(msg) { pass++; process.stdout.write(`   ok   ${msg}\n`); }
-function fail(msg) { failures.push(`[${section}] ${msg}`); process.stdout.write(`   FAIL ${msg}\n`); }
-function eq(expected, actual, msg) {
-  if (expected === actual) ok(msg);
-  else fail(`${msg} -- expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-}
-function truthy(cond, msg) { cond ? ok(msg) : fail(msg); }
+const { sect, ok, fail, eq, truthy, finish } = require('./lib/assert');
 
 // Load apps.js and core.js in sandbox
 const chips = {};
@@ -281,13 +270,18 @@ sect('drawPk filtering');
   eq('System', EN['Системное'], 'Системное translated to System');
   eq('Custom', EN['Пользовательские'], 'Strategy group Пользовательские preserved as Custom');
 
-  // ── summary ─────────────────────────────────────────────────────────────────
-  process.stdout.write('\n----------------------------------------\n');
-  if (failures.length === 0) {
-    process.stdout.write(`PASS  ${pass} checks\n`);
-    process.exit(0);
-  }
-  process.stdout.write(`FAIL  ${failures.length} of ${pass + failures.length} checks failed\n`);
-  for (const f of failures) process.stdout.write(`   - ${f}\n`);
-  process.exit(1);
+  sect('error safety: failed get-list never overwrites apps.list');
+  let saveCalls = 0;
+  vm.runInContext('appsCache = null;', sandbox);
+  sandbox.ctlx = async () => ({ code: 1, out: '' });
+  sandbox.withBusy = async (cmd) => {
+    if (cmd && cmd[0] === 'save-list-b64') saveCalls++;
+    return { code: 0, out: '' };
+  };
+  const errRes = await sandbox.getAppsList();
+  eq(null, errRes, 'getAppsList returns null on ctlx failure');
+  await sandbox.togglePkgKey('com.whatsapp', 'com.whatsapp', true);
+  eq(0, saveCalls, 'togglePkgKey refuses save-list-b64 overwrite when getAppsList fails');
+
+  finish();
 })();

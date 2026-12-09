@@ -75,17 +75,20 @@ SANDBOX=""
 # follow. Only sandbox scripts whose sandbox directory is already gone are
 # signalled, so suites running in parallel are never disturbed.
 sweep_test_orphans() {
-  local line pid path
-  (ps -ef 2>/dev/null || ps 2>/dev/null) | while IFS= read -r line; do
+  local line pid path ps_col=2 ps_cmd="ps -ef"
+  if ! ps -ef >/dev/null 2>&1; then
+    ps_cmd="ps"; ps_col=1
+  fi
+  $ps_cmd 2>/dev/null | while IFS= read -r line; do
     case "$line" in
       *"/mod/bin/nfqws2 "*|*"/mod/bin/nfqws2-ctl "*|*"/mod/service.sh "*) ;;
       *) continue ;;
     esac
-    path=$(printf '%s\n' "$line" | grep -a -o '/[^ ]*nfqws2-test\.[A-Za-z0-9][A-Za-z0-9]*/mod' | head -1)
+    path=$(printf '%s\n' "$line" | grep -a -o '/[^ ]*nfqws2-test\.[A-Za-z0-9_-][A-Za-z0-9_-]*/mod' | head -1)
     [ -n "$path" ] || continue
     path="${path%/mod}"
     [ -d "$path" ] && continue
-    pid=$(printf '%s\n' "$line" | awk '{print $2}')
+    pid=$(printf '%s\n' "$line" | awk -v c="$ps_col" '{print $c}')
     case "$pid" in ''|*[!0-9]*) continue ;; esac
     kill -9 "$pid" 2>/dev/null
   done
@@ -107,7 +110,8 @@ sandbox_init() {
   NFQWS_BACKUP_DIR="$SANDBOX/download"
 
   mkdir -p "$MODDIR/bin" "$MODDIR/system/bin" "$MODDIR/lib" "$MODDIR/strategies" "$MODDIR/strategy-catalogs" "$MODDIR/defaults/lists" \
-           "$MODDIR/lists" "$MODDIR/blobs" "$MODDIR/lua" "$CONFDIR" "$MOCKBIN" "$MOCK_DIR" "$NFQWS_BACKUP_DIR"
+           "$MODDIR/lists" "$MODDIR/blobs" "$MODDIR/lua" "$CONFDIR" "$MOCKBIN" "$MOCK_DIR" \
+           "$MOCK_DIR/proc_net/netfilter" "$MOCK_DIR/sys_power" "$NFQWS_BACKUP_DIR"
 
   cp "$REPO_DIR/bin/nfqws2-ctl"        "$MODDIR/bin/nfqws2-ctl"
   cp "$REPO_DIR/system/bin/"*          "$MODDIR/system/bin/" 2>/dev/null || true
@@ -175,8 +179,13 @@ EOF_NODE
   MOCK_NFQWS_ARGS_FILE="$MOCK_DIR/nfqws2.args"
   MOCK_PM_FILE=""
   MOCK_IPT_FEATURES="connbytes multiport owner NFQUEUE"
+  PROC_NET_ROOT="$MOCK_DIR/proc_net"
+  SYS_POWER_ROOT="$MOCK_DIR/sys_power"
+  NFQWS_IP_BIN="$MOCKBIN/ip"
+  PROBE_NO_PQ=1
   unset MOCK_NFQWS_FAIL MOCK_ABI
   export MOCK_IPT_STORE MOCK_NFQWS_ARGS_FILE MOCK_PM_FILE MOCK_IPT_FEATURES MOCK_DIR MOCKBIN
+  export PROC_NET_ROOT SYS_POWER_ROOT NFQWS_IP_BIN PROBE_NO_PQ
   export MODDIR CONFDIR NFQWS_BACKUP_DIR
   PATH="$MOCKBIN:$PATH"; export PATH
 }
@@ -249,7 +258,11 @@ reload_conf() { . "$CONFFILE"; set_defaults; }
 
 # ── mock iptables inspection ──────────────────────────────────────────────────
 
-ipt_reset() { rm -rf "$MOCK_IPT_STORE"; mkdir -p "$MOCK_IPT_STORE"; }
+ipt_reset() {
+  rm -rf "$MOCK_IPT_STORE"
+  mkdir -p "$MOCK_IPT_STORE"
+  rm -f "${CONFDIR:-/nonexistent}/state/iptables-capabilities" 2>/dev/null || true
+}
 
 ipt_rules() { # chain [table] [binary]
   f="$MOCK_IPT_STORE/${3:-iptables}/${2:-mangle}/$1"

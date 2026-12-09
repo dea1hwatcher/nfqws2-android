@@ -52,7 +52,7 @@ MODULE_DIRS="META-INF bin $([ -d "$REPO_DIR/binaries" ] && echo binaries) blobs 
 section "tools/build.py produces a module-only archive"
 
 OUT="$SANDBOX/module.zip"
-"$PY" "$REPO_DIR/tools/build.py" "$OUT" > "$SANDBOX/build.log" 2>&1
+"$PY" "$REPO_DIR/tools/build.py" --allow-no-pkglist "$OUT" > "$SANDBOX/build.log" 2>&1
 assert_rc 0 $? "the builder exits 0"
 assert_file "$OUT" "the archive is created"
 
@@ -83,12 +83,19 @@ import os, sys, zipfile
 names = set(zipfile.ZipFile(sys.argv[1]).namelist())
 for n in ('module.prop', 'icon.png', 'customize.sh', 'post-fs-data.sh', 'service.sh', 'action.sh', 'boot-completed.sh', 'uninstall.sh',
           'META-INF/com/google/android/update-binary', 'META-INF/com/google/android/updater-script',
-          'bin/nfqws2-ctl', 'bin/pkglist.jar', 'system/bin/nfqws2-ctl', 'lib/common.sh',
+          'bin/nfqws2-ctl', 'system/bin/nfqws2-ctl', 'lib/common.sh',
           'lib/core.sh', 'lib/conf.sh', 'lib/fw.sh', 'lib/bench.sh', 'lib/net.sh',
           'lib/probe.sh', 'lib/system.sh',
+          'lib/ctl/core.sh', 'lib/ctl/conf.sh', 'lib/ctl/catalog.sh', 'lib/ctl/status.sh',
+          'lib/ctl/lint.sh', 'lib/ctl/logs.sh', 'lib/ctl/probe.sh', 'lib/ctl/smart.sh', 'lib/ctl/bench.sh',
           'defaults/nfqws2.conf',
           'webroot/index.html', 'webroot/config.json'):
     print(('OK  ' if n in names else 'MISSING ') + n)
+if os.path.isfile(os.path.join(sys.argv[2], 'bin', 'pkglist.jar')):
+    n = 'bin/pkglist.jar'
+    print(('OK  ' if n in names else 'MISSING ') + n)
+if 'bin/pkglist.dex' in names:
+    print('MISSING unexpected-bin/pkglist.dex')
 if os.path.isdir(os.path.join(sys.argv[2], 'binaries')):
     for abi in ('android-arm', 'android-arm64', 'android-x86', 'android-x86_64'):
         n = 'binaries/%s/nfqws2' % abi
@@ -136,12 +143,10 @@ PY
     _fail "unzip -x filtered nested tests/ — the deletion may be unnecessary, re-check the premise"
   fi
 
-  rm -rf "$MODPATH/tests" "$MODPATH/tools" "$MODPATH/.workbuddy-ai" \
-         "$MODPATH/.git" "$MODPATH/.github" "$MODPATH/.gitattributes" \
-         "$MODPATH/CONTRIBUTING.md" "$MODPATH/AGENTS.md" "$MODPATH/java" \
-         "$MODPATH/docs" "$MODPATH/update.json" "$MODPATH/upstreams.json" \
-         "$MODPATH/.gitignore"
-  rm -f "$MODPATH"/*.zip
+  _cust_clean=$(sed -n '/^rm -rf "\$MODPATH\/tests"/,/^rm -f /p' "$REPO_DIR/customize.sh")
+  assert_match "$_cust_clean" '^rm -rf ' "extracted install cleanup block from customize.sh"
+  assert_match "$_cust_clean" '\.zip$' "cleanup block stops at .zip removal"
+  eval "$_cust_clean"
 
   left=$(find "$MODPATH" -maxdepth 1 -mindepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
   assert_eq "$expected" "$left" "after cleanup only module entries remain"
@@ -163,7 +168,10 @@ for wf in "$REPO_DIR/.github/workflows/release.yml" "$REPO_DIR/.github/workflows
   [ -f "$wf" ] || continue
   assert_contains "$(cat "$wf")" "META-INF" "${wf##*/} packages META-INF"
   assert_contains "$(cat "$wf")" "post-fs-data.sh" "${wf##*/} packages post-fs-data.sh"
+  assert_contains "$(cat "$wf")" "build-pkglist" "${wf##*/} builds pkglist.jar inline in CI"
+  assert_contains "$(cat "$wf")" "bin/pkglist" "${wf##*/} verifies bin/pkglist.jar in archive"
 done
+assert_contains "$(cat "$REPO_DIR/.github/workflows/check.yml")" "build-pkglist.sh" "check.yml verifies PkgList compilation"
 assert_contains "$(cat "$REPO_DIR/customize.sh")" "post-fs-data.sh" "customize.sh sets permissions on post-fs-data.sh"
 
 harness_finish

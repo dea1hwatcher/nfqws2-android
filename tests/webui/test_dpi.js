@@ -16,18 +16,7 @@ const REPO = path.resolve(__dirname, '..', '..');
 const TEST_JS = path.join(REPO, 'webroot', 'js', 'test.js');
 const SETTINGS_JS = path.join(REPO, 'webroot', 'js', 'settings.js');
 
-let pass = 0;
-const failures = [];
-let section = '';
-
-function sect(name) { section = name; process.stdout.write(`\n== ${name}\n`); }
-function ok(msg) { pass++; process.stdout.write(`   ok   ${msg}\n`); }
-function fail(msg) { failures.push(`[${section}] ${msg}`); process.stdout.write(`   FAIL ${msg}\n`); }
-function eq(expected, actual, msg) {
-  if (expected === actual) ok(msg);
-  else fail(`${msg} -- expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-}
-function truthy(cond, msg) { cond ? ok(msg) : fail(msg); }
+const { sect, ok, fail, eq, truthy, finish } = require('./lib/assert');
 
 // Setup sandbox environment simulating WebUI globals
 const sandbox = {
@@ -186,6 +175,13 @@ truthy(recDnsHijack.dnsWarning.length > 0, 'hijacked DNS emits dnsWarning');
 // 3.8: Tab selection
 sandbox.selectTestTab('ru');
 eq('ru', vm.runInContext('currentTestTab', sandbox), 'selectTestTab switches to ru tab');
+truthy(!vm.runInContext("TEST_TABS.some(t => t[0] === 'domain')", sandbox), 'TEST_TABS no longer contains moved domain tab');
+sandbox.selectBenchTab('domain');
+eq('domain', vm.runInContext('currentBenchTab', sandbox), 'selectBenchTab switches to domain subtab');
+sandbox.selectBenchTab('reachability');
+eq('reachability', vm.runInContext('currentBenchTab', sandbox), 'selectBenchTab switches to reachability subtab');
+sandbox.selectBenchTab('strategies');
+eq('strategies', vm.runInContext('currentBenchTab', sandbox), 'selectBenchTab switches back to strategies subtab');
 
 // ── net-info ──────────────────────────────────────────────────────────────
 sect('net-info parsing');
@@ -200,7 +196,12 @@ eq(undefined, netEmpty.ip, 'a dash means no value');
 eq('stopped', netEmpty.status, 'known fields survive next to dashes');
 eq(0, Object.keys(vm.runInContext(`parseNetInfo('')`, sandbox)).length, 'an empty answer gives an empty object');
 // The line comes from cmd_net_info in nfqws2-ctl: one %s per NET_FIELDS entry.
-const ctlSrc = fs.readFileSync(path.join(REPO, 'bin', 'nfqws2-ctl'), 'utf8');
+const ctlDir = path.join(REPO, 'lib', 'ctl');
+const ctlSrc = [
+  fs.readFileSync(path.join(REPO, 'bin', 'nfqws2-ctl'), 'utf8'),
+  ...fs.readdirSync(ctlDir).filter(f => f.endsWith('.sh')).sort()
+    .map(f => fs.readFileSync(path.join(ctlDir, f), 'utf8')),
+].join('\n');
 const fmt = /printf 'NET((?:\\t%s)+)\\n'/.exec(ctlSrc);
 truthy(!!fmt, 'nfqws2-ctl prints the NET line');
 eq(vm.runInContext('NET_FIELDS.length', sandbox), fmt ? fmt[1].split('%s').length - 1 : -1,
@@ -447,12 +448,7 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
   sandbox.dcOpenAdaptiveBench();
   eq('bench,bench', navTargets.join(','), 'startBenchFromRec and dcOpenAdaptiveBench both navigate to bench tab');
 
-  console.log('\n----------------------------------------\nPASS  ' + pass + ' checks');
-  if (failures.length) {
-    console.error('FAIL  ' + failures.length + ' check(s) failed');
-    process.exit(1);
-  }
-  process.exit(0);
+  finish();
 })().catch(e => {
   console.error(e);
   process.exit(1);

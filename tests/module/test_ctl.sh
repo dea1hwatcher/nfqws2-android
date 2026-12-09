@@ -615,10 +615,12 @@ section "doctor without kernel features"
 
 MOCK_IPT_FEATURES="multiport NFQUEUE"
 export MOCK_IPT_FEATURES
+rm -f "$IPT_CAP_CACHE"
 ctl doctor
 assert_contains "$ctl_out" "нет connbytes" "a kernel without connbytes is reported as connmark_out"
 MOCK_IPT_FEATURES="connbytes multiport owner NFQUEUE"
 export MOCK_IPT_FEATURES
+rm -f "$IPT_CAP_CACHE"
 
 section "status"
 
@@ -683,7 +685,10 @@ assert_contains "$out" "Служба NFQWS2" "zapret2-status outputs status"
 
 # rollback needs a working snapshot to restore; the smoke test must not depend
 # on some earlier section having started the service, nor on a restart left
-# holding the service lock by a background helper
+# holding the service lock by a background helper. Keep WATCHDOG=0 so set-strategy
+# default earlier does not leave background watchdog/netwatch daemons racing later
+# sections under load.
+grep -q '^WATCHDOG=0$' "$CONFFILE" 2>/dev/null || printf 'WATCHDOG=0\n' >> "$CONFFILE"
 rm -rf "$CONFDIR/state/service.lock"
 save_working_snapshot "$CONFFILE"
 out=$(MODDIR="$MODDIR" sh "$MODDIR/system/bin/zapret2-rollback")
@@ -720,17 +725,40 @@ assert_rc 0 "$ctl_rc" "list-apps refresh exits 0"
 assert_contains "$ctl_out" "com.example.test" "refresh preserves rich cache when generator unavailable"
 
 # A generator that fails reflection prints an empty "[]" - that must not replace
-# the rich cache, or the WebUI loses every name and icon
+# the rich cache, or the WebUI loses every name and icon.
+# Stage a sandbox pkglist.jar placeholder (since bin/pkglist.jar is CI-built).
+: > "$MODDIR/bin/pkglist.jar"
 cat > "$MOCKBIN/app_process" <<'EOF'
 #!/bin/sh
+echo "called" > "${MOCK_DIR:?}/app_process_called"
 printf '[]\n'
 EOF
 chmod 0755 "$MOCKBIN/app_process"
+rm -f "$MOCK_DIR/app_process_called"
 ctl list-apps refresh
 assert_rc 0 "$ctl_rc" "refresh with an empty generator result exits 0"
+assert_file "$MOCK_DIR/app_process_called" "list-apps actually invoked app_process with pkglist.jar"
 assert_contains "$(cat "$STATE_DIR/apps_cache.json")" "com.example.test" \
   "an empty [] does not wipe the cache"
-rm -f "$MOCKBIN/app_process"
+
+# Valid generator JSON replaces the cache and writes schema version 2
+cat > "$MOCKBIN/app_process" <<'EOF'
+#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--out" ]; then out="$2"; shift 2; continue; fi
+  shift
+done
+json='[{"pkg":"com.mock.fresh","name":"Mock Fresh","icon":"","system":false,"userId":0,"userName":"Личный","isWork":false}]'
+if [ -n "$out" ]; then printf '%s\n' "$json" > "$out"; fi
+printf '%s\n' "$json"
+EOF
+chmod 0755 "$MOCKBIN/app_process"
+ctl list-apps refresh
+assert_rc 0 "$ctl_rc" "refresh with valid app_process JSON exits 0"
+assert_contains "$(cat "$STATE_DIR/apps_cache.json")" "com.mock.fresh" "valid generator JSON updates apps cache"
+assert_eq "2" "$(cat "$STATE_DIR/apps_cache.json.version" 2>/dev/null)" "apps cache writes schema version 2"
+rm -f "$MOCKBIN/app_process" "$MODDIR/bin/pkglist.jar" "$MOCK_DIR/app_process_called"
 
 # Cold start with pm fallback
 rm -f "$STATE_DIR/apps_cache.json"
@@ -899,20 +927,25 @@ assert_contains "$ctl_out" "primary_media" "tg-affinity output contains primary_
 
 section "system/bin/zapret2-rollback and ctl rollback"
 
-# A running watchdog would restart the daemon and refresh the working snapshot
-# from the config this section deliberately spoils, so keep it out of the way.
-if [ -f "$CONFDIR/state/watchdog.pid" ]; then
-  kill "$(cat "$CONFDIR/state/watchdog.pid" 2>/dev/null)" 2>/dev/null
-  rm -f "$CONFDIR/state/watchdog.pid"
-fi
-printf 'WATCHDOG=0\n' >> "$CONFFILE"
+# Kill any watcher daemons so they cannot hold service.lock or revive each other
+# while this section deliberately spoils the config and tests rollback.
+for _wpf in watchdog.pid netwatch.pid wlwatch.pid smartkill.pid; do
+  if [ -f "$CONFDIR/state/$_wpf" ]; then
+    kill "$(cat "$CONFDIR/state/$_wpf" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$CONFDIR/state/$_wpf"
+  fi
+done
+grep -q '^WATCHDOG=0$' "$CONFFILE" 2>/dev/null || printf 'WATCHDOG=0\n' >> "$CONFFILE"
 rm -rf "$CONFDIR/state/service.lock"
 save_working_snapshot "$CONFFILE"
 assert_file "$CONFDIR/state/snapshot_working/nfqws2.conf" "snapshot exists"
 echo "BAD_TEST_KEY=1" >> "$CONFFILE"
 
-MODDIR="$MODDIR" sh "$MODDIR/system/bin/zapret2-rollback" >/dev/null 2>&1
-assert_rc 0 $? "zapret2-rollback succeeds"
+rb_out=$(MODDIR="$MODDIR" sh "$MODDIR/system/bin/zapret2-rollback" 2>&1)
+rb_rc=$?
+rb_msg="zapret2-rollback succeeds"
+if [ "$rb_rc" -ne 0 ]; then rb_msg="$rb_msg (out=$rb_out)"; fi
+assert_rc 0 "$rb_rc" "$rb_msg"
 assert_not_contains "$(cat "$CONFFILE")" "BAD_TEST_KEY" "zapret2-rollback restored config"
 grep -v '^WATCHDOG=0$' "$CONFFILE" > "$CONFFILE.tmp" && mv -f "$CONFFILE.tmp" "$CONFFILE"
 
@@ -1080,7 +1113,7 @@ assert_rc 1 "$ctl_rc" "share-saved takes only files in shared storage"
 ctl share-saved /storage/emulated/0/Download/../../../etc/passwd
 assert_rc 1 "$ctl_rc" "and no path that climbs out of it"
 # share_uri fallbacks: MediaStore query by path, then DocumentsProvider Uri
-sed -n '/^share_uri() {/,/^}/p' "$MODDIR/bin/nfqws2-ctl" > "$SANDBOX/share_uri.sh"
+sed -n '/^share_uri() {/,/^}/p' "$MODDIR/lib/ctl/core.sh" > "$SANDBOX/share_uri.sh"
 printf '#!/bin/sh\ncase "$*" in *query*) echo "Row: 0 _id=7" ;; esac\n' > "$MOCKBIN/content"
 uri=$(sh -c '. "$1"; share_uri /storage/emulated/0/Download/nfqws2/learn-wifi.tsv text/plain' _ "$SANDBOX/share_uri.sh")
 assert_eq "content://media/external/file/7	query" "$uri" "no answer from scan_file: the file is looked up in MediaStore by its path"
@@ -1197,8 +1230,8 @@ ctl set APP_MODE include >/dev/null 2>&1
 svc firewall_apply >/dev/null 2>&1
 load_common >/dev/null 2>&1
 APP_MODE=include
-awk '/^setup_probe_app_rule\(\)/,/^}/' "$MODDIR/bin/nfqws2-ctl" > "$SANDBOX/probe_rule.sh"
-awk '/^cleanup_probe_app_rule\(\)/,/^}/' "$MODDIR/bin/nfqws2-ctl" >> "$SANDBOX/probe_rule.sh"
+awk '/^setup_probe_app_rule\(\)/,/^}/' "$MODDIR/lib/ctl/probe.sh" > "$SANDBOX/probe_rule.sh"
+awk '/^cleanup_probe_app_rule\(\)/,/^}/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/probe_rule.sh"
 . "$SANDBOX/probe_rule.sh"
 PROBE_APP_RULE="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
 setup_probe_app_rule
@@ -1269,7 +1302,7 @@ assert_no_file "$STATE_DIR/probe_app_rule" "probe-cancel cleans persisted probe_
 section "TSPU diagnostics: DoH IP resolution, SNI vs IP-drop, GGC origin, probe-stability"
 
 # Extract resolve/discriminator helpers without executing main case
-awk '/^is_public_ipv4\(\)/,/^is_block_notice\(\)/' "$MODDIR/bin/nfqws2-ctl" | sed '/^is_block_notice\(\)/d' > "$SANDBOX/disc_helpers.sh"
+awk '/^is_public_ipv4\(\)/,/^is_block_notice\(\)/' "$MODDIR/lib/ctl/probe.sh" | sed '/^is_block_notice\(\)/d' > "$SANDBOX/disc_helpers.sh"
 cat > "$MOCKBIN/ping" <<'X'
 #!/bin/sh
 echo "PING host (198.18.0.5) 56(84) bytes of data."
@@ -1385,5 +1418,111 @@ assert_no_file "$STATE_DIR/probe.pid" "probe.pid cleaned on adaptive verdict"
 rm -f "$MOCK_DIR/stab.n" "$MOCK_DIR/stab_adapt" "$MOCK_DIR/force_ipdrop"
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
 rm -f "$MOCKBIN/ping"
+
+section "Phase 1-3 ctl hardening (lint, @up:, uid0 refcount, stab curl rc, cache, smart_bench)"
+
+# 1. lint rejects command substitution and unsafe path without executing as root
+pwn="$SANDBOX/lint_pwned"
+printf 'FOO=$(touch "%s")\n' "$pwn" > "$SANDBOX/bad_cmd.conf"
+ctl lint "$SANDBOX/bad_cmd.conf"
+assert_rc 1 "$ctl_rc" "lint rejects shell command substitution"
+assert_no_file "$pwn" "lint never executed untrusted config"
+
+printf 'NFQWS_ARGS_CUSTOM="--lua-init @/sdcard/evil.lua"\n' > "$SANDBOX/bad_path.conf"
+ctl lint "$SANDBOX/bad_path.conf"
+assert_rc 1 "$ctl_rc" "lint rejects space-separated untrusted @path"
+
+# 2. strategy-save-b64 checks candidate independent of active NFQWS_EXTRA_ARGS
+printf 'NFQWS_EXTRA_ARGS="--qnum=300"\n' >> "$CONFFILE"
+ctl strategy-save-b64 "evil_strat" "$(b64 'NFQWS_ARGS_CUSTOM="--lua-init @/sdcard/evil.lua"')"
+assert_rc 1 "$ctl_rc" "strategy-save-b64 rejects untrusted candidate regardless of NFQWS_EXTRA_ARGS"
+assert_no_file "$USER_STRATEGIES_DIR/evil_strat.conf" "unsafe user strategy is not saved"
+conf_reset
+
+# 3. Missing @up: file must fail save-list-b64 without wiping existing user.list
+printf 'keepme.example\n' > "$LISTS_DIR/user.list"
+ctl save-list-b64 user "@up:$STATE_DIR/no_such_upload"
+assert_rc 1 "$ctl_rc" "save-list-b64 rejects missing @up: payload"
+assert_contains "$(cat "$LISTS_DIR/user.list")" "keepme.example" "failed save-list-b64 preserves existing user.list"
+
+# 4. apps.list / home_wifi.list aliases & get-list-chunk page clamp
+ctl save-list-b64 home_wifi.list "$(b64 'TestHomeSSID')"
+assert_rc 0 "$ctl_rc" "save-list-b64 accepts home_wifi.list alias"
+assert_contains "$(cat "$CONFDIR/home_wifi.list")" "TestHomeSSID" "home_wifi.list updated cleanly"
+ctl get-list-chunk user 0 10
+assert_rc 0 "$ctl_rc" "get-list-chunk clamps page < 1 to 1"
+assert_contains "$ctl_out" "keepme.example" "clamped page 1 returns first chunk"
+
+# 5. add-domain invalidates LIST_COUNTS_CACHE & set-strategy updates STAT_NAME
+ctl add-domain cached-check.example
+assert_rc 0 "$ctl_rc" "add-domain exits 0"
+ctl json-status
+assert_contains "$(cat "$LISTS_DIR/user.list")" "cached-check.example" "add-domain appended domain"
+ctl set-strategy alt >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "set-strategy alt exits 0"
+assert_eq "alt" "$(cat "$ACTIVE_FILE" 2>/dev/null)" "ACTIVE_FILE reflects alt"
+if [ -f "$ARGS_FILE" ]; then
+  assert_contains "$(cat "$ARGS_FILE")" ":name=alt" "ARGS_FILE smartstat name reflects new strategy alt"
+fi
+ctl set-strategy default >/dev/null 2>&1
+
+# 6. import-add-b64 log redaction (no raw base64 payload logged)
+: > "$SERVICE_LOG"
+imp_name_b64=$(b64 'safeimp')
+imp_b64=$(b64 'NFQWS_ARGS="--filter-tcp=443"
+TCP_PORTS=443')
+ctl import-add-b64 "$imp_name_b64" "$imp_b64"
+assert_rc 0 "$ctl_rc" "import-add-b64 succeeds"
+assert_not_contains "$(cat "$SERVICE_LOG")" "$imp_b64" "user action log omits raw base64 on import-add-b64"
+ctl delete-import "safeimp" >/dev/null 2>&1
+
+# 7. uid0_probe_rule refcount preserves existing uid 0 rule & nests cleanly
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\n' >> "$CONFFILE"
+ctl set APP_MODE include >/dev/null 2>&1
+printf 'root\n' > "$CONFDIR/apps.list"
+printf 'package:root uid:0\npackage:com.termux uid:10201\n' > "$SANDBOX/pm_uid0.txt"
+_old_pm_f="${MOCK_PM_FILE:-}"
+MOCK_PM_FILE="$SANDBOX/pm_uid0.txt"; export MOCK_PM_FILE
+svc start >/dev/null 2>&1
+reload_conf
+setup_probe_app_rule
+assert_contains "$(ipt_rules "$IPT_GROUP_APP")" "--uid-owner 0" "setup_probe_app_rule keeps uid 0 when root is in apps.list"
+cleanup_probe_app_rule
+assert_contains "$(ipt_rules "$IPT_GROUP_APP")" "--uid-owner 0" "cleanup_probe_app_rule preserves pre-existing root uid 0 rule"
+
+printf 'com.termux\n' > "$CONFDIR/apps.list"
+rm -f "$STATE_DIR/probe_uid0.count" "$STATE_DIR/probe_uid0.added" "$STATE_DIR/probe_uid0.pids"
+svc restart >/dev/null 2>&1
+reload_conf
+setup_probe_app_rule
+uid0_probe_rule_acquire
+assert_contains "$(ipt_rules "$IPT_GROUP_APP")" "--uid-owner 0" "nested uid0 acquire keeps uid 0 rule"
+cleanup_probe_app_rule
+assert_contains "$(ipt_rules "$IPT_GROUP_APP")" "--uid-owner 0" "first release leaves uid 0 rule for remaining holder"
+uid0_probe_rule_release
+assert_not_contains "$(ipt_rules "$IPT_GROUP_APP")" "--uid-owner 0" "final release removes temporary uid 0 rule"
+MOCK_PM_FILE="$_old_pm_f"; export MOCK_PM_FILE
+rm -f "$SANDBOX/pm_uid0.txt"
+conf_reset
+svc stop >/dev/null 2>&1
+
+# 8. probe-cancel cleans smart_bench state files
+touch "$STATE_DIR/smart_bench" "$STATE_DIR/smart_bench.0" "$STATE_DIR/smart_bench.seen"
+ctl probe-cancel >/dev/null 2>&1
+assert_no_file "$STATE_DIR/smart_bench" "probe-cancel cleans smart_bench"
+assert_no_file "$STATE_DIR/smart_bench.0" "probe-cancel cleans smart_bench.0"
+assert_no_file "$STATE_DIR/smart_bench.seen" "probe-cancel cleans smart_bench.seen"
+
+# 9. probe-stability fails tick on non-zero curl exit even when HTTP code is 200
+cat > "$MOCKBIN/curl" <<'X'
+printf '200\t10\t25'
+exit 18
+X
+chmod 0755 "$MOCKBIN/curl"
+PROBE_STAB_SLEEP=0 ctl probe-stability stab.example 10
+assert_contains "$ctl_out" "$(printf '\tfail\t')" "probe-stability marks curl exit 18 as fail despite HTTP 200"
+assert_not_contains "$ctl_out" "$(printf '\tok\t')" "probe-stability does not mark partial transfer rc=18 as ok"
+cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
 
 harness_finish

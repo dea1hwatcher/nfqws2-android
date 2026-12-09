@@ -165,21 +165,51 @@ case "$CMD" in
     gate "$RULE" || exit 1
     exit 0 ;;
   -L)
-    if [ "$TABLE" = nat ] && [ "$1" = nfqws_nat ] && [ -n "${MOCK_IPT_NAT_LIST_FILE:-}" ]; then
+    _ch=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -n|-v|-x|--line-numbers|-Z) shift ;;
+        -*) shift ;;
+        *) [ -z "$_ch" ] && _ch="$1"; shift ;;
+      esac
+    done
+    if [ "$TABLE" = nat ] && [ "$_ch" = nfqws_nat ] && [ -n "${MOCK_IPT_NAT_LIST_FILE:-}" ]; then
       cat "$MOCK_IPT_NAT_LIST_FILE"
       exit $?
     fi
-    [ -z "$1" ] || [ "$1" = -n ] || ensure_chain "$1" || exit 1
+    if [ -n "$_ch" ]; then
+      ensure_chain "$_ch" || exit 1
+      printf 'Chain %s (policy ACCEPT)\n' "$_ch"
+      f=$(chain_file "$_ch")
+      while IFS= read -r _line; do printf '%s\n' "$_line"; done < "$f"
+    else
+      for f in "$STORE/$TABLE/"*; do
+        [ -f "$f" ] || continue
+        printf 'Chain %s (policy ACCEPT)\n' "${f##*/}"
+        while IFS= read -r _line; do printf '%s\n' "$_line"; done < "$f"
+      done
+    fi
     exit 0 ;;
   -S)
+    if [ -z "${1:-}" ]; then
+      for f in "$STORE/$TABLE/"*; do
+        [ -f "$f" ] || continue
+        _bn="${f##*/}"
+        if is_builtin "$_bn"; then printf -- '-P %s ACCEPT\n' "$_bn"; else printf -- '-N %s\n' "$_bn"; fi
+        while IFS= read -r _line; do printf -- '-A %s %s\n' "$_bn" "$_line"; done < "$f"
+      done
+      exit 0
+    fi
     f=$(chain_file "$1")
     if [ ! -f "$f" ]; then
       # real iptables fails on a missing chain, and callers rely on that
       echo "iptables: No chain/target/match by that name." >&2
       exit 1
     fi
-    while IFS= read -r _line; do printf '%s\n' "$_line"; done < "$f"
+    if is_builtin "$1"; then printf -- '-P %s ACCEPT\n' "$1"; else printf -- '-N %s\n' "$1"; fi
+    while IFS= read -r _line; do printf -- '-A %s %s\n' "$1" "$_line"; done < "$f"
     exit 0 ;;
   *)
-    exit 0 ;;
+    printf 'iptables: unknown command %s\n' "$CMD" >&2
+    exit 2 ;;
 esac

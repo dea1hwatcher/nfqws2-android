@@ -12,10 +12,13 @@ REPO_DIR=$(cd "$TESTS_DIR/.." && pwd)
 section "shell syntax"
 
 SCRIPTS="action.sh boot-completed.sh customize.sh post-fs-data.sh service.sh uninstall.sh bin/nfqws2-ctl system/bin/nfqws2-ctl system/bin/zapret2-start system/bin/zapret2-stop system/bin/zapret2-restart system/bin/zapret2-status system/bin/zapret2-rollback system/bin/zapret2-bench"
-# The shell library is split by domain; lib/common.sh is only the aggregator.
+# The shell library and nfqws2-ctl are split by domain; lib/common.sh and
+# bin/nfqws2-ctl act as the aggregators/entrypoints.
 LIB_FILES=$(cd "$REPO_DIR" && ls lib/*.sh)
-SCRIPTS="$SCRIPTS $LIB_FILES"
+CTL_FILES=$(cd "$REPO_DIR" && ls lib/ctl/*.sh)
+SCRIPTS="$SCRIPTS $LIB_FILES $CTL_FILES"
 lib_has() { grep -h "$1" "$REPO_DIR"/lib/*.sh | wc -l | tr -d ' '; }
+ctl_has() { grep -h "$1" "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR"/lib/ctl/*.sh | wc -l | tr -d ' '; }
 lib_def() { grep -l "^$1()" "$REPO_DIR"/lib/*.sh 2>/dev/null | head -n 1; }
 for f in $SCRIPTS; do
   sh -n "$REPO_DIR/$f" 2>/dev/null
@@ -51,7 +54,7 @@ section "line endings"
 # The check covers every shipped text file, not just the scripts: an editor on
 # Windows will happily save index.html or a config as CRLF too, and the repo
 # pins LF.
-TEXT_FILES="$SCRIPTS module.prop LICENSE README.md README_EN.md webroot/index.html webroot/config.json upstreams.json"
+TEXT_FILES="$SCRIPTS module.prop LICENSE README.md README_EN.md webroot/index.html webroot/config.json upstreams.json java/pkglist/com/deathwatcher/PkgList.java .github/scripts/build-pkglist.sh"
 TEXT_FILES="$TEXT_FILES $(cd "$REPO_DIR" && ls lists/*.list defaults/lists/*.list defaults/*.conf \
                                             strategies/*.conf lua/*.lua strategy-catalogs/*.list 2>/dev/null)"
 
@@ -225,7 +228,7 @@ section "keenetic path rewriting"
 # variables, one wrote the reference. Keep it to one place.
 assert_eq "1" "$(lib_has '^rewrite_keenetic_paths()')" \
   "rewrite_keenetic_paths is defined exactly once"
-assert_eq "0" "$(grep -c 'opt/etc/nfqws2' "$REPO_DIR/bin/nfqws2-ctl")" \
+assert_eq "0" "$(ctl_has 'opt/etc/nfqws2')" \
   "the ctl has no private copy of the rewrite rule"
 assert_ge "$(lib_has 'rewrite_keenetic_paths')" 1 \
   "the library calls the shared function"
@@ -243,7 +246,7 @@ assert_lt \
 # restate the same values (they used to drift silently when one side changed).
 for v in STRATEGIES_DIR USER_STRATEGIES_DIR; do
   assert_eq "1" "$(lib_has "^$v=")" "$v is defined once in the library"
-  assert_eq "0" "$(grep -c "^$v=" "$REPO_DIR/bin/nfqws2-ctl")" "the ctl does not redeclare $v"
+  assert_eq "0" "$(ctl_has "^$v=")" "the ctl does not redeclare $v"
 done
 
 # ── config keys are actually read ─────────────────────────────────────────────
@@ -263,7 +266,7 @@ cfg_keys=$(grep -hoE '^[A-Z_][A-Z0-9_]*=' $cfg_files 2>/dev/null | tr -d '=' | s
 unread=""
 for k in $cfg_keys; do
   if ! grep -qE "\\\$$k\\b|\\\$\{$k[:=}]" \
-        "$REPO_DIR"/lib/*.sh "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR/service.sh" \
+        "$REPO_DIR"/lib/*.sh "$REPO_DIR"/lib/ctl/*.sh "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR/service.sh" \
         $cfg_files 2>/dev/null; then
     unread="$unread $k"
   fi
@@ -282,7 +285,7 @@ mod_id=$(sed -n 's/^id=//p' "$REPO_DIR/module.prop")
 assert_eq "nfqws2-android" "$mod_id" "module.prop declares the expected id"
 assert_eq "2" "$(lib_has "\"$mod_id\"")" \
   "acquire_wakelock and release_wakelock both use the module id"
-assert_eq "1" "$(grep -c "\"$mod_id\"" "$REPO_DIR/bin/nfqws2-ctl")" \
+assert_eq "1" "$(ctl_has "\"$mod_id\"")" \
   "the doctor checks the same name"
 assert_eq "1" "$(grep -c "echo $mod_id " "$REPO_DIR/uninstall.sh")" \
   "uninstall releases the same name"
@@ -453,6 +456,26 @@ for b in android-arm android-arm64 android-x86 android-x86_64; do
   [ -d "$REPO_DIR/binaries" ] && assert_file "$REPO_DIR/binaries/$b/nfqws2" "binaries/$b/nfqws2 exists"
 done
 
+section "pkglist is built from inline Java source in CI"
+
+assert_file "$REPO_DIR/java/pkglist/com/deathwatcher/PkgList.java" "PkgList Java source exists"
+assert_file "$REPO_DIR/.github/scripts/build-pkglist.sh" "build-pkglist.sh exists"
+assert_contains "$(cat "$REPO_DIR/.gitignore")" "bin/pkglist.jar" ".gitignore ignores CI-built bin/pkglist.jar"
+assert_contains "$(cat "$REPO_DIR/.gitignore")" "bin/pkglist.dex" ".gitignore ignores bin/pkglist.dex"
+assert_contains "$(cat "$REPO_DIR/customize.sh")" '"$MODPATH/java"' "customize.sh deletes java/ source dir on install"
+assert_contains "$(cat "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR"/lib/ctl/*.sh)" "bin/pkglist.jar" "nfqws2-ctl loads bin/pkglist.jar"
+assert_eq "0" "$(cat "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR"/lib/ctl/*.sh | grep -c 'pkglist\.dex')" "nfqws2-ctl does not reference legacy pkglist.dex"
+assert_eq "0" "$(grep -c 'pkglist\.dex' "$REPO_DIR/.github/scripts/build-pkglist.sh")" "build-pkglist.sh builds pkglist.jar only without pkglist.dex"
+assert_eq "0" "$(grep -c 'pkglist\.dex' "$REPO_DIR/.github/workflows/build-pkglist.yml")" "build-pkglist.yml uploads pkglist.jar only"
+if command -v javac >/dev/null 2>&1; then
+  pkg_tmp=$(mktemp -d "${NFQWS_TEST_TMP:-/tmp}/nfqws2-pkglist.XXXXXX")
+  javac --release 8 -Xlint:-options -d "$pkg_tmp" "$REPO_DIR/java/pkglist/com/deathwatcher/PkgList.java" >/dev/null 2>&1
+  assert_rc 0 $? "PkgList.java compiles cleanly with javac --release 8"
+  rm -rf "$pkg_tmp"
+else
+  _ok "javac not available on host, skipping local PkgList.java compile check (runs in CI)"
+fi
+
 section "installer wires up the runtime"
 
 assert_contains "$(cat "$REPO_DIR/customize.sh")" 'cp -f "$MODPATH/binaries/$BIN/nfqws2" "$MODPATH/bin/nfqws2"' \
@@ -460,6 +483,39 @@ assert_contains "$(cat "$REPO_DIR/customize.sh")" 'cp -f "$MODPATH/binaries/$BIN
 for f in user exclude ipset ipset_exclude auto probe_hosts; do
   assert_contains "$(cat "$REPO_DIR/customize.sh")" "$f" "customize.sh seeds $f.list"
 done
+
+for libf in "$REPO_DIR"/lib/*.sh; do
+  assert_contains "$(cat "$REPO_DIR/customize.sh")" "lib/${libf##*/}" \
+    "customize.sh explicitly requires lib/${libf##*/}"
+done
+for ctlf in "$REPO_DIR"/lib/ctl/*.sh; do
+  assert_contains "$(cat "$REPO_DIR/customize.sh")" "lib/ctl/${ctlf##*/}" \
+    "customize.sh explicitly requires lib/ctl/${ctlf##*/}"
+done
+
+# Magisk / KernelSU / APatch execute customize.sh with PWD outside $MODPATH (for
+# example / or a tmpfs dir), so any unquoted relative glob such as lib/*.sh stays
+# unexpanded and fails the install. Exercise the real required-file loop from an
+# empty CWD to verify every check anchors against $MODPATH.
+req_loop=$(sed -n '/^for f in \\$/,/^done$/p' "$REPO_DIR/customize.sh")
+assert_contains "$req_loop" '"$MODPATH/$f"' "customize.sh file loop resolves paths under MODPATH"
+cust_box=$(mktemp -d "${NFQWS_TEST_TMP:-/tmp}/nfqws2-cust.XXXXXX")
+cust_cwd="$cust_box/cwd"
+cust_mod="$cust_box/mod"
+mkdir -p "$cust_cwd" "$cust_mod/lib" "$cust_mod/bin" "$cust_mod/system/bin" "$cust_mod/defaults" "$cust_mod/binaries/android-arm64"
+for s in service.sh action.sh post-fs-data.sh boot-completed.sh uninstall.sh \
+  bin/nfqws2-ctl system/bin/nfqws2-ctl defaults/nfqws2.conf; do
+  cp "$REPO_DIR/$s" "$cust_mod/$s"
+done
+cp -R "$REPO_DIR"/lib/. "$cust_mod/lib/"
+printf '#!/system/bin/sh\n' > "$cust_mod/binaries/android-arm64/nfqws2"
+cust_ok=$(cd "$cust_cwd" && MODPATH="$cust_mod" BIN="android-arm64" eval "abort() { echo \"\$1\"; exit 1; }; $req_loop" 2>&1)
+assert_rc 0 $? "customize.sh file verification passes from unrelated CWD ($cust_ok)"
+rm -f "$cust_mod/lib/bench.sh"
+cust_miss=$(cd "$cust_cwd" && MODPATH="$cust_mod" BIN="android-arm64" eval "abort() { echo \"\$1\"; exit 1; }; $req_loop" 2>&1)
+assert_rc 1 $? "missing lib file fails customize.sh verification explicitly"
+assert_contains "$cust_miss" "lib/bench.sh" "missing lib file reports the exact missing filename"
+rm -rf "$cust_box"
 
 # These two steps fail loudly instead of letting the install report success on a
 # device where /data/adb is not writable. The rest of the installer is
@@ -490,14 +546,38 @@ section "upstreams metadata"
 
 UPSTREAMS="$REPO_DIR/upstreams.json"
 assert_file "$UPSTREAMS" "upstreams.json exists"
-for proj in zapret2 ext nfqws-menu flowseal zapret2-next netzapret; do
+for proj in zapret2 ext nfqws-menu flowseal zapret2-next zapret-manager tachyon netzapret; do
   assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
 done
+for sha in \
+  9790228c041c11e0a5b67613749ea136fd0e65ed \
+  c22e6737de98354dbcd7fbdb62470d3dee86fd8c \
+  3ef3068925af7874443ba8e49c548ce9ce7dd3c9 \
+  8bb476cc1c37db4fff75001fbac764a731451c25 \
+  7268d45e8fbf93ac3abe22b29ae02fd80e312491; do
+  assert_contains "$(cat "$UPSTREAMS")" "\"ref\": \"$sha\"" "upstreams.json records synced ref $sha"
+done
+assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
+  "9790228c041c11e0a5b67613749ea136fd0e65ed" \
+  "build-android-binaries pins updated zapret2 SHA"
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
 assert_contains "$(cat "$REPO_DIR/lua/zapret-antidpi.lua")" "function wssize_fixer" "zapret-antidpi provides upstream wssize_fixer"
+_ws_fixer_block="$(sed -n '/^function wssize_fixer(/,/^end$/p' "$REPO_DIR/lua/zapret-antidpi.lua")"
+_ws_delta_line="$(printf '%s\n' "$_ws_fixer_block" | grep -n "wssize_fixer_scale_delta" | head -n 1 | cut -d: -f1)"
+_ws_cutoff_line="$(printf '%s\n' "$_ws_fixer_block" | grep -n "precompose parsed cutoff range" | head -n 1 | cut -d: -f1)"
+_ws_rewrite_line="$(printf '%s\n' "$_ws_fixer_block" | grep -n "wsize_rewrite(" | head -n 1 | cut -d: -f1)"
+if [ -n "$_ws_delta_line" ] && [ -n "$_ws_cutoff_line" ] && [ -n "$_ws_rewrite_line" ] && [ "$_ws_cutoff_line" -gt "$_ws_delta_line" ] && [ "$_ws_rewrite_line" -gt "$_ws_cutoff_line" ]; then
+  _ok "wssize_fixer defers cutoff parsing into non-cutoff branch before wsize_rewrite"
+else
+  _fail "wssize_fixer defers cutoff parsing into non-cutoff branch before wsize_rewrite -- delta=$_ws_delta_line cutoff=$_ws_cutoff_line rewrite=$_ws_rewrite_line"
+fi
 assert_contains "$(cat "$REPO_DIR/lua/zapret-lib.lua")" "function pos_parse" "zapret-lib provides upstream pos_parse"
 assert_contains "$(cat "$REPO_DIR/strategies/universal_v13.conf")" "quic_upgrade" "universal_v13 pairs quic_upgrade after fake in QUIC profile"
+assert_contains "$(cat "$REPO_DIR/defaults/nfqws2.conf")" "--lua-desync=multisplit:pos=1,midsld" "defaults/nfqws2.conf preserves pos=1 split (nfqws-menu PR #47)"
+assert_contains "$(cat "$REPO_DIR/strategies/MartinBacker.conf")" "--lua-desync=multisplit:pos=1,midsld" "MartinBacker preserves pos=1 split (nfqws-menu PR #47)"
 assert_contains "$(cat "$REPO_DIR/lists/ipset.list")" "3.127.64.0/20" "lists/ipset.list carries netzapret Roblox subnet 3.127.64.0/20"
+assert_contains "$(cat "$REPO_DIR/defaults/lists/exclude.list")" "xmeye.org" "defaults/lists/exclude.list includes XMeye P2P excludes"
+assert_contains "$(cat "$REPO_DIR/lists/exclude.list")" "xmeye.org" "lists/exclude.list includes XMeye P2P excludes"
 
 harness_finish

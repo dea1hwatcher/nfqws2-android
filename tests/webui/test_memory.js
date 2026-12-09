@@ -17,25 +17,7 @@ const vm = require('vm');
 const REPO = path.resolve(__dirname, '..', '..');
 const WEBROOT = path.join(REPO, 'webroot');
 
-let pass = 0;
-const failures = [];
-let currentSection = '';
-
-function sect(name) {
-  currentSection = name;
-  process.stdout.write(`\n== ${name}\n`);
-}
-function ok(msg) {
-  pass++;
-  process.stdout.write(`   ok   ${msg}\n`);
-}
-function fail(msg) {
-  failures.push(`[${currentSection}] ${msg}`);
-  process.stdout.write(`   FAIL ${msg}\n`);
-}
-function assert(cond, msg) {
-  if (cond) ok(msg); else fail(msg);
-}
+const { sect, ok, fail, assert, finish } = require('./lib/assert');
 
 // ==============================================================================
 // 1. STATIC AUDIT: EVENT LISTENERS & TIMERS IN WEBUI JS
@@ -288,33 +270,70 @@ process.stdout.write(`   [Info] Delta: ${deltaHeapKB} KB\n`);
 assert(deltaHeapKB < 500, `Memory delta over 10,000 render cycles is strictly bounded (< 500 KB, actual: ${deltaHeapKB} KB)`);
 
 // ==============================================================================
-// 2B. RUNTIME SIMULATION: LOG BUFFER REPLACEMENT STRESS (2,000 CYCLES)
+// 2B. REAL logs.js loadLog() BUFFER REPLACEMENT & HIGHLIGHT STRESS
 // ==============================================================================
-sect('WebUI Log Buffer Replacement Heap Stability (2,000 Loads)');
+sect('WebUI Real logs.js Buffer & Highlight Heap Stability (200 Loads)');
 
-const lgElement = env.$('lg');
-if (typeof global.gc === 'function') global.gc();
-const logBaselineHeap = process.memoryUsage().heapUsed;
+const editorJsSrc = fs.readFileSync(path.join(WEBROOT, 'js', 'editor.js'), 'utf8');
+const logsJsSrc = fs.readFileSync(path.join(WEBROOT, 'js', 'logs.js'), 'utf8');
+const logEls = {
+  'lg': { hidden: false, innerHTML: '', scrollHeight: 1000, scrollTop: 0, offsetWidth: 400, classList: { remove(){}, add(){} } },
+  'lg-sum': { hidden: true, innerHTML: '' },
+  'log-chips': { innerHTML: '' },
+};
+let mockLogPayload = '';
+const logEnv = {
+  console,
+  window: {},
+  Math,
+  Date,
+  $: id => logEls[id] || { hidden: false, innerHTML: '', value: '', classList: { remove(){}, add(){} }, addEventListener(){}, style: {}, querySelector(){ return null; } },
+  setHTML: (id, html) => { if (logEls[id]) logEls[id].innerHTML = html; },
+  esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+  t: s => s,
+  icon: (n, c) => `<svg class="${c || ''}"></svg>`,
+  jsArg: v => JSON.stringify(v),
+  store: { get: () => 'service', set: () => {} },
+  toast: () => {},
+  mdConfirm: async () => true,
+  promptSaveDir: async () => '/sdcard/Download',
+  b64toBlob: () => null,
+  exportBlobFile: async () => {},
+  withBusy: async () => ({ code: 0, out: '' }),
+  ctlx: async () => ({ code: 0, out: mockLogPayload }),
+  errText: (_r, fallback) => fallback,
+  openMenu: () => {},
+};
+vm.createContext(logEnv);
+vm.runInContext(editorJsSrc + '\n' + logsJsSrc, logEnv);
 
-// Simulate 2,000 loads of 1,000-line logs (typical active browsing log)
-const sampleLine = 'Oct 25 05:40:12 nfqws2[1234]: [info] [tls] fake segment dispatched seq=12345 len=1400\n';
-const largeLogChunk = sampleLine.repeat(1000);
+(async () => {
+  const sampleLine = 'Oct 25 05:40:12 nfqws2[1234]: [info] [tls] fake segment dispatched seq=12345 len=1400\n';
+  mockLogPayload = sampleLine.repeat(400); // ~35 KB highlighted via highlight(text, 'log')
+  if (typeof global.gc === 'function') global.gc();
+  const logBaselineHeap = process.memoryUsage().heapUsed;
 
-for (let i = 0; i < 2000; i++) {
-  // Mimic loadLog() innerHTML assignment
-  lgElement.innerHTML = largeLogChunk;
-}
-lgElement.innerHTML = ''; // clear at end
+  for (let i = 0; i < 200; i++) {
+    await logEnv.loadLog();
+  }
+  assert(logEls.lg.innerHTML.includes('tk-'), 'real logs.js loadLog() runs syntax highlight into #lg');
 
-if (typeof global.gc === 'function') global.gc();
-const logFinalHeap = process.memoryUsage().heapUsed;
-const logDeltaKB = Math.round((logFinalHeap - logBaselineHeap) / 1024);
+  // Verify >400 KB raw escape fallback avoids pathological tokenizer memory
+  mockLogPayload = sampleLine.repeat(5000);
+  await logEnv.loadLog();
+  assert(!logEls.lg.innerHTML.includes('<span class="tk-'), 'loadLog() switches to plain esc() at >= 400KB threshold');
 
-process.stdout.write(`   [Info] Log Baseline Heap: ${Math.round(logBaselineHeap / 1024)} KB\n`);
-process.stdout.write(`   [Info] Log Final Heap: ${Math.round(logFinalHeap / 1024)} KB\n`);
-process.stdout.write(`   [Info] Delta: ${logDeltaKB} KB\n`);
+  mockLogPayload = '';
+  logEls.lg.innerHTML = '';
+  if (typeof global.gc === 'function') global.gc();
+  const logFinalHeap = process.memoryUsage().heapUsed;
+  const logDeltaKB = Math.round((logFinalHeap - logBaselineHeap) / 1024);
 
-assert(logDeltaKB < 500, `Log buffer replacement over 2,000 cycles does not leak DOM/string memory (< 500 KB, actual: ${logDeltaKB} KB)`);
+  process.stdout.write(`   [Info] Real loadLog() Baseline Heap: ${Math.round(logBaselineHeap / 1024)} KB\n`);
+  process.stdout.write(`   [Info] Real loadLog() Final Heap (200 cycles): ${Math.round(logFinalHeap / 1024)} KB\n`);
+  process.stdout.write(`   [Info] Delta: ${logDeltaKB} KB\n`);
+
+  assert(logDeltaKB < 1500, `Real logs.js loadLog() over 200 cycles keeps heap bounded (< 1500 KB, actual: ${logDeltaKB} KB)`);
 
 // ==============================================================================
 // 3. RUNTIME SIMULATION: LUA SMART ORCHESTRATOR DATA BOUNDS
@@ -485,7 +504,12 @@ const commonSh = fs.readdirSync(path.join(REPO, 'lib'))
   .filter(f => f.endsWith('.sh')).sort()
   .map(f => fs.readFileSync(path.join(REPO, 'lib', f), 'utf8')).join('\n');
 const serviceSh = fs.readFileSync(path.join(REPO, 'service.sh'), 'utf8');
-const ctlSh = fs.readFileSync(path.join(REPO, 'bin', 'nfqws2-ctl'), 'utf8');
+const ctlDir = path.join(REPO, 'lib', 'ctl');
+const ctlSh = [
+  fs.readFileSync(path.join(REPO, 'bin', 'nfqws2-ctl'), 'utf8'),
+  ...fs.readdirSync(ctlDir).filter(f => f.endsWith('.sh')).sort()
+    .map(f => fs.readFileSync(path.join(ctlDir, f), 'utf8')),
+].join('\n');
 
 // Invariant 1: rotate_logs is defined and bounded by LOG_MAX_KB
 assert(commonSh.includes('rotate_logs()') && commonSh.includes('LOG_MAX_KB'), 'rotate_logs() enforces strict flash-budget protection via LOG_MAX_KB');
@@ -503,16 +527,18 @@ assert(serviceSh.includes('smartkill_chain') && serviceSh.includes('rm -f "$SMAR
 const probeBodyOccurrences = (ctlSh.match(/rm -f "\$tmp_body"/g) || []).length;
 assert(probeBodyOccurrences >= 5, `probe_attempt in nfqws2-ctl cleans tmp_body across all exit branches (${probeBodyOccurrences} rm -f calls)`);
 
-// ==============================================================================
-// SUMMARY
-// ==============================================================================
-process.stdout.write('\n========================================\n');
-process.stdout.write(`PASS  ${pass} checks\n`);
-if (failures.length > 0) {
-  process.stdout.write(`FAIL  ${failures.length} checks failed:\n`);
-  failures.forEach(f => process.stdout.write(`   - ${f}\n`));
+  // Run the async real logs.js test before summary
+  sect('Async Guard Contracts (spawnRun / runBench / editor)');
+  const coreJs = fs.readFileSync(path.join(WEBROOT, 'js', 'core.js'), 'utf8');
+  const settingsJs = fs.readFileSync(path.join(WEBROOT, 'js', 'settings.js'), 'utf8');
+  const appsJs = fs.readFileSync(path.join(WEBROOT, 'js', 'apps.js'), 'utf8');
+  assert(/if\s*\(done\)\s*return;/.test(coreJs), 'spawnRun guards late callbacks/timers with if (done) return');
+  assert(/benchRunToken/.test(settingsJs), 'runBench tracks benchRunToken across async cancellation/restarts');
+  assert(/if\s*\(\s*r\.code\s*!==\s*0\s*\)\s*return\s+null/.test(appsJs) && /homeLoaded/.test(settingsJs), 'apps and home_wifi track loaded state before writes');
+  assert(/o\.loading/.test(editorJsSrc) && /e\.stopPropagation\(\)/.test(editorJsSrc), 'editor exposes o.loading flag and stops Escape propagation');
+
+  finish('ALL MEMORY LEAK INVARIANTS VERIFIED CLEAN');
+})().catch(e => {
+  console.error(e);
   process.exit(1);
-} else {
-  process.stdout.write('ALL MEMORY LEAK INVARIANTS VERIFIED CLEAN\n');
-  process.exit(0);
-}
+});

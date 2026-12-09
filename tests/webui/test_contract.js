@@ -15,6 +15,7 @@ const path = require('path');
 const REPO = path.resolve(__dirname, '..', '..');
 const INDEX = path.join(REPO, 'webroot', 'index.html');
 const CTL = path.join(REPO, 'bin', 'nfqws2-ctl');
+const CTL_DIR = path.join(REPO, 'lib', 'ctl');
 
 // The ctl output is produced by tests/run.sh (via tests/lib/dump-ctl.sh) and
 // handed over as files: spawning a shell from Node is not portable — on this
@@ -30,23 +31,16 @@ if (!statusFile || !strategiesFile) {
   process.exit(2);
 }
 
-let pass = 0;
-const failures = [];
-let section = '';
-
-function sect(name) { section = name; process.stdout.write(`\n== ${name}\n`); }
-function ok(msg) { pass++; process.stdout.write(`   ok   ${msg}\n`); }
-function fail(msg) { failures.push(`[${section}] ${msg}`); process.stdout.write(`   FAIL ${msg}\n`); }
-function eq(expected, actual, msg) {
-  if (expected === actual) ok(msg);
-  else fail(`${msg} -- expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-}
-function truthy(cond, msg) { cond ? ok(msg) : fail(msg); }
-function empty(list, msg) { eq('', [...new Set(list)].sort().join(','), msg); }
+const { sect, ok, fail, eq, truthy, empty, finish } = require('./lib/assert');
 
 const WEBROOT = path.join(REPO, 'webroot');
 const html = fs.readFileSync(INDEX, 'utf8');
-const ctlSrc = fs.readFileSync(CTL, 'utf8');
+const ctlEntrySrc = fs.readFileSync(CTL, 'utf8');
+const ctlSrc = [
+  ctlEntrySrc,
+  ...fs.readdirSync(CTL_DIR).filter(f => f.endsWith('.sh')).sort()
+    .map(f => fs.readFileSync(path.join(CTL_DIR, f), 'utf8')),
+].join('\n');
 
 const jsSrcs = [...html.matchAll(/<script\s+src="([^"]+)"><\/script>/g)]
   .map(m => m[1])
@@ -157,7 +151,9 @@ truthy(/STRATEGY_GROUPS/.test(webrootSrc), 'the WebUI categorises strategies int
 sect('commands the WebUI sends');
 
 const ctlCommands = new Set();
-for (const m of ctlSrc.matchAll(/^\s{2}([a-z0-9_| -]+)\)/gm)) {
+const topCase = ctlEntrySrc.match(/\ncase "\$1" in\r?\n([\s\S]*?)\r?\nesac\r?\n/);
+truthy(!!topCase, 'bin/nfqws2-ctl has top-level case "$1" dispatch');
+for (const m of (topCase ? topCase[1] : '').matchAll(/^  ([a-z0-9_| -]+)\)/gm)) {
   for (const c of m[1].split('|')) {
     const trimmed = c.trim();
     if (trimmed) ctlCommands.add(trimmed);
@@ -244,12 +240,4 @@ for (const src of logSources) {
 }
 truthy(/\*\)[^;]*SERVICE_LOG/.test(logFn), 'the unnamed log source falls back to service.log');
 
-// ── summary ───────────────────────────────────────────────────────────────────
-process.stdout.write('\n----------------------------------------\n');
-if (failures.length === 0) {
-  process.stdout.write(`PASS  ${pass} checks\n`);
-  process.exit(0);
-}
-process.stdout.write(`FAIL  ${failures.length} of ${pass + failures.length} checks failed\n`);
-for (const f of failures) process.stdout.write(`   - ${f}\n`);
-process.exit(1);
+finish();

@@ -65,18 +65,7 @@ window.ksu = { exec: function(cmd, opts, cb){
 }};
 `;
 
-let pass = 0;
-const failures = [];
-let section = '';
-
-function sect(name) { section = name; process.stdout.write(`\n== ${name}\n`); }
-function ok(msg) { pass++; process.stdout.write(`   ok   ${msg}\n`); }
-function fail(msg) { failures.push(`[${section}] ${msg}`); process.stdout.write(`   FAIL ${msg}\n`); }
-function eq(expected, actual, msg) {
-  if (expected === actual) ok(msg);
-  else fail(`${msg} -- expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-}
-function truthy(cond, msg) { cond ? ok(msg) : fail(msg); }
+const { sect, ok, fail, eq, truthy, finish } = require('./lib/assert');
 
 const VIEWPORTS = [
   { w: 360, dpr: 2.75, label: '360px' },
@@ -404,7 +393,7 @@ const VIEWPORTS = [
       const secondResult = await race(second);
       return { firstResult, secondResult, onScreen };
     });
-    eq(false, dialogs.firstResult, 'the superseded dialog resolves as cancelled, not never');
+    eq(null, dialogs.firstResult, 'the superseded dialog resolves as dismissed (null), not never');
     eq('second', dialogs.onScreen, 'the newer dialog is the one on screen');
     eq(false, dialogs.secondResult, 'and it resolves when dismissed');
 
@@ -538,9 +527,25 @@ const VIEWPORTS = [
       await wait(160);
       const ctrlPage = document.querySelector('section.page[data-page="control"]');
       const smartPage = document.querySelector('section.page[data-page="smart"]');
+      const testPageRemoved = !document.querySelector('section.page[data-page="test"]') && !PAGE_META.test;
+      navigate('settings');
+      renderSettings(true);
+      const settingsHasTestRow = !![...document.querySelectorAll('#settings-body .list-item')].find(el => (el.getAttribute('onclick') || '').indexOf("'test'") >= 0);
+      navigate('bench');
+      await wait(160);
       const benchPage = document.querySelector('section.page[data-page="bench"]');
       const benchBlock = document.getElementById('bench-block');
-      const inBenchPage = !!(benchPage && benchBlock && benchPage.contains(benchBlock) && benchPage.classList.contains('active'));
+      const testBlock = document.getElementById('test-block');
+      const domBlock = document.getElementById('test-sec-domain');
+      const inBenchPage = !!(benchPage && benchBlock && benchPage.contains(benchBlock) && benchPage.classList.contains('active') && !benchBlock.hidden);
+      const testInBenchPage = !!(benchPage && testBlock && benchPage.contains(testBlock) && testBlock.hidden);
+      const domainInBenchPage = !!(benchPage && domBlock && benchPage.contains(domBlock) && domBlock.hidden);
+      selectBenchTab('reachability');
+      const reachShown = !!(testBlock && !testBlock.hidden && benchBlock.hidden && domBlock.hidden);
+      selectBenchTab('domain');
+      const domShown = !!(domBlock && !domBlock.hidden && benchBlock.hidden && testBlock.hidden);
+      const subtabTiny = [...document.querySelectorAll('#bench-subtabs .chip')].filter(b => b.getBoundingClientRect().height < 32).length;
+      const noDomainSubtab = typeof TEST_TABS !== 'undefined' && !TEST_TABS.some(x => x[0] === 'domain');
       const notInControl = !!(ctrlPage && benchBlock && !ctrlPage.contains(benchBlock));
       const notInSmart = !!(smartPage && benchBlock && !smartPage.contains(benchBlock));
       const appTitle = document.getElementById('app-title')?.textContent?.trim() || '';
@@ -570,13 +575,16 @@ const VIEWPORTS = [
       saveBenchSelection(null);
       renderBenchSelectSummary();
       dcOpenAdaptiveBench();
+      await wait(40);
+      const adaptiveReturnedToStrats = !!(benchBlock && !benchBlock.hidden && testBlock.hidden && domBlock.hidden);
       const afterDcNav = currentPage;
       navigate(origPage || 'control');
       await wait(60);
       return {
-        navLabel, navAriaCur, appTitle, inBenchPage, notInControl, notInSmart,
-        fastChecked, beforeSummary, sheetOpen, sheetOverflow, filteredRows,
-        afterSummary, closedListHtml, savedRaw, afterDcNav
+        navLabel, navAriaCur, appTitle, inBenchPage, testPageRemoved, settingsHasTestRow,
+        testInBenchPage, domainInBenchPage, reachShown, domShown, subtabTiny, noDomainSubtab,
+        notInControl, notInSmart, adaptiveReturnedToStrats, fastChecked, beforeSummary, sheetOpen,
+        sheetOverflow, filteredRows, afterSummary, closedListHtml, savedRaw, afterDcNav
       };
     });
     truthy(!benchSel.error, benchSel.error || 'Testing tab button exists in bottom nav');
@@ -584,7 +592,15 @@ const VIEWPORTS = [
     eq('page', benchSel.navAriaCur, 'clicking Testing nav item sets aria-current="page"');
     eq('Тестирование', benchSel.appTitle, 'app bar title updates to Тестирование');
     eq('bench', benchSel.afterDcNav, 'dcOpenAdaptiveBench navigates to bench tab');
+    truthy(benchSel.testPageRemoved, 'separate child page test is completely removed');
+    eq(false, benchSel.settingsHasTestRow, 'Settings no longer contains Reachability check row');
     truthy(benchSel.inBenchPage, '#bench-block renders inside dedicated active bench page');
+    truthy(benchSel.testInBenchPage, '#test-block lives inside bench page');
+    truthy(benchSel.domainInBenchPage, '#test-sec-domain lives inside bench page');
+    truthy(benchSel.reachShown && benchSel.domShown, 'bench subtabs toggle between strategies, reachability, and domain views');
+    eq(0, benchSel.subtabTiny, 'all #bench-subtabs chips meet >= 32dp height');
+    truthy(benchSel.adaptiveReturnedToStrats, 'dcOpenAdaptiveBench activates strategies subtab inside bench');
+    truthy(benchSel.noDomainSubtab, 'TEST_TABS no longer lists removed domain entry');
     truthy(benchSel.notInControl, '#bench-block is removed from Control page');
     truthy(benchSel.notInSmart, '#bench-block is not inside Smart page');
     truthy(benchSel.fastChecked, 'Fast mode toggle is enabled by default');
@@ -643,10 +659,18 @@ const VIEWPORTS = [
         report: Object.keys(webResults).length + '/' + Object.keys(dnsResults).length,
       };
     });
-    await page.evaluate(() => runTest());
+    await page.evaluate(async () => {
+      navigate('bench');
+      selectBenchTab('reachability');
+      await runTest();
+    });
     const first = await snap();
     eq('a.example,b.example,c.example', first.web.join(','), 'the first run lists its hosts');
-    await page.evaluate(() => runTest());
+    await page.evaluate(async () => {
+      navigate('bench');
+      selectBenchTab('reachability');
+      await runTest();
+    });
     const second = await snap();
     eq('z.example,y.example', second.web.join(','), 'the second run shows only its own hosts, in order');
     eq('1/1,1/1', second.webTrail.join(','), 'the results land in the new rows');
@@ -707,8 +731,8 @@ const VIEWPORTS = [
     await page.waitForTimeout(400);
 
     const domRes = await page.evaluate(async () => {
-      navigate('test');
-      selectTestTab('domain');
+      navigate('bench');
+      selectBenchTab('domain');
       document.getElementById('dc-q').value = 'youtube.com';
       await runDomainCheck();
       const resHtml = document.getElementById('dc-res').innerHTML;
@@ -726,20 +750,149 @@ const VIEWPORTS = [
     truthy(domRes.stabBtnOk, 'stability probe button exists and meets >= 32dp touch target');
     truthy(!domRes.stabHidden && domRes.stabHtml.includes('Адаптивный ТСПУ'), 'stability card opens with adaptive TSPU verdict');
     truthy(domRes.stabHtml.includes('1-10') && domRes.stabHtml.includes('11-20') && domRes.stabHtml.includes('21-30'), '10s window pills render inside stability card');
-    eq(0, domRes.overflow, 'domain tab renders with 0 horizontal overflow on 360px viewport');
-    eq(0, domRes.tiny, 'all action buttons on domain tab are >= 32dp');
+    eq(0, domRes.overflow, 'domain section in bench renders with 0 horizontal overflow on 360px viewport');
+    eq(0, domRes.tiny, 'all action buttons in domain section are >= 32dp');
     eq(0, pageErrors.length, 'no page errors on domain discriminator & stability flow');
     await ctx.close();
   }
 
+  // ── touch gestures across all 5 top-level tabs ───────────────────────────
+  {
+    sect('touch gestures across all 5 top-level tabs');
+    const dispatchSwipe = async (cdp, x0, y0, x1, y1, steps = 10) => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: x0, y: y0, id: 1 }]
+      });
+      for (let i = 1; i <= steps; i++) {
+        const k = i / steps;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: Math.round(x0 + (x1 - x0) * k), y: Math.round(y0 + (y1 - y0) * k), id: 1 }]
+        });
+        await new Promise(r => setTimeout(r, 12));
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: []
+      });
+    };
+
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+    await ctx.addInitScript(STUB);
+    const page = await ctx.newPage();
+    const cdp = await ctx.newCDPSession(page);
+    await page.goto(INDEX, { waitUntil: 'load' });
+    await page.waitForTimeout(450);
+
+    const shortLayout = await page.evaluate(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const res = {};
+      for (const tab of ['config', 'bench']) {
+        navigate(tab);
+        await wait(360);
+        const cnt = document.getElementById('content').getBoundingClientRect();
+        const sc = document.getElementById('scroller');
+        const lowTarget = document.elementFromPoint(180, 660);
+        res[tab] = {
+          contentBottom: Math.round(cnt.bottom),
+          scrollerClientH: sc.clientHeight,
+          scrollerScrollGap: sc.scrollHeight - sc.clientHeight,
+          lowBlocked: lowTarget ? swipeBlocked(lowTarget) : true,
+          lowStretchOk: !!(lowTarget && lowTarget.closest('#scroller, #content')),
+          touchAction: getComputedStyle(sc).touchAction
+        };
+      }
+      navigate('control');
+      await wait(360);
+      return res;
+    });
+    for (const tab of ['config', 'bench']) {
+      truthy(shortLayout[tab].contentBottom >= shortLayout[tab].scrollerClientH - 2, `${tab} #content spans full viewport height`);
+      truthy(shortLayout[tab].scrollerScrollGap <= 1, `${tab} adds no spurious vertical scrollbar`);
+      eq(false, shortLayout[tab].lowBlocked, `${tab} lower thumb zone allows horizontal swipe`);
+      truthy(shortLayout[tab].lowStretchOk, `${tab} lower thumb zone allows vertical overscroll stretch`);
+      eq('pan-y', shortLayout[tab].touchAction, `${tab} scroller locks touch-action to pan-y`);
+    }
+
+    const expectedFwd = ['lists', 'logs', 'config', 'bench'];
+    for (const nextTab of expectedFwd) {
+      await dispatchSwipe(cdp, 300, 660, 60, 660);
+      await page.waitForTimeout(420);
+      eq(nextTab, await page.evaluate(() => currentPage), `lower thumb-zone swipe reaches ${nextTab}`);
+    }
+    for (const prevTab of ['config', 'logs', 'lists', 'control']) {
+      await dispatchSwipe(cdp, 60, 660, 300, 660);
+      await page.waitForTimeout(420);
+      eq(prevTab, await page.evaluate(() => currentPage), `reverse lower thumb-zone swipe returns to ${prevTab}`);
+    }
+
+    // Upper card-surface swipe on bench (y = 200) must also switch cleanly
+    await page.evaluate(() => navigate('bench'));
+    await page.waitForTimeout(400);
+    await dispatchSwipe(cdp, 70, 200, 290, 200);
+    await page.waitForTimeout(420);
+    eq('config', await page.evaluate(() => currentPage), 'card-surface touch swipe on bench returns to config');
+    // Reachability & Domain subtabs inside bench keep lower thumb-zone swipes working too
+    for (const sub of ['reachability', 'domain']) {
+      await page.evaluate(s => { navigate('bench'); selectBenchTab(s); }, sub);
+      await page.waitForTimeout(380);
+      await dispatchSwipe(cdp, 60, 660, 300, 660);
+      await page.waitForTimeout(420);
+      eq('config', await page.evaluate(() => currentPage), `bench ${sub} subtab swipe returns to config`);
+    }
+    await ctx.close();
+
+    // Landscape outer gutter swipe (x = 24 -> 320 outside centered 1200px content column)
+    const lCtx = await browser.newContext({ viewport: { width: 1360, height: 720 }, hasTouch: true, isMobile: true });
+    await lCtx.addInitScript(STUB);
+    const lPage = await lCtx.newPage();
+    const lCdp = await lCtx.newCDPSession(lPage);
+    await lPage.goto(INDEX, { waitUntil: 'load' });
+    await lPage.waitForTimeout(450);
+    await lPage.evaluate(() => navigate('bench'));
+    await lPage.waitForTimeout(400);
+    const gutterOk = await lPage.evaluate(() => {
+      const t = document.elementFromPoint(24, 400);
+      return !!t && t.id === 'scroller' && !swipeBlocked(t);
+    });
+    truthy(gutterOk, 'landscape outer scroller gutter allows horizontal swipe on bench');
+    await dispatchSwipe(lCdp, 24, 400, 320, 400);
+    await lPage.waitForTimeout(420);
+    eq('config', await lPage.evaluate(() => currentPage), 'landscape outer gutter swipe moves bench -> config');
+    await lCtx.close();
+  }
+
+  // EN locale smoke & page/overlay navigation checks
+  {
+    sect('EN locale and overlay navigation');
+    const eCtx = await browser.newContext({ viewport: { width: 400, height: 900 }, deviceScaleFactor: 2.7, isMobile: true, hasTouch: true });
+    await eCtx.addInitScript(`try{localStorage.setItem('nfq_lang','en');}catch(e){}`);
+    await eCtx.addInitScript(STUB);
+    const ePage = await eCtx.newPage();
+    const errs = [];
+    ePage.on('pageerror', e => errs.push(e.message));
+    await ePage.goto(INDEX, { waitUntil: 'load' });
+    await ePage.waitForTimeout(350);
+    for (const p of ['lists', 'logs', 'config', 'bench', 'control']) {
+      await ePage.evaluate(t => navigate(t), p);
+      await ePage.waitForTimeout(180);
+    }
+    await ePage.evaluate(() => openSlideEditor('list', 'user'));
+    await ePage.waitForTimeout(220);
+    await ePage.evaluate(() => openEditorSearch());
+    await ePage.waitForTimeout(100);
+    await ePage.keyboard.press('Escape');
+    await ePage.waitForTimeout(120);
+    truthy(await ePage.evaluate(() => $('editor-panel').classList.contains('open')), 'Escape in editor search closes search without closing slide editor');
+    await ePage.keyboard.press('Escape');
+    await ePage.waitForTimeout(220);
+    truthy(await ePage.evaluate(() => !$('editor-panel').classList.contains('open')), 'second Escape closes slide editor cleanly');
+    eq(0, errs.length, 'no page errors across EN locale navigation and Escape overlay dismissal');
+    await eCtx.close();
+  }
+
   await browser.close();
 
-  process.stdout.write('\n----------------------------------------\n');
-  if (failures.length === 0) {
-    process.stdout.write(`PASS  ${pass} checks\n`);
-    process.exit(0);
-  }
-  process.stdout.write(`FAIL  ${failures.length} of ${pass + failures.length} checks failed\n`);
-  for (const f of failures) process.stdout.write(`   - ${f}\n`);
-  process.exit(1);
+  finish();
 })();

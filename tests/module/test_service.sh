@@ -1129,4 +1129,48 @@ assert_contains "$fwd_rules" "--tcp-flags syn,ack syn,ack" "nfqws_fwd queues inc
 assert_contains "$fwd_rules" "--tcp-flags rst rst" "nfqws_fwd queues TCP RST packets for hotspot clients"
 firewall_stop >/dev/null 2>&1
 
+section "Phase 1-2 isolation: bench_slot survival, META_QUIC fail-closed, SVC_NO_ROLLBACK"
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\n' >> "$CONFFILE"
+svc start >/dev/null 2>&1
+"$MODDIR/bin/nfqws2" --daemon --qnum=301 --pidfile="$STATE_DIR/bench_slot.0.pid" >/dev/null 2>&1
+slot_keep_pid=$(cat "$STATE_DIR/bench_slot.0.pid" 2>/dev/null || true)
+svc replace >/dev/null 2>&1
+if [ -n "$slot_keep_pid" ] && kill -0 "$slot_keep_pid" 2>/dev/null; then
+  _ok "svc replace preserves active bench_slot.0.pid daemon ($slot_keep_pid)"
+else
+  _fail "svc replace killed active bench_slot.0.pid daemon ($slot_keep_pid)"
+fi
+[ -n "$slot_keep_pid" ] && kill -TERM "$slot_keep_pid" 2>/dev/null || true
+rm -f "$STATE_DIR/bench_slot.0.pid"
+svc stop >/dev/null 2>&1
+
+# Fail closed: APP_MODE=include with empty apps.list must never globally REJECT Meta QUIC
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\nMETA_QUIC_REJECT=1\nAPP_MODE=include\n' >> "$CONFFILE"
+: > "$CONFDIR/apps.list"
+load_conf >/dev/null 2>&1
+ipt_reset
+firewall_start >/dev/null 2>&1
+assert_no_file "$MOCK_IPT_STORE/iptables/filter/nfqws_mq" "META_QUIC_REJECT fails closed when APP_MODE=include has no app UIDs"
+firewall_stop >/dev/null 2>&1
+
+# SVC_NO_ROLLBACK=1 must skip automatic rollback both when probe fails and when start fails
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\n' >> "$CONFFILE"
+svc start >/dev/null 2>&1
+save_working_snapshot "$CONFFILE"
+printf '#!/bin/sh\nexit 22\n' > "$MOCKBIN/curl"
+chmod 0755 "$MOCKBIN/curl"
+printf 'TCP_PORTS="9"\n' >> "$CONFFILE"
+SVC_NO_ROLLBACK=1 svc restart >/dev/null 2>&1
+assert_rc 0 "$svc_rc" "SVC_NO_ROLLBACK=1 skips health probe rollback on valid startup"
+assert_contains "$(cat "$CONFFILE")" 'TCP_PORTS="9"' "SVC_NO_ROLLBACK=1 keeps edited config when probe fails"
+MOCK_NFQWS_FAIL=1 SVC_NO_ROLLBACK=1 svc restart >/dev/null 2>&1
+assert_rc 1 "$svc_rc" "SVC_NO_ROLLBACK=1 returns non-zero when start fails"
+assert_contains "$(cat "$CONFFILE")" 'TCP_PORTS="9"' "SVC_NO_ROLLBACK=1 preserves edited config even on startup failure"
+unset MOCK_NFQWS_FAIL
+cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
+svc stop >/dev/null 2>&1
+
 harness_finish

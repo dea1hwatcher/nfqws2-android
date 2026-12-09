@@ -126,7 +126,7 @@ bench_reset_logs() { : > "$MOCK_DIR/curl.calls"; : > "$MOCK_DIR/nfqws2.calls"; }
 section "bench: slots and port range"
 
 awk '/^BENCH_PORT_WIDTH=/{f=1} /^cmd_bench_strategies\(\)/{f=0} f' \
-  "$MODDIR/bin/nfqws2-ctl" > "$SANDBOX/bench_helpers.sh"
+  "$MODDIR/lib/ctl/bench.sh" > "$SANDBOX/bench_helpers.sh"
 . "$SANDBOX/bench_helpers.sh"
 
 BENCH_SLOTS=9
@@ -142,6 +142,8 @@ assert_eq "4" "$(bench_slot_count 4000000)" "plenty of memory is capped at four"
 mkdir -p "$MOCK_DIR/sys/net/ipv4" "$MOCK_DIR/net"
 # Tab as in real /proc/sys, not space
 printf '32768\t60999\n' > "$MOCK_DIR/sys/net/ipv4/ip_local_port_range"
+_old_proc_sys="${PROC_SYS_ROOT:-}"
+_old_proc_net="${PROC_NET_ROOT:-}"
 PROC_SYS_ROOT="$MOCK_DIR/sys"; PROC_NET_ROOT="$MOCK_DIR/net"
 assert_eq "61000" "$(bench_port_base 2)" "the range starts above the kernel's ephemeral ports"
 printf '37000\t50000\n' > "$MOCK_DIR/sys/net/ipv4/ip_local_port_range"
@@ -158,7 +160,8 @@ assert_rc 1 "$?" "both candidates occupied: no parallel run"
 printf '  sl local_address rem_address st\n   0: 0100007F:1F90 00000000:0000 0A\n' > "$MOCK_DIR/net/tcp"
 assert_eq "61000" "$(bench_port_base 2)" "a socket outside the range (8080) does not block it"
 rm -f "$MOCK_DIR/net/tcp"
-unset PROC_SYS_ROOT PROC_NET_ROOT
+if [ -n "$_old_proc_sys" ]; then PROC_SYS_ROOT="$_old_proc_sys"; else unset PROC_SYS_ROOT; fi
+if [ -n "$_old_proc_net" ]; then PROC_NET_ROOT="$_old_proc_net"; else unset PROC_NET_ROOT; fi
 
 BENCH_SLOTS=2
 p=$(bench_parallel_possible curl "$MOCKBIN/curl")
@@ -446,5 +449,26 @@ assert_contains "$ctl_out" "BENCH_BEST	-	0	0	0	-	-" "nothing is recommended from
 unset MOCK_SLIP MOCK_BENCH_GOOD_Q BENCH_SLOTS
 ctl stop >/dev/null 2>&1
 assert_eq "" "$(find "$MOCK_IPT_STORE" -name 'nfqws_bench_*' -print 2>/dev/null)" "stop leaves no bench chains behind"
+
+section "bench: regression penalty and baseline preservation under verify"
+BENCH_STATS="$SANDBOX/test_brk_stats"
+BENCH_VERIFIED=""
+cat > "$BENCH_STATS" <<'EOF'
+0	default	10	12	50	-	5	5	40	60	0
+1	brk_strat	12	12	30	-	6	6	25	35	2
+2	clean_strat	9	12	45	-	5	4	40	50	0
+EOF
+# clean_strat (eff = 9 - 0 = 9), default (eff = 10 - 0 = 10), brk_strat (eff = 12 - 6 = 6)
+best_line=$(bench_best_line)
+assert_match "$best_line" '^0	default	10	12' "bench_best_line penalizes regressions (brk=2 drops 12 -> effective 6)"
+
+base_f="$STATE_DIR/bench_baseline_res.$$.tmp"
+printf 'host.example\n' > "$base_f"
+res_f="$SANDBOX/verify_res"
+printf 'other.example\t1\tok\t20\n' > "$res_f"
+BENCH_VERIFY_PHASE=1 bench_aggregate "$res_f" 0 "default" >/dev/null
+assert_contains "$(cat "$base_f")" "host.example" "BENCH_VERIFY_PHASE=1 preserves baseline file when re-verifying idx=0"
+unset BENCH_VERIFY_PHASE
+rm -f "$base_f" "$BENCH_STATS" "$res_f"
 
 harness_finish

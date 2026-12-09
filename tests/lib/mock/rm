@@ -10,23 +10,32 @@
 
 force=0
 recursive=0
-paths=""
+end_opts=0
 
 [ -n "$MOCK_DIR" ] && printf '%s\n' "$*" >> "$MOCK_DIR/rm.log" 2>/dev/null
 
 for a in "$@"; do
-  case "$a" in
-    --) ;;
-    -*) case "$a" in *f*) force=1 ;; esac
-        case "$a" in *r*|*R*) recursive=1 ;; esac ;;
-    *) paths="$paths $a" ;;
-  esac
+  if [ "$end_opts" = 0 ]; then
+    case "$a" in
+      --) end_opts=1; continue ;;
+      -*) case "$a" in *f*) force=1 ;; esac
+          case "$a" in *r*|*R*) recursive=1 ;; esac
+          continue ;;
+    esac
+  fi
 done
 
 rc=0
-for p in $paths; do
-  [ -e "$p" ] || continue
-  if [ -d "$p" ]; then
+end_opts=0
+for p in "$@"; do
+  if [ "$end_opts" = 0 ]; then
+    case "$p" in
+      --) end_opts=1; continue ;;
+      -*) continue ;;
+    esac
+  fi
+  [ -e "$p" ] || [ -L "$p" ] || continue
+  if [ -d "$p" ] && [ ! -L "$p" ]; then
     if [ "$recursive" = 1 ]; then
       find "$p" -delete 2>/dev/null || rc=1
     else

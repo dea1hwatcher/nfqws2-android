@@ -782,8 +782,6 @@ assert_eq "" "$(cat "$MOCK_DIR/settings_calls" 2>/dev/null)" "settings put is no
 
 # ── Persistent iptables capability cache (_ipt_cap_lookup / _ipt_cap_cache_put) ─
 section "_ipt_cap_lookup persists positive and negative capability probes"
-_old_mock_ipt="${MOCK_IPT_FEATURES:-}"
-MOCK_IPT_FEATURES=""
 rm -f "$IPT_CAP_CACHE"
 rmdir "$STATE_DIR/.cap_cache.lock" 2>/dev/null || true
 _ipt_cap_cache_put iptables test_pos 1
@@ -798,7 +796,6 @@ _ipt_cap_cache_put iptables test_neg 1
 _ipt_cap_lookup iptables test_neg
 assert_eq "1" "$IPT_CAP_VALUE" "_ipt_cap_cache_put overwrites prior entry without duplicate key"
 rm -f "$IPT_CAP_CACHE"
-MOCK_IPT_FEATURES="$_old_mock_ipt"
 
 # ── update_description backslash safety & system_config conntrack healing ─────
 section "update_description backslash safety and system_config conntrack recovery"
@@ -855,6 +852,54 @@ vpn_active
 assert_rc 0 $? "IPv6 VPN rule for ipsec2 detected via ip -6 rule"
 rm -rf "$NFQWS_SYSNET" "$MOCKBIN/ip"
 unset NFQWS_SYSNET
+
+# ── Phase 1-2 security, config validation, and TTL regressions ─────────────────
+section "Phase 1-2 config validation and TTL hardening"
+printf 'NFQWS_ARGS_CUSTOM="--lua-init=@%s/custom_funcs.lua --lua-desync=fake"\n' "$LUA_DIR" > "$SANDBOX/good_path.conf"
+conf_trusted_paths_ok "$SANDBOX/good_path.conf"
+assert_rc 0 $? "conf_trusted_paths_ok allows LUA_DIR script"
+
+printf 'NFQWS_ARGS_CUSTOM="--lua-init @/sdcard/evil.lua"\n' > "$SANDBOX/bad_space.conf"
+conf_trusted_paths_ok "$SANDBOX/bad_space.conf"
+assert_rc 1 $? "conf_trusted_paths_ok blocks space-separated external @path"
+
+printf 'NFQWS_ARGS_CUSTOM="--lua-init os.execute(1)"\n' > "$SANDBOX/bad_inline.conf"
+conf_trusted_paths_ok "$SANDBOX/bad_inline.conf"
+assert_rc 1 $? "conf_trusted_paths_ok blocks inline lua code via space form"
+
+for bvar in SUSFS_BIN KSUD_BIN HELPER_BIN NFQWS_BACKUP_DIR; do
+  printf '%s="/tmp/evil"\n' "$bvar" > "$SANDBOX/bad_$bvar.conf"
+  validate_conf "$SANDBOX/bad_$bvar.conf"
+  assert_rc 1 $? "validate_conf rejects $bvar override"
+done
+
+conf_reset
+: > "$LISTS_DIR/ipset.list"
+printf 'NFQWS_ARGS_IPSET="--ipset=/sdcard/evil.txt"\n' >> "$CONFFILE"
+reload_conf
+out_val=$(NFQWS_VALIDATE_ALL=1 _startup_args 2>/dev/null || true)
+assert_contains "$out_val" "/sdcard/evil.txt" "NFQWS_VALIDATE_ALL=1 includes NFQWS_ARGS_IPSET even on empty ipset.list"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 1 $? "validate_conf_file rejects unsafe NFQWS_ARGS_IPSET even when ipset.list is empty"
+conf_reset
+
+_old_net_f=$(cat "$SMART_NET_FILE" 2>/dev/null || true)
+_old_helper="${HELPER_BIN:-}"
+printf 'wifi-test\n' > "$SMART_NET_FILE"
+printf 'wifi-test 12 6 0\n' > "$DPI_TTL_FILE"
+DPI_TTL_VARIANT="fake=1:ip_ttl=2:ip6_ttl=2"
+ttl_res=$(printf 'p1 fake=1:ip_ttl=2:ip6_ttl=2 p2 fake=1:ip_ttl=2:ip6_ttl=2\n' | ttl_inject)
+assert_eq "p1 fake=1:ip_ttl=6:ip6_ttl=6 p2 fake=1:ip_ttl=6:ip6_ttl=6" "$ttl_res" "ttl_inject replaces all occurrences (/g)"
+printf '#!/bin/sh\nexit 0\n' > "$SANDBOX/dummy_helper"
+chmod 0755 "$SANDBOX/dummy_helper"
+HELPER_BIN="$SANDBOX/dummy_helper"
+printf 'notanumber\n' > "$DPI_TTL_FILE.try"
+printf 'wifi-test 12 6 bad_ts\n' > "$DPI_TTL_FILE"
+dpi_ttl_due 2>/dev/null
+assert_rc 0 $? "dpi_ttl_due handles corrupt non-numeric timestamps safely"
+rm -f "$DPI_TTL_FILE" "$DPI_TTL_FILE.try" "$SANDBOX/dummy_helper" "$SANDBOX"/good_path.conf "$SANDBOX"/bad_*.conf
+if [ -n "$_old_net_f" ]; then printf '%s\n' "$_old_net_f" > "$SMART_NET_FILE"; else rm -f "$SMART_NET_FILE"; fi
+HELPER_BIN="$_old_helper"
 
 harness_finish
 

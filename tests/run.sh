@@ -186,9 +186,8 @@ else
   queue_suite "webui: memory & leak audit" "$NODE_BIN" "--expose-gc" "$HERE/webui/test_memory.js"
 
   # The contract test compares index.html against the real ctl, so the ctl
-  # output is produced here and handed over as files
-  sh "$HERE/lib/dump-ctl.sh" json-status > "$WORK/json-status.txt" 2>/dev/null
-  sh "$HERE/lib/dump-ctl.sh" list-strategies > "$WORK/list-strategies.txt" 2>/dev/null
+  # output is produced here in a single sandbox boot and handed over as files
+  sh "$HERE/lib/dump-ctl.sh" both "$WORK" 2>/dev/null
   if [ -s "$WORK/json-status.txt" ]; then
     queue_suite "webui: ctl contract" "$NODE_BIN" "$HERE/webui/test_contract.js" \
       "$WORK/json-status.txt" "$WORK/list-strategies.txt"

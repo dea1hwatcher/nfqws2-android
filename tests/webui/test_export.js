@@ -19,18 +19,7 @@ const LOGS_JS = path.join(REPO, 'webroot', 'js', 'logs.js');
 const I18N_JS = path.join(REPO, 'webroot', 'js', 'i18n-en.js');
 const INDEX_HTML = path.join(REPO, 'webroot', 'index.html');
 
-let pass = 0;
-const failures = [];
-let section = '';
-
-function sect(name) { section = name; process.stdout.write(`\n== ${name}\n`); }
-function ok(msg) { pass++; process.stdout.write(`   ok   ${msg}\n`); }
-function fail(msg) { failures.push(`[${section}] ${msg}`); process.stdout.write(`   FAIL ${msg}\n`); }
-function eq(expected, actual, msg) {
-  if (expected === actual) ok(msg);
-  else fail(`${msg} -- expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-}
-function truthy(cond, msg) { cond ? ok(msg) : fail(msg); }
+const { sect, ok, fail, eq, truthy, finish } = require('./lib/assert');
 
 // Setup sandbox environment
 const sharedIntents = [];
@@ -239,12 +228,5 @@ eq(sampleStr.length, blob.size, 'Blob size matches original byte length');
   truthy(Boolean(EN['Папка не существует или в неё нельзя записать: {0}']), 'Папка не существует или в неё нельзя записать: {0} translation');
 
   // ── summary ─────────────────────────────────────────────────────────────────
-  process.stdout.write('\n----------------------------------------\n');
-  if (failures.length === 0) {
-    process.stdout.write(`PASS  ${pass} checks\n`);
-    process.exit(0);
-  }
-  process.stdout.write(`FAIL  ${failures.length} of ${pass + failures.length} checks failed\n`);
-  for (const f of failures) process.stdout.write(`   - ${f}\n`);
-  process.exit(1);
+  finish();
 })();

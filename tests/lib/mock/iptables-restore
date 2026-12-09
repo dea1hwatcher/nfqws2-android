@@ -16,18 +16,18 @@ NAME="${BIN##*/}"
 STORE="${MOCK_IPT_STORE:?MOCK_IPT_STORE not set}/$NAME"
 SNAP="${MOCK_IPT_STORE:?}/.restore-snap.$$"
 TABLE=mangle
-snapped=0
+snapped_tables=""
 
 rollback() {
-  if [ "$snapped" = 1 ]; then
-    rm -rf "$STORE/$TABLE"
-    if [ -d "$SNAP" ]; then
+  for tbl in $snapped_tables; do
+    rm -rf "$STORE/$tbl"
+    if [ -d "$SNAP/$tbl" ]; then
       mkdir -p "$STORE"
-      cp -R "$SNAP" "$STORE/$TABLE"
+      cp -R "$SNAP/$tbl" "$STORE/$tbl"
     fi
-    rm -rf "$SNAP"
-    snapped=0
-  fi
+  done
+  rm -rf "$SNAP"
+  snapped_tables=""
 }
 fail() {
   rollback
@@ -40,11 +40,13 @@ while IFS= read -r line; do
     ''|'#'*|COMMIT) continue ;;
     '*'*)
       TABLE="${line#\*}"
-      rm -rf "$SNAP"
-      snapped=0
-      mkdir -p "$SNAP"
-      if [ -d "$STORE/$TABLE" ]; then cp -R "$STORE/$TABLE/." "$SNAP/" 2>/dev/null; fi
-      snapped=1
+      case " $snapped_tables " in
+        *" $TABLE "*) ;;
+        *)
+          mkdir -p "$SNAP"
+          if [ -d "$STORE/$TABLE" ]; then cp -R "$STORE/$TABLE" "$SNAP/$TABLE" 2>/dev/null; fi
+          snapped_tables="$snapped_tables $TABLE" ;;
+      esac
       continue ;;
     :*)
       ch="${line%%[[:space:]]*}"; ch="${ch#:}"

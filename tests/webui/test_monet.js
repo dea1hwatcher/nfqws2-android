@@ -24,19 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-let pass = 0;
-const failures = [];
-function ok(msg) { pass++; process.stdout.write(`   ok   ${msg}\n`); }
-function fail(msg) { failures.push(msg); process.stdout.write(`   FAIL ${msg}\n`); }
-function eq(exp, act, msg) {
-  if (exp === act) ok(msg);
-  else fail(`${msg} -- expected ${JSON.stringify(exp)}, got ${JSON.stringify(act)}`);
-}
-function truthy(cond, msg) {
-  if (cond) ok(msg);
-  else fail(`${msg} -- expected truthy, got ${JSON.stringify(cond)}`);
-}
-function sect(name) { process.stdout.write(`\n== ${name}\n`); }
+const { sect, ok, fail, eq, truthy, finish } = require('./lib/assert');
 
 const REPO = path.resolve(__dirname, '../..');
 const themeSrc = fs.readFileSync(path.join(REPO, 'webroot/js/theme.js'), 'utf8');
@@ -302,15 +290,12 @@ sect('android monet detection');
   eq('false', dom.storage['m3_no_animations'], 'toggleAnimations(false) stores m3_no_animations="false"');
   truthy(!sandbox.isAnimationsDisabled(), 'isAnimationsDisabled() is false after re-enabling');
 
+  sect('theme token trim & 7-char hex guard');
+  sandbox.applyTheme('#4caf50', true, false, false);
+  truthy(!/-fixed/.test(dom.themeVars.textContent), 'applyTheme does not emit removed *-fixed CSS tokens');
+  dom.shMockOutput = '{"android.theme.customization.system_palette":"1234567"}\nThemeOverlayController:\n  mMainColor=0xff2a5d9c';
+  await sandbox.detectSystemMonet(false);
+  eq('#2a5d9c', vm.runInContext('currentSeed', sandbox), 'detectSystemMonet skips 7-char hex strings and extracts 8-char ARGB color');
 
-
-  // Summary
-  process.stdout.write('\n----------------------------------------\n');
-  if (failures.length === 0) {
-    process.stdout.write(`PASS  ${pass} checks\n`);
-    process.exit(0);
-  }
-  process.stdout.write(`FAIL  ${failures.length} of ${pass + failures.length} checks failed\n`);
-  for (const f of failures) process.stdout.write(`   - ${f}\n`);
-  process.exit(1);
+  finish();
 })();
