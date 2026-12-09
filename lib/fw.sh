@@ -218,7 +218,7 @@ _ipt_cap_kernel() {
 # Capability lookup without command substitution: sets IPT_CAP_VALUE.
 _ipt_cap_lookup() { # <command> <probe key>
   IPT_CAP_VALUE=""
-  [ -n "$MOCK_IPT_FEATURES" ] && return 1
+  [ "${NFQWS_IPT_CAP_CACHE:-1}" = "0" ] && return 1
   _ipt_cap_kernel || return 1
   [ -f "$IPT_CAP_CACHE" ] || return 1
   local k c p v
@@ -232,7 +232,7 @@ _ipt_cap_lookup() { # <command> <probe key>
 }
 
 _ipt_cap_cache_put() { # <command> <probe key> <value>
-  [ -n "$MOCK_IPT_FEATURES" ] && return 0
+  [ "${NFQWS_IPT_CAP_CACHE:-1}" = "0" ] && return 0
   local kernel tmp lock w=0
   _ipt_cap_kernel || return 0
   kernel="$IPT_CAP_KERNEL"
@@ -663,11 +663,11 @@ _fw_hook_main_chains() { # <cmd: iptables|ip6tables> [use_ipt_exec=0|1]
   while "$CMD" -w -t mangle -D POSTROUTING -m mark --mark "$MARK_PROCESSED" -j MARK --set-xmark 0x0/0x40000000 2>/dev/null; do :; done
 
   post_next=$((post_pos + 1))
-  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST"
-  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE"
+  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_pos" -j "$IPT_GROUP_POST" || return 1
+  _fw_hook_exec "$use_exec" "$CMD" -t mangle -I PREROUTING "$pre_pos" -j "$IPT_GROUP_PRE" || return 1
   if [ "$use_exec" = "1" ] && [ "$ENABLE_HOTSPOT" = "1" ]; then
     while "$CMD" -w -t mangle -D FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null; do :; done
-    ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD"
+    ipt_exec "$CMD" -t mangle -I FORWARD 1 -j "$IPT_GROUP_FWD" || return 1
   fi
   if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
     if _fw_hook_exec "$use_exec" "$CMD" -t mangle -I POSTROUTING "$post_next" -m mark --mark "$MARK_PROCESSED" -j CONNMARK --set-xmark "$MARK_RENAT" 2>/dev/null; then
@@ -734,7 +734,7 @@ _firewall_start_restore() {
   rm -f "$rules"
 
   if [ "$rc" -eq 0 ]; then
-    _fw_hook_main_chains "$CMD" 1
+    _fw_hook_main_chains "$CMD" 1 || rc=$?
   fi
   return "$rc"
 }
@@ -1099,6 +1099,10 @@ _meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
         _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -m owner --uid-owner "$chunk" -j REJECT --reject-with "$3" || return 0
       done
     fi
+  elif [ "$APP_MODE" = "include" ]; then
+    # Fail closed: never block Meta QUIC for all apps when include UIDs or xt_owner is missing
+    _fw_chain_remove "$C" filter $IPT_GROUP_MQ OUTPUT FORWARD
+    return 0
   else
     _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" || return 0
   fi
@@ -1313,17 +1317,21 @@ firewall_start() {
 }
 
 firewall_signature() {
-  local lim ap="" app_sig="" caps=""
+  local lim ap="" app_sig="" caps="" cap_cb=0 cap_ow=0
   lim=$(get_strategy_packet_limits "$CONFFILE")
-  if [ "$AUTO_PORTS" = "1" ]; then
+  if [ "$AUTO_PORTS" = "1" ] || [ "$TCP_PORTS" = "auto" ] || [ "$UDP_PORTS" = "auto" ]; then
     ap="$(collect_capture_ports tcp)|$(collect_capture_ports udp)"
   fi
   if app_mode_active; then
     app_sig=$(stat -c '%Y:%s' "$CONFDIR/apps.list" 2>/dev/null || wc -c < "$CONFDIR/apps.list" 2>/dev/null || echo 1)
   fi
-  if [ -n "$MOCK_IPT_FEATURES" ]; then
-    caps="m:$MOCK_IPT_FEATURES"
+  if has_ipt_feature iptables -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:15 -j RETURN >/dev/null 2>&1; then
+    cap_cb=1
   fi
+  if has_ipt_feature iptables -m owner --uid-owner 0 >/dev/null 2>&1; then
+    cap_ow=1
+  fi
+  caps="cb=${cap_cb}:ow=${cap_ow}${NFQWS_FW_CAP_SALT:+:$NFQWS_FW_CAP_SALT}"
   printf '%s\n' "v6=$IPV6_ENABLED|tp=$TCP_PORTS|up=$UDP_PORTS|q=$NFQUEUE_NUM|po=$PKT_LIMIT_OUT|pi=$PKT_LIMIT_IN|lim=$lim|bq=$BLOCK_QUIC|nf=$NAT_FIX|am=$APP_MODE:$app_sig|cb=$CALLS_BYPASS|mq=$META_QUIC_REJECT|ti=$FILTER_TTL_ICMP|hs=$ENABLE_HOTSPOT|ap=$AUTO_PORTS:$ap|mc=$TCP_MSS_CLAMP|ii=$ISP_INTERFACE|ie=$IFACE_EXCLUDE|$caps"
 }
 
@@ -1332,17 +1340,43 @@ _firewall_family_ok() {
   if command -v "$CMD-save" >/dev/null 2>&1; then
     out=$("$CMD-save" -t mangle 2>/dev/null)
     if [ -n "$out" ]; then
-      printf '%s\n' "$out" | awk -v p="$IPT_GROUP_POST" -v q="$IPT_GROUP_PRE" '
+      printf '%s\n' "$out" | awk -v p="$IPT_GROUP_POST" -v q="$IPT_GROUP_PRE" \
+        -v fwd="$IPT_GROUP_FWD" -v hs="$ENABLE_HOTSPOT" \
+        -v qo="$IPT_GROUP_QOUT" -v qi="$IPT_GROUP_QIN" '
         /^-A POSTROUTING / && $0 ~ ("-j " p "([[:space:]]|$)") { pj = 1 }
         /^-A PREROUTING /  && $0 ~ ("-j " q "([[:space:]]|$)") { qj = 1 }
-        $0 ~ ("^-A " p " ") && ($0 ~ /NFQUEUE|nfqws_qout/) { pr = 1 }
-        $0 ~ ("^-A " q " ") && ($0 ~ /NFQUEUE|nfqws_qin/)  { qr = 1 }
-        END { exit (pj && qj && pr && qr) ? 0 : 1 }'
-      return $?
+        hs == "1" && /^-A FORWARD / && $0 ~ ("-j " fwd "([[:space:]]|$)") { fj = 1 }
+        $0 ~ ("^-A " p " ") {
+          if ($0 ~ /NFQUEUE/) pr = 1
+          if ($0 ~ ("-j " qo "([[:space:]]|$)")) { pr = 1; need_qo = 1 }
+        }
+        $0 ~ ("^-A " q " ") {
+          if ($0 ~ /NFQUEUE/) qr = 1
+          if ($0 ~ ("-j " qi "([[:space:]]|$)")) { qr = 1; need_qi = 1 }
+        }
+        $0 ~ ("^-A " qo " ") && $0 ~ /NFQUEUE/ { qo_ok = 1 }
+        $0 ~ ("^-A " qi " ") && $0 ~ /NFQUEUE/ { qi_ok = 1 }
+        END {
+          ok = pj && qj && pr && qr
+          if (hs == "1" && !fj) ok = 0
+          if (need_qo && !qo_ok) ok = 0
+          if (need_qi && !qi_ok) ok = 0
+          exit ok ? 0 : 1
+        }' || return 1
+      if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
+        "$CMD" -w -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null || return 1
+      fi
+      return 0
     fi
   fi
   "$CMD" -w -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null || return 1
   "$CMD" -w -t mangle -C PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null || return 1
+  if [ "$ENABLE_HOTSPOT" = "1" ]; then
+    "$CMD" -w -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null || return 1
+  fi
+  if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
+    "$CMD" -w -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null || return 1
+  fi
   "$CMD" -w -t mangle -S "$IPT_GROUP_POST" 2>/dev/null | grep -qE -- 'NFQUEUE|nfqws_qout' || return 1
   "$CMD" -w -t mangle -S "$IPT_GROUP_PRE" 2>/dev/null | grep -qE -- 'NFQUEUE|nfqws_qin'
 }

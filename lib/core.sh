@@ -166,12 +166,28 @@ pid_is_ours() { # <pid>
   return 1
 }
 
-# PIDs of our nfqws2 (not another module's copy of the same binary name)
+# PIDs of our main nfqws2 daemon (excludes foreign daemons and parallel bench slots)
 our_pids() {
   command -v pidof >/dev/null 2>&1 || return 0
-  local p
+  local p bin argv exe
+  bin=$(readlink -f "$NFQWS_BIN" 2>/dev/null)
+  [ -n "$bin" ] || return 0
   for p in $(pidof nfqws2 2>/dev/null); do
-    pid_is_ours "$p" && printf '%s\n' "$p"
+    [ -r "/proc/$p/cmdline" ] || continue
+    argv=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+    case "$argv" in
+      *bench_slot.*) continue ;;
+    esac
+    exe=$(readlink "/proc/$p/exe" 2>/dev/null)
+    case "$exe" in *" (deleted)") exe="${exe% (deleted)}" ;; esac
+    case "$exe" in
+      "$bin") printf '%s\n' "$p" ;;
+      *)
+        case " $argv " in
+          *" $bin "*) printf '%s\n' "$p" ;;
+        esac
+        ;;
+    esac
   done
 }
 
@@ -332,12 +348,9 @@ net_kbytes() {
 }
 
 has_ip() {
-  if [ -n "$MOCK_DIR" ]; then
-    local mb="${MOCKBIN:-${MOCK_DIR%/mock}/bin}"
-    if [ -n "$mb" ] && [ -x "$mb/ip" ]; then
-      return 0
-    fi
-    return 1
+  if [ -n "${NFQWS_IP_BIN+x}" ]; then
+    [ -n "$NFQWS_IP_BIN" ] && [ -x "$NFQWS_IP_BIN" ]
+    return $?
   fi
   command -v ip >/dev/null 2>&1
 }

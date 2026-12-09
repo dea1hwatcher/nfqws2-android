@@ -205,30 +205,130 @@ health_hosts() {
 # the gate must never block a restart it cannot judge.
 # Probe up to 2 hosts concurrently with short timeouts so one stalled host does
 # not add sequential 6s waits on top of the restart path.
-_health_uid0_rule() { # <action: add|del>
+_uid0_lock_acquire() {
+  local lock="$STATE_DIR/probe_uid0.lock"
+  local w=0
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+    rmdir "$lock" 2>/dev/null || true
+  fi
+  while ! mkdir "$lock" 2>/dev/null; do
+    w=$((w + 1))
+    [ "$w" -ge 50 ] && return 1
+    sleep 0.05 2>/dev/null || sleep 1
+  done
+  return 0
+}
+
+_uid0_lock_release() {
+  rmdir "$STATE_DIR/probe_uid0.lock" 2>/dev/null || true
+}
+
+uid0_probe_rule_acquire() { # [owner_tag]
+  local tag="${1:-$$}"
   local rule="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
-  if [ "$1" = "add" ]; then
-    HEALTH_UID0_V4=0
-    HEALTH_UID0_V6=0
-    if is_running && [ "$APP_MODE" = "include" ] && iptables -w -t mangle -S "$IPT_GROUP_APP" >/dev/null 2>&1; then
-      if ! iptables -w -t mangle -C "$IPT_GROUP_APP" $rule 2>/dev/null; then
-        iptables -w -t mangle -I "$IPT_GROUP_APP" 1 $rule 2>/dev/null && HEALTH_UID0_V4=1
+  local v4_added=0
+  local v6_added=0
+  local pids_f added_f tmp_f old_pids p
+  is_running || return 0
+  [ "$APP_MODE" = "include" ] || return 0
+  iptables -w -t mangle -S "$IPT_GROUP_APP" >/dev/null 2>&1 || return 0
+  _uid0_lock_acquire || return 0
+  pids_f="$STATE_DIR/probe_uid0.pids"
+  added_f="$STATE_DIR/probe_uid0.added"
+  if [ -f "$added_f" ]; then
+    read -r v4_added v6_added < "$added_f" 2>/dev/null || true
+  fi
+  case "$v4_added" in 1) ;; *) v4_added=0 ;; esac
+  case "$v6_added" in 1) ;; *) v6_added=0 ;; esac
+  if ! iptables -w -t mangle -C "$IPT_GROUP_APP" $rule 2>/dev/null; then
+    if iptables -w -t mangle -I "$IPT_GROUP_APP" 1 $rule 2>/dev/null; then
+      v4_added=1
+    fi
+  fi
+  if [ "$IPV6_ENABLED" != "0" ] && command -v ip6tables >/dev/null 2>&1 && ip6tables -w -t mangle -S "$IPT_GROUP_APP" >/dev/null 2>&1; then
+    if ! ip6tables -w -t mangle -C "$IPT_GROUP_APP" $rule 2>/dev/null; then
+      if ip6tables -w -t mangle -I "$IPT_GROUP_APP" 1 $rule 2>/dev/null; then
+        v6_added=1
       fi
-      if [ "$IPV6_ENABLED" != "0" ] && command -v ip6tables >/dev/null 2>&1 && ip6tables -w -t mangle -S "$IPT_GROUP_APP" >/dev/null 2>&1; then
-        if ! ip6tables -w -t mangle -C "$IPT_GROUP_APP" $rule 2>/dev/null; then
-          ip6tables -w -t mangle -I "$IPT_GROUP_APP" 1 $rule 2>/dev/null && HEALTH_UID0_V6=1
+    fi
+  fi
+  if [ "$v4_added" = "1" ] || [ "$v6_added" = "1" ]; then
+    tmp_f="$pids_f.tmp.$$"
+    : > "$tmp_f"
+    if [ -f "$pids_f" ]; then
+      while IFS= read -r old_pids; do
+        [ -z "$old_pids" ] && continue
+        [ "$old_pids" = "$tag" ] && continue
+        p="${old_pids##*:}"
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        kill -0 "$p" 2>/dev/null && printf '%s\n' "$old_pids" >> "$tmp_f"
+      done < "$pids_f"
+    fi
+    printf '%s\n' "$tag" >> "$tmp_f"
+    mv -f "$tmp_f" "$pids_f" 2>/dev/null || rm -f "$tmp_f"
+    printf '%s %s\n' "$v4_added" "$v6_added" > "$added_f"
+    printf '%s\n' "$rule" > "$STATE_DIR/probe_app_rule" 2>/dev/null || true
+  fi
+  _uid0_lock_release
+  return 0
+}
+
+uid0_probe_rule_release() { # [owner_tag] [force]
+  local tag="${1:-$$}"
+  local force="${2:-}"
+  local rule="-m owner --uid-owner 0 -j CONNMARK --set-xmark $MARK_INCLUDE"
+  local pids_f added_f tmp_f old_pids p rem=0
+  local v4_added=0
+  local v6_added=0
+  local user_owns_0=0
+  [ -f "$STATE_DIR/probe_uid0.pids" ] || [ -f "$STATE_DIR/probe_uid0.added" ] || [ -f "$STATE_DIR/probe_app_rule" ] || return 0
+  _uid0_lock_acquire || return 0
+  pids_f="$STATE_DIR/probe_uid0.pids"
+  added_f="$STATE_DIR/probe_uid0.added"
+  if [ -f "$added_f" ]; then
+    read -r v4_added v6_added < "$added_f" 2>/dev/null || true
+  fi
+  if grep -Eq '^(0|root)$' "$CONFDIR/apps.list" 2>/dev/null; then
+    user_owns_0=1
+  fi
+  if [ "$force" != "force" ] && [ -f "$pids_f" ]; then
+    tmp_f="$pids_f.tmp.$$"
+    : > "$tmp_f"
+    while IFS= read -r old_pids; do
+      [ -z "$old_pids" ] && continue
+      [ "$old_pids" = "$tag" ] && continue
+      p="${old_pids##*:}"
+      case "$p" in ''|*[!0-9]*) continue ;; esac
+      if kill -0 "$p" 2>/dev/null; then
+        printf '%s\n' "$old_pids" >> "$tmp_f"
+        rem=$((rem + 1))
+      fi
+    done < "$pids_f"
+    mv -f "$tmp_f" "$pids_f" 2>/dev/null || rm -f "$tmp_f"
+  fi
+  if [ "$force" = "force" ] || [ "$rem" -eq 0 ]; then
+    if [ "$user_owns_0" = "0" ]; then
+      if [ "$v4_added" = "1" ] || { [ "$force" = "force" ] && [ -f "$STATE_DIR/probe_app_rule" ]; }; then
+        while iptables -w -t mangle -D "$IPT_GROUP_APP" $rule 2>/dev/null; do :; done
+      fi
+      if [ "$v6_added" = "1" ] || { [ "$force" = "force" ] && [ -f "$STATE_DIR/probe_app_rule" ] && [ "$IPV6_ENABLED" != "0" ]; }; then
+        if command -v ip6tables >/dev/null 2>&1; then
+          while ip6tables -w -t mangle -D "$IPT_GROUP_APP" $rule 2>/dev/null; do :; done
         fi
       fi
     fi
+    rm -f "$pids_f" "$added_f" "$STATE_DIR/probe_app_rule" 2>/dev/null || true
+  fi
+  _uid0_lock_release
+  return 0
+}
+
+_health_uid0_rule() { # <action: add|del>
+  if [ "$1" = "add" ]; then
+    uid0_probe_rule_acquire "health:$$"
   else
-    if [ "${HEALTH_UID0_V4:-0}" = "1" ]; then
-      iptables -w -t mangle -D "$IPT_GROUP_APP" $rule 2>/dev/null || true
-    fi
-    if [ "${HEALTH_UID0_V6:-0}" = "1" ]; then
-      ip6tables -w -t mangle -D "$IPT_GROUP_APP" $rule 2>/dev/null || true
-    fi
-    HEALTH_UID0_V4=0
-    HEALTH_UID0_V6=0
+    uid0_probe_rule_release "health:$$"
   fi
 }
 
@@ -352,15 +452,20 @@ wl_probe() {
       ;;
   esac
 
-  rm -rf "$d"; mkdir -p "$d" || { echo unknown; return 0; }
+  local wl_pids="" wp
+  trap 'for wp in $wl_pids; do kill "$wp" 2>/dev/null; done; rm -rf "$d"' EXIT
+  trap 'trap - EXIT; for wp in $wl_pids; do kill "$wp" 2>/dev/null; done; rm -rf "$d"; exit 130' INT TERM
+  rm -rf "$d"; mkdir -p "$d" || { trap - EXIT INT TERM; echo unknown; return 0; }
 
-  for h in $WL_FOREIGN; do _wl_fetch_url "$fetcher" "$fetch_bin" "$h" "$d/f.$h" & done
-  for h in $WL_ALLOWED; do _wl_fetch_url "$fetcher" "$fetch_bin" "$h" "$d/w.$h" & done
+  for h in $WL_FOREIGN; do _wl_fetch_url "$fetcher" "$fetch_bin" "$h" "$d/f.$h" & wl_pids="$wl_pids $!"; done
+  for h in $WL_ALLOWED; do _wl_fetch_url "$fetcher" "$fetch_bin" "$h" "$d/w.$h" & wl_pids="$wl_pids $!"; done
   wait
+  wl_pids=""
   
   for h in "$d"/f.*; do awk '{ exit !($1 + 0 > 0) }' "$h" 2>/dev/null && f=$((f + 1)); done
   for h in "$d"/w.*; do awk '{ exit !($1 + 0 > 0) }' "$h" 2>/dev/null && w=$((w + 1)); done
   rm -rf "$d"
+  trap - EXIT INT TERM
   
   if [ "$f" -ge 2 ]; then echo normal
   elif [ "$f" = 0 ] && [ "$w" -ge 2 ]; then echo whitelist

@@ -103,25 +103,28 @@ reset_cpu_affinity() { # $1 - PID: restore affinity across all online CPUs
 # lock is never released (checked by test_data.sh).
 acquire_wakelock() {
   [ "$WAKELOCK" = "1" ] || return 0
-  [ -w /sys/power/wake_lock ] 2>/dev/null && echo "nfqws2-android" > /sys/power/wake_lock 2>/dev/null
+  local wf="${SYS_POWER_ROOT:-/sys/power}/wake_lock"
+  [ -w "$wf" ] 2>/dev/null && echo "nfqws2-android" > "$wf" 2>/dev/null
   return 0
 }
 # release regardless of WAKELOCK: a stale lock is never freed otherwise
 release_wakelock() {
-  [ -w /sys/power/wake_unlock ] 2>/dev/null || return 0
-  echo "nfqws2-android" > /sys/power/wake_unlock 2>/dev/null
+  local wf="${SYS_POWER_ROOT:-/sys/power}/wake_unlock"
+  [ -w "$wf" ] 2>/dev/null || return 0
+  echo "nfqws2-android" > "$wf" 2>/dev/null
   return 0
 }
 bench_wakelock_acquire() {
-  [ -n "$MOCKBIN" ] && return 0
-  if [ -w /sys/power/wake_lock ] 2>/dev/null; then
-    echo "nfqws2_bench" > /sys/power/wake_lock 2>/dev/null
+  local wf="${SYS_POWER_ROOT:-/sys/power}/wake_lock"
+  if [ -w "$wf" ] 2>/dev/null; then
+    echo "nfqws2_bench" > "$wf" 2>/dev/null
   fi
   return 0
 }
 bench_wakelock_release() {
-  [ -w /sys/power/wake_unlock ] 2>/dev/null || return 0
-  echo "nfqws2_bench" > /sys/power/wake_unlock 2>/dev/null
+  local wf="${SYS_POWER_ROOT:-/sys/power}/wake_unlock"
+  [ -w "$wf" ] 2>/dev/null || return 0
+  echo "nfqws2_bench" > "$wf" 2>/dev/null
   return 0
 }
 

@@ -92,6 +92,7 @@ SMART = SMART or {
 	lastok = 0, lastconn = 0, failhosts = {}, suspect_since = nil, watching = false,
 	slow_recent = {},
 	layout = {}, mut = {}, mutnext = {}, mutt = {}, allow = {}, nallow = {}, basesets = {}, isbase = {}, pri = {},
+	slot_plan = {}, slot_nall = {}, slot_base_k = {}, slot_ext = {},
 	proc = { "/proc/net/tcp", "/proc/net/tcp6" }
 }
 local SM = SMART
@@ -533,7 +534,8 @@ local function allowed(slot, v)
 end
 -- base=1-6,10,22 → { [1]=true, … }, сколько в нём вариантов
 local function base_set(str, nall)
-	local c = SM.basesets[str]
+	local ckey = tostring(nall) .. "|" .. tostring(str)
+	local c = SM.basesets[ckey]
 	if c then return c.set, c.count end
 	local set, count = {}, 0
 	local spec = tonumber(str) and ("1-" .. str) or str
@@ -544,7 +546,7 @@ local function base_set(str, nall)
 			for v = a, math.min(b, nall) do if not set[v] then set[v] = true; count = count + 1 end end
 		end
 	end
-	SM.basesets[str] = { set = set, count = count }
+	SM.basesets[ckey] = { set = set, count = count }
 	return set, count
 end
 
@@ -844,6 +846,7 @@ local function slow_sample(cs, p, ip, t)
 	local mean = sum / #cs.rs
 	local var = math.max(0, sumsq / #cs.rs - mean * mean)
 	local cv = mean > 0 and (math.sqrt(var) / mean) or 0
+	cs.rs = nil
 	-- обычная скорость сети: средняя (в логарифмах) по соединениям
 	local base = SM.rate
 	SM.raten = (SM.raten or 0) + 1
@@ -1414,17 +1417,32 @@ function smart(ctx, desync)
 	local raw_host = site_key(desync)
 	local host = raw_host
 	if host and desync.arg.key then host = desync.arg.key end
-	local nall = count_strategies(desync)
-	local n = nall
-	-- расширенный пул выключен — перебор только по основному набору
-	if desync.arg.base and not SM.pool_ext then
-		SM.allow[slot], SM.nallow[slot] = base_set(desync.arg.base, nall)
-	else
-		SM.allow[slot], SM.nallow[slot] = nil, nil
+	local bspec = desync.arg.base or ""
+	local ext = SM.pool_ext and true or false
+	local nall = SM.slot_nall[slot]
+	if SM.slot_plan[slot] ~= desync.plan or not nall then
+		nall = count_strategies(desync)
+		SM.slot_plan[slot] = desync.plan
+		SM.slot_nall[slot] = nall
+		SM.slot_base_k[slot] = nil
 	end
-	-- основной набор и первые в очереди (pri=) — для порядка перебора
-	-- непроверенных вариантов (см. next_strategy)
-	SM.isbase[slot] = desync.arg.base and (base_set(desync.arg.base, nall)) or nil
+	local n = nall
+	if SM.slot_base_k[slot] ~= bspec or SM.slot_ext[slot] ~= ext then
+		SM.slot_base_k[slot] = bspec
+		SM.slot_ext[slot] = ext
+		if desync.arg.base then
+			local bset, bcnt = base_set(desync.arg.base, nall)
+			SM.isbase[slot] = bset
+			if not ext then
+				SM.allow[slot], SM.nallow[slot] = bset, bcnt
+			else
+				SM.allow[slot], SM.nallow[slot] = nil, nil
+			end
+		else
+			SM.isbase[slot] = nil
+			SM.allow[slot], SM.nallow[slot] = nil, nil
+		end
+	end
 	if desync.arg.pri and not SM.pri[slot] then
 		local p, i = {}, 0
 		for x in desync.arg.pri:gmatch("%d+") do i = i + 1; p[tonumber(x)] = i end

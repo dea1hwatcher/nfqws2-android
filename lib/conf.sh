@@ -103,7 +103,7 @@ catalog_file() { # <category>
 validate_conf() {
   awk '
     BEGIN {
-      split("PATH IFS ENV BASH_ENV SHELLOPTS BASHOPTS GLOBIGNORE CDPATH FIGNORE PROMPT_COMMAND TMPDIR HOME PS1 PS2 PS3 PS4 CONFDIR MODDIR STATE_DIR LOG_DIR LISTS_DIR STRATEGIES_DIR USER_STRATEGIES_DIR IMPORTS_DIR BLOBS_DIR LUA_DIR NFQWS_BIN PIDFILE WD_PIDFILE WN_PIDFILE WL_PIDFILE SK_PIDFILE ARGS_FILE ACTIVE_FILE HOME_FILE FW_SIG_FILE SERVICE_LOG NFQWS_LOG SNAPSHOT_DIR IPT_CAP_CACHE LIST_COUNTS_CACHE FW_RESTORE_DIR LISTS_PENDING_DIR NET_STRATEGIES_DIR SMART_DIR", _bad, " ")
+      split("PATH IFS ENV BASH_ENV SHELLOPTS BASHOPTS GLOBIGNORE CDPATH FIGNORE PROMPT_COMMAND TMPDIR HOME PS1 PS2 PS3 PS4 CONFDIR MODDIR STATE_DIR LOG_DIR LISTS_DIR STRATEGIES_DIR USER_STRATEGIES_DIR IMPORTS_DIR BLOBS_DIR LUA_DIR NFQWS_BIN PIDFILE WD_PIDFILE WN_PIDFILE WL_PIDFILE SK_PIDFILE ARGS_FILE ACTIVE_FILE HOME_FILE FW_SIG_FILE SERVICE_LOG NFQWS_LOG SNAPSHOT_DIR IPT_CAP_CACHE LIST_COUNTS_CACHE FW_RESTORE_DIR LISTS_PENDING_DIR NET_STRATEGIES_DIR SMART_DIR SUSFS_BIN KSUD_BIN HELPER_BIN NFQWS_BACKUP_DIR MOCKBIN MOCK_DIR PROC_NET_ROOT PROC_SYS_ROOT SYS_POWER_ROOT NFQWS_IP_BIN PROBE_NO_PQ NFQWS_IPT_CAP_CACHE NFQWS_FW_CAP_SALT", _bad, " ")
       for (_i in _bad) BAD[_bad[_i]] = 1
       SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.,:/=+@%*^~${}-"
       SQ = sprintf("%c", 39)
@@ -185,13 +185,16 @@ validate_conf() {
 # is rebuilt with user settings preserved (USER_KEYS). If the user created a custom copy in
 # $USER_STRATEGIES_DIR/smart.conf, we do not touch it.
 smart_conf_sync() {
-  local want have tmp="$STATE_DIR/smart_sync.$$"
-  [ "$(head -n 1 "$ACTIVE_FILE" 2>/dev/null | tr -d '\r\n')" = smart ] || return 0
+  local _act="" want have tmp="$STATE_DIR/smart_sync.$$"
+  : "${SMART_CONF_VER:-}"
+  [ -f "$ACTIVE_FILE" ] && read -r _act < "$ACTIVE_FILE" 2>/dev/null
+  case "$_act" in smart|"smart$(printf '\r')") ;; *) return 0 ;; esac
   [ -f "$USER_STRATEGIES_DIR/smart.conf" ] && return 0
-  sh -n "$CONFFILE" >/dev/null 2>&1 || return 0
-  want=$(SMART_CONF_VER=; . "$STRATEGIES_DIR/smart.conf" >/dev/null 2>&1; echo "$SMART_CONF_VER")
-  have=$(SMART_CONF_VER=; . "$CONFFILE" >/dev/null 2>&1; echo "$SMART_CONF_VER")
+  [ -f "$CONFFILE" ] || return 0
+  want=$(awk -F= '/^SMART_CONF_VER=/ { v=$2; gsub(/["'\'' \r\t]/, "", v); print v; exit }' "$STRATEGIES_DIR/smart.conf" 2>/dev/null)
+  have=$(awk -F= '/^SMART_CONF_VER=/ { v=$2; gsub(/["'\'' \r\t]/, "", v); print v; exit }' "$CONFFILE" 2>/dev/null)
   if [ -z "$want" ] || [ "$want" = "$have" ]; then return 0; fi
+  sh -n "$CONFFILE" >/dev/null 2>&1 || return 0
   if render_strategy smart > "$tmp.raw" 2>/dev/null && [ -s "$tmp.raw" ] &&
      merge_user_keys "$tmp.raw" "$CONFFILE" > "$tmp" && validate_conf "$tmp" >/dev/null 2>&1; then
     cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null
@@ -258,17 +261,28 @@ conf_trusted_paths_ok() { # <conf file> -> prints offenders, 0 when all are trus
     function under(p, base) { return substr(p, 1, length(base)) == base }
     BEGIN { bad = 0 }
     {
-      s = $0
-      while (match(s, /--(lua-init|lua-exec|debug|pidfile)=@?[^ 	]+/)) {
-        a = substr(s, RSTART, RLENGTH)
-        s = substr(s, RSTART + RLENGTH)
-        flag = a
-        sub(/^--/, "", flag)
-        sub(/=.*$/, "", flag)
-        p = a
-        sub(/^--[a-z-]+=@?/, "", p)
+      for (i = 1; i <= NF; i++) {
+        tok = $i
+        flag = ""; raw = ""; p = ""
+        if (match(tok, /^--(lua-init|lua-exec|debug|pidfile)=/)) {
+          flag = substr(tok, 3, RLENGTH - 3)
+          raw = substr(tok, RLENGTH + 1)
+        } else if (tok ~ /^--(lua-init|lua-exec|debug|pidfile)$/) {
+          flag = substr(tok, 3)
+          if (i < NF) { raw = $(++i) } else { print tok; bad = 1; continue }
+        } else {
+          continue
+        }
+        # lua-init and lua-exec must reference a @file inside the module dir (reject inline Lua execution)
+        if (flag == "lua-init" || flag == "lua-exec") {
+          if (substr(raw, 1, 1) != "@") { print raw; bad = 1; continue }
+          p = substr(raw, 2)
+        } else {
+          p = raw
+          sub(/^@/, "", p)
+        }
         ok = 0
-        if (p !~ /\.\./) {
+        if (p != "" && p !~ /\.\./) {
           if (flag == "debug") { if (under(p, logroot)) ok = 1 }
           else if (flag == "pidfile") { if (under(p, stroot)) ok = 1 }
           else if (under(p, modroot)) ok = 1
@@ -344,6 +358,7 @@ dpi_ttl_due() {
   [ -x "$HELPER_BIN" ] || return 1
   # попытка не чаще раза в час (сеть могла не отвечать)
   try=$(cat "$DPI_TTL_FILE.try" 2>/dev/null)
+  case "$try" in *[!0-9]*) try="" ;; esac
   now=$(date +%s 2>/dev/null)
   : "${now:=0}"
   if [ -n "$try" ]; then
@@ -351,8 +366,9 @@ dpi_ttl_due() {
   fi
   [ -s "$DPI_TTL_FILE" ] || return 0
   read -r n _ _ t < "$DPI_TTL_FILE"
+  case "$t" in ''|*[!0-9]*) t=0 ;; esac
   if [ "$n" != "$net" ]; then return 0; fi
-  if [ $(( now - ${t:-0} )) -ge "$DPI_TTL_EVERY" ]; then return 0; fi
+  if [ $(( now - t )) -ge "$DPI_TTL_EVERY" ]; then return 0; fi
   return 1
 }
 ttl_inject() {
@@ -362,7 +378,7 @@ ttl_inject() {
     cat
     return
   fi
-  sed "s/$DPI_TTL_VARIANT/$(printf '%s' "$DPI_TTL_VARIANT" | sed "s/ip_ttl=2:ip6_ttl=2/ip_ttl=$t:ip6_ttl=$t/")/"
+  sed "s/$DPI_TTL_VARIANT/$(printf '%s' "$DPI_TTL_VARIANT" | sed "s/ip_ttl=2:ip6_ttl=2/ip_ttl=$t:ip6_ttl=$t/g")/g"
 }
 
 stat_inject() {
@@ -435,8 +451,12 @@ _startup_args() {
   extra=$(norm_args "$NFQWS_EXTRA_ARGS")
   custom=$(norm_args "$NFQWS_ARGS_CUSTOM")
   ipset=""
-  if [ -n "$NFQWS_ARGS_IPSET" ] && [ "$(list_count "$LISTS_DIR/ipset.list")" -gt 0 ]; then
-    ipset=$(norm_args "$NFQWS_ARGS_IPSET")
+  if [ -n "$NFQWS_ARGS_IPSET" ]; then
+    if [ "$(list_count "$LISTS_DIR/ipset.list")" -gt 0 ]; then
+      ipset=$(norm_args "$NFQWS_ARGS_IPSET")
+    elif [ "${NFQWS_VALIDATE_ALL:-0}" = "1" ] && [ -f "$LISTS_DIR/ipset.list" ]; then
+      ipset=$(norm_args "$NFQWS_ARGS_IPSET")
+    fi
   fi
 
   local args="--user=$NFQWS_USER --qnum=$NFQUEUE_NUM"
@@ -514,7 +534,7 @@ validate_conf_file() { # <conf_file> [args_out_file]
     set_defaults
     err=$(validate_args_conf) || { echo "$err"; exit 1; }
     local args
-    args=$(_startup_args)
+    args=$(NFQWS_VALIDATE_ALL=1 _startup_args)
     dry_run_check "$args" || exit 1
     if [ -n "$args_out" ]; then
       printf '%s\n' "$args" > "$args_out" 2>/dev/null || true
@@ -833,12 +853,19 @@ strip_opts() { # <space-separated names>  stdin -> stdout
 # rewritten, unsupported options stripped. A missing key stays empty, not
 # inherited. Idempotent.
 normalize_import() { # <import file> -> stdout
-  local src="$1" clean="$STATE_DIR/import_norm.$$"
+  local src="$1"
+  local clean="$STATE_DIR/import_norm.$$.$(rand_hex)"
   [ -f "$src" ] || return 1
   tr -d '\r' < "$src" | rewrite_keenetic_paths refs > "$clean"
   local bad
   bad=$(unsupported_opts "$clean" | tr '\n' ' ')
-  if [ -n "$bad" ]; then strip_opts "$bad" < "$clean" > "$clean.s" && mv -f "$clean.s" "$clean"; fi
+  if [ -n "$bad" ]; then
+    if strip_opts "$bad" < "$clean" > "$clean.s"; then
+      mv -f "$clean.s" "$clean" || rm -f "$clean.s"
+    else
+      rm -f "$clean.s"
+    fi
+  fi
   awk -v skeys=" $STRATEGY_KEYS " -v tpl="$MODDIR/defaults/nfqws2.conf" '
     function quotes(str,   t) { t = str; return gsub(/"/, "", t) }
     function keyof(line) { return match(line, /^[A-Za-z_][A-Za-z0-9_]*=/) ? substr(line, 1, RLENGTH - 1) : "" }

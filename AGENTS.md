@@ -13,11 +13,12 @@ This document defines the architecture, invariants, development workflows, and c
 
 ```
 nfqws2-android/
-├── bin/                    # Precompiled runtime binaries (nfqws2 daemon, pkglist.jar) & ctl CLI
+├── bin/                    # Control CLI (nfqws2-ctl); CI/install adds nfqws2 daemon and pkglist.jar
 ├── binaries/               # Architecture-specific binaries (android-arm, arm64, x86, x86_64)
 ├── blobs/                  # Binary fake payload packets (QUIC Initial, TLS ClientHello, HTTP)
 ├── defaults/               # Default fallback configs, strategy definitions, and list templates
-├── lib/                    # Shared shell library: common.sh (aggregator) + core/conf/fw/bench/net/probe/system.sh
+├── java/                   # Inline Java source for pkglist helper (compiled to bin/pkglist.jar in CI)
+├── lib/                    # Shared shell library (common.sh + core/conf/fw/bench/net/probe/system.sh) and ctl/ modules
 ├── lists/                  # Active domain and IP target/exclusion lists
 ├── lua/                    # Lua desync engine scripts (zapret-auto.lua, zapret-lib.lua, etc.)
 ├── strategies/             # Strategy configuration files (*.conf) and meta.tsv
@@ -36,7 +37,7 @@ nfqws2-android/
 - **Core Daemon (`bin/nfqws2`)**: Native C binary compiled with LuaJIT and libnetfilter_queue support. Intercepts packets matching iptables rules and applies packet fragmentation, fake payloads, out-of-order sequencing, and SNI desynchronization.
 - **Service Controller (`service.sh`)**: Manages the lifecycle of `nfqws2`, applies iptables rules, monitors VPN interfaces, controls watchdog processes (`smartkill`, `wlwatch`, `watchdog`, `netwatch`), and performs automated traffic rollback if a restart fails.
 - **Library (`lib/`)**: POSIX shell library split by domain — `common.sh` is the aggregator every script sources, and the implementation lives in `core.sh` (paths, constants, logging, file/pid helpers), `conf.sh` (config validation, argument assembly, strategies, imports), `fw.sh` (netfilter wrappers, chains, rules, firewall lifecycle), `bench.sh` (parallel strategy bench slots and cleanup), `net.sh` (interfaces, VPN pause, Wi-Fi, network identity), `probe.sh` (health/whitelist/CDN diagnostics) and `system.sh` (sysctl, cgroup/CPU, wakelocks, stealth). 340+ functions; firewall rule manipulation, process management, config parsing, state persistence, interface detection and lock synchronization.
-- **Control Interface (`bin/nfqws2-ctl`)**: The primary CLI entry point for both interactive terminal use and the WebUI. Exposes commands for service control, strategy selection, app filtering, diagnostics, configuration linting, and JSON status reporting.
+- **Control Interface (`bin/nfqws2-ctl` + `lib/ctl/`)**: The primary CLI entry point for both interactive terminal use and the WebUI. `bin/nfqws2-ctl` dispatches commands and sources `lib/ctl/*.sh` by domain (`core.sh`, `conf.sh`, `catalog.sh`, `status.sh`, `lint.sh`, `logs.sh`, `probe.sh`, `smart.sh`, `bench.sh`) for service control, strategy selection, app filtering, diagnostics, configuration linting, parallel benchmarking, and JSON status reporting.
 - **WebUI (`webroot/`)**: Responsive, lightweight Material 3 web application running inside root manager WebUI containers (KernelSU/APatch) or via local HTTP daemon. Interacts with the backend solely via `nfqws2-ctl`.
 
 ---
@@ -55,12 +56,12 @@ sh tests/module/test_ctl.sh  # Run a single module test suite (e.g. test_ctl, te
 ```
 
 ### Test Harness Rules & Execution Model
-1. **Multi-Shell Compatibility**: Tests run under both `dash` and `bash` (`NFQWS_TEST_SHELLS`). `lib/*.sh` must parse and execute cleanly in both environments.
+1. **Multi-Shell Compatibility**: Tests run under both `dash` and `bash` (`NFQWS_TEST_SHELLS`). `lib/*.sh`, `lib/ctl/*.sh`, and `bin/nfqws2-ctl` must parse and execute cleanly in both environments.
 2. **Parallel Suite Execution**: Suites run in parallel up to `JOBS` (defaults to CPU core count up to 8). On Windows / Git Bash, process spawn overhead is high (~0.3s per spawn). To run tests sequentially, set `NFQWS_TEST_JOBS=1`.
 3. **Headless Browser Suites**: Browser suites (`webui: rendered geometry`, `webui: memory & leak audit`, etc.) require Node.js and Playwright. The environment variable `NODE_PATH` must point to `node_modules` containing `playwright`, otherwise browser suites are automatically skipped (`SKIP`).
 4. **Sandboxed Mocking**: `tests/lib/harness.sh` creates an isolated clone of the repository in `/tmp/nfqws2-test.XXXXXX` and injects high-fidelity mocks for `iptables`, `iptables-restore`, `iptables-save`, `nfqws2`, `curl`, `getprop`, `pm`, `sysctl`, `settings`, and `rm`.
 5. **Stateful Firewall Mocking**: Mock iptables rules are stored in real state files in `MOCK_IPT_STORE`. Draining loops such as `while iptables -D ...; do :; done` rely on actual rules being removed on each iteration until empty. Mocks must never be simplified to a static "always return 0".
-6. **No Local Binary Builds Required**: The `bin/nfqws2` binary is compiled exclusively via GitHub Actions CI (`.github/scripts/build-android-binaries.sh`). Changes to shell scripts, Lua scripts, configs, and the WebUI do not require a local C/C++ compiler.
+6. **No Local Binary Builds Required**: The `bin/nfqws2` binary (`.github/scripts/build-android-binaries.sh`) and `bin/pkglist.jar` helper (`.github/scripts/build-pkglist.sh` from `java/pkglist/`) are compiled exclusively via GitHub Actions CI. Changes to shell scripts, Lua scripts, configs, and the WebUI do not require a local C/C++ compiler or Android SDK.
 
 ---
 
@@ -84,7 +85,7 @@ local pidf="/data/run/nfqws2.$i.pid"
 #### 2. Single-Read Buffer Collapsing in `/proc/sys/*`
 Linux `/proc/sys/*` synthetic files yield their full contents in a single `read()` syscall. `mksh` built-in `read` reads character-by-character; when it issues a second read, the kernel returns EOF (`0 bytes`), causing values to truncate to the first byte.
 - **Rule**: Never use `read -r var < /proc/sys/...` in Android shell scripts.
-- **Solution**: Parse `/proc/sys/*` via `cat`, `awk`, or `tr` (see `sysctl_apply` in `lib/system.sh` and `bench_port_base` in `bin/nfqws2-ctl`).
+- **Solution**: Parse `/proc/sys/*` via `cat`, `awk`, or `tr` (see `sysctl_apply` in `lib/system.sh` and `bench_port_base` in `lib/ctl/bench.sh`).
 
 #### 3. Standard `awk` Constraints on Android
 Android ships with a minimal `awk` (typically Toybox / Toolbox or BusyBox awk), not GNU `gawk`:

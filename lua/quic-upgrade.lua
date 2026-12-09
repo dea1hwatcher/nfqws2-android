@@ -7,7 +7,7 @@ function quic_upgrade(ctx, desync)
     end
 
     local payload = desync.dis.payload
-    if #payload < 7 or payload:sub(2, 5) ~= quic_v1 then
+    if #payload < 7 or bitand(payload:byte(1) or 0, 0xF0) ~= 0xC0 or payload:sub(2, 5) ~= quic_v1 then
         return
     end
 
@@ -23,5 +23,6 @@ function quic_upgrade(ctx, desync)
     end
 
     local header = quic_v2_long_header .. payload:sub(6, header_end)
-    rawsend_payload_segmented(desync, header .. string.rep("\0", 1200 - #header))
+    local opts = (type(desync_opts) == "function") and desync_opts(desync) or nil
+    rawsend_payload_segmented(desync, header .. string.rep("\0", 1200 - #header), nil, opts)
 end

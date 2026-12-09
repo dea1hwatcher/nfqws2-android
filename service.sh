@@ -310,11 +310,11 @@ replace_restore_snapshot() {
 }
 
 _wait_nfqws_queue_bound() {
-  [ -n "$MOCKBIN" ] && return 0
-  [ -r /proc/net/netfilter/nfnetlink_queue ] || return 0
+  local qf="${PROC_NET_ROOT:-/proc/net}/netfilter/nfnetlink_queue"
+  [ -r "$qf" ] || return 0
   local _qw=0
   while [ "$_qw" -lt 10 ]; do
-    if awk -v q="$NFQUEUE_NUM" '$1 == q { f = 1 } END { exit !f }' /proc/net/netfilter/nfnetlink_queue 2>/dev/null; then
+    if awk -v q="$NFQUEUE_NUM" '$1 == q { f = 1 } END { exit !f }' "$qf" 2>/dev/null; then
       return 0
     fi
     sleep 0.05
@@ -373,7 +373,7 @@ replace_daemon() {
     # Remember whether the *old* configuration passed traffic: only with a working
     # baseline can a failing probe after the restart be blamed on the new one.
     local base_ok=0
-    if health_probe; then base_ok=1; fi
+    if [ "${SVC_NO_ROLLBACK:-0}" != "1" ] && health_probe; then base_ok=1; fi
 
     # The kernel allows one listener per NFQUEUE number: a second BIND answers
     # -EBUSY, so a new daemon cannot run next to the old one. Stop first: a short
@@ -404,10 +404,12 @@ replace_daemon() {
     SVC_DEFER_SNAPSHOT="$caller_defer"
     SVC_LOCK_HELD="$caller_lock"
     if [ "$start_rc" -ne 0 ]; then
-      # the new configuration cannot come up: put the last working one back so
-      # the phone is not left without a bypass until someone notices
-      log_msg "replace: restart failed — restoring the last working snapshot"
-      replace_restore_snapshot
+      if [ "${SVC_NO_ROLLBACK:-0}" != "1" ]; then
+        # the new configuration cannot come up: put the last working one back so
+        # the phone is not left without a bypass until someone notices
+        log_msg "replace: restart failed — restoring the last working snapshot"
+        replace_restore_snapshot
+      fi
       return 1
     fi
 
@@ -642,7 +644,15 @@ smartkill() {
   while :; do
     sleep 3
     # спячка: обрывать почти нечего и учиться незачем — реже, без обучения
-    if dev_idle; then sleep 12; fi
+    if dev_idle; then
+      local _si=0
+      while dev_idle && [ "$_si" -lt 4 ]; do
+        sleep 3
+        conf_refresh
+        if ! is_running || ! smart_active; then break 2; fi
+        _si=$((_si + 1))
+      done
+    fi
     conf_refresh
     if ! is_running || ! smart_active; then break; fi
     read -r up _ < /proc/uptime; up=${up%.*}
@@ -693,7 +703,6 @@ smartkill() {
       flush=0
     fi
   done
-  smartkill_chain del
   smartkill_exit
 }
 smartkill_exit() {
@@ -1234,7 +1243,7 @@ case "$1" in
       ret=0
       replace_daemon || ret=$?
       # Preserve healthy daemon if replace_daemon rolled back to working snapshot
-      if [ "$ret" -ne 0 ] && ! is_running; then
+      if [ "$ret" -ne 0 ] && [ "${SVC_NO_ROLLBACK:-0}" != "1" ] && ! is_running; then
         stop; start || ret=$?
       fi
       (exit "$ret")
