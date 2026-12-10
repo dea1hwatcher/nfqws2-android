@@ -2,25 +2,11 @@
 
 RU
 
-- Проверка DNS: эталон берётся из ответов самого прогона, резолверы проверяются параллельно — тест укладывается в отведённое время
-- DoT (порт 853) проверяется с настоящей цепочкой сертификатов: перехват виден как «MITM», а не как «блок», отсутствие корневых сертификатов в системе больше не выдаётся за блокировку
-- Подмена DNS определяется по чужому IP в ответе, а не только по виду ответа
-- TCP 16–20 КБ: показывается килобайт, на котором оборвалась сессия, и отдельно отличаются сбой TLS и недоступность
-- Новая вкладка «Telegram»: проверка дата-центров DC1–DC5 и скорости медиа
-- Новый тест «Белый SNI»: для заблокированного оператора подбирается имя, которое фильтр пропускает
-- Редирект на чужой сайт считается признаком заглушки, а не успешным ответом
-- У каждой вкладки свой лимит времени, поэтому обход не обрывается на середине
+- Улучшена проверка DNS
 
 EN
 
-- DNS check: the reference answer is measured by the run itself and resolvers are probed in parallel, so the test fits its time budget
-- DoT (port 853) is verified against the real certificate chain: interception shows as MITM rather than a block, and a missing system trust store is no longer reported as blocking
-- DNS substitution is detected by a foreign IP in the answer, not by the shape of the answer alone
-- TCP 16–20 KB: the kilobyte where the session died is reported, with a TLS failure kept apart from an unreachable host
-- New Telegram tab: DC1–DC5 checks and media speed
-- New "White SNI" test: for a blocked operator it finds a name the filter lets through
-- A redirect to another site counts as a stub, not as a successful answer
-- Each tab has its own time budget, so a sweep is no longer cut short
+- Improved DNS check
 
 ### Изменения в v3.3.1:
 
