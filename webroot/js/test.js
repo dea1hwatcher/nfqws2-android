@@ -12,6 +12,7 @@ const PROBE_REASON = {
   drop: 'Тихий сброс (Drop)',
   timeout: 'Нет ответа (Timeout)',
   isp_redir: 'Заглушка провайдера (RKN)',
+  foreign_redir: 'Редирект на чужой сайт',
   ws_blocked: 'WebSocket Gateway заблокирован (ТСПУ)',
   not_http: 'Некорректный ответ HTTP',
   tls_block: 'Блокировка протокола TLS',
@@ -54,6 +55,21 @@ let netInfoData = null;
 let webResults = {};
 let tcp16Results = {};
 let dnsResults = {};
+let tgResults = {};
+/* White-SNI search: one row per operator, plus the denominator {total, blocked,
+   ok}. `blocked` is what makes "не найдено" mean something — without it an empty
+   list reads the same as a network where nothing was blocked. */
+let wlResults = {};
+let wlSum = null;
+/* {measured, n} — the truth the DNS answers were judged against. `measured:
+   false` means no encrypted resolver answered, so a plain stub answer cannot be
+   told apart from the real one; the verdict card has to say so instead of
+   reporting a clean DNS. */
+let dnsTruth = null;
+/* Which probe binary the last run found: curl, wget or none. Without curl the
+   module can still measure HTTP and TLS, but DoH, DoT, substitution, TCP16 and
+   QUIC all need it — the empty sections have to be explained, not just empty. */
+let probeTool = '';
 let lastRecommendation = null;
 let quicStatusResult = null;
 let tlsDiffResult = null;
@@ -185,7 +201,9 @@ const TEST_TABS = [
   ['web', 'Сайты'],
   ['ru', 'RU-сайты'],
   ['tcp16', 'TCP 16K'],
-  ['dns', 'DNS']
+  ['whitelist', 'Белый SNI'],
+  ['dns', 'DNS'],
+  ['tg', 'Telegram']
 ];
 
 function openTestTabMenu(anchor){
@@ -226,11 +244,19 @@ function selectTestTab(tab){
 
   const showWeb = currentTestTab === 'all' || currentTestTab === 'web' || currentTestTab === 'ru';
   const showTcp = currentTestTab === 'all' || currentTestTab === 'tcp16';
+  /* The white-SNI search is the one section that is not part of "all": it runs
+     until it finds a name or exhausts the pool, so it would dominate a sweep.
+     Its section is therefore tied to its own tab alone — visible and empty
+     everywhere else would read as a broken run. */
+  const showWl = currentTestTab === 'whitelist';
   const showDns = currentTestTab === 'all' || currentTestTab === 'dns';
+  const showTg = currentTestTab === 'all' || currentTestTab === 'tg';
 
   if($('test-sec-web')) $('test-sec-web').hidden = !showWeb;
   if($('test-sec-tcp16')) $('test-sec-tcp16').hidden = !showTcp;
+  if($('test-sec-wl')) $('test-sec-wl').hidden = !showWl;
   if($('test-sec-dns')) $('test-sec-dns').hidden = !showDns;
+  if($('test-sec-tg')) $('test-sec-tg').hidden = !showTg;
   /* The verdict card belongs to the tab: the DNS tab must not keep showing a
      strategy autoselection left over from another one. */
   if(typeof renderRecommendation === 'function') renderRecommendation();
@@ -280,6 +306,8 @@ function renderTestWarn(){
             ? t('Служба на паузе из-за белых списков оператора: проверяется прямое соединение, без обхода.')
             : t('Служба на паузе в домашней Wi‑Fi: проверяется прямое соединение, без обхода.')))
     : t('Служба остановлена: проверяется прямое соединение, без обхода.'));
+  if(probeTool === 'wget') w += banner('', 'warn',
+    t('curl не найден: DoH, DoT, подмена по чужому IP, TCP16 и QUIC не измеряются — проверяются только HTTP и TLS.'));
   setHTML('test-warn', w, false);
 }
 
@@ -324,16 +352,105 @@ function finishTestRow(i, res){
 function renderTcp16Row(i, provider, ip, port, status, detail){
   const isClean = status === 'clean';
   const isDetected = status === 'detected';
-  const stClass = isClean ? 'ok' : (isDetected ? 'bad' : 'info');
+  const isEarly = status === 'early';
+  const isTls = status === 'tls';
+  const stClass = isClean ? 'ok' : (isDetected ? 'bad' : ((isEarly || isTls) ? 'warn' : 'info'));
   const icName = isClean ? 'check' : (isDetected ? 'warn' : 'close');
-  const trailText = isClean ? `${detail || 'OK'}` : (isDetected ? t('Блок @ {0}', detail) : t('Недоступен'));
+  /* `early` is a session that died before the window — its own reason, not a
+     volume filter; `tls` is a handshake failure, which is not "unreachable"
+     either: the host answered, just not with a certificate we accept. */
+  const trailText = isClean ? `${detail || 'OK'}`
+    : (isDetected ? t('Блок @ {0}', detail)
+    : (isEarly ? t('Обрыв @ {0}', detail)
+    : (isTls ? t('TLS-сбой') : t('Недоступен'))));
+  const secondary = isClean ? t('Чисто, передача данных стабильна')
+    : (isDetected ? t('Обрыв сессии ТСПУ после {0}', detail)
+    : (isEarly ? t('Сессия оборвалась до окна 16–20 КБ')
+    : (isTls ? t('Хост ответил, но рукопожатие не прошло')
+    : t('Хост недоступен'))));
   return '<div class="list-item two-line" id="tcprow' + i + '">' +
     '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
     '<span class="li-text">' +
       '<span class="li-primary truncate">' + esc(provider.replace(/_/g, ' ')) + ' <span class="muted li-mono">(' + esc(ip) + ')</span></span>' +
-      '<span class="li-secondary">' + esc(isClean ? t('Чисто, передача данных стабильна') : (isDetected ? t('Обрыв сессии ТСПУ после {0}', detail) : t('Хост недоступен'))) + '</span>' +
+      '<span class="li-secondary">' + esc(secondary) + '</span>' +
     '</span>' +
     '<span class="li-trail ' + (isDetected ? 't-label-medium bad' : 'li-value') + '">' + esc(trailText) + '</span>' +
+  '</div>';
+}
+
+/* Test 4 is a search, not a sweep, so the row reports what the search ended
+   with: a name that passes the filter, a filter that does not look at the name
+   at all, a pool that ran out, or an operator that started dropping our
+   connections. Those four must never collapse into one "нет". */
+function renderWlRow(i, as, provider, ip, status, detail){
+  const isClean = status === 'clean';
+  const isFound = status === 'found';
+  const isBanned = status === 'banned';
+  const isVolume = status === 'volume';
+  const good = isClean || isFound;
+  const stClass = good ? 'ok' : ((isBanned || isVolume) ? 'warn' : 'bad');
+  const icName = good ? 'check' : ((isBanned || isVolume) ? 'warn' : 'close');
+  const secondary = isClean ? t('Все цели оператора прошли ({0})', detail || '0')
+    : (isFound ? t('Фильтр пропускает: {0}', detail || '')
+    : (isVolume ? t('Фильтр режет по объёму — имя не поможет, нужна сегментация')
+    : (isBanned ? t('Все попытки упали до рукопожатия — перебор остановлен')
+    : t('Перебрано {0} имён без успеха', detail || '0'))));
+  const trail = isFound ? t('Найдено') : (isClean ? t('Чисто')
+    : (isVolume ? t('Объём') : (isBanned ? t('Бан') : t('Нет'))));
+  const sub = (provider && provider !== '-')
+    ? provider.replace(/_/g, ' ') + ((ip && ip !== '-') ? ' · ' + ip : '')
+    : '';
+  return '<div class="list-item two-line" id="wlrow' + i + '">' +
+    '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
+    '<span class="li-text">' +
+      '<span class="li-primary truncate">' + esc(as) + (sub ? ' <span class="muted li-mono">(' + esc(sub) + ')</span>' : '') + '</span>' +
+      '<span class="li-secondary">' + esc(secondary) + '</span>' +
+    '</span>' +
+    '<span class="li-trail li-value">' + esc(trail) + '</span>' +
+  '</div>';
+}
+
+/* The denominator: "из 14 операторов заблокировано 2, имя найдено для 1".
+   Without it an empty list is indistinguishable from an unmeasured run. */
+function renderWlSummary(){
+  const el = $('test-wl-sum');
+  if(!el) return;
+  if(!wlSum){ el.hidden = true; el.innerHTML = ''; return; }
+  const { total, blocked, ok } = wlSum;
+  let text;
+  if(total === 0) text = t('Целей для проверки не нашлось');
+  else if(blocked === 0) text = t('Из {0} операторов не заблокирован ни один', total);
+  else text = t('Заблокировано {0} из {1}; имя подошло для {2}', blocked, total, ok);
+  el.innerHTML = '<div class="list-item"><span class="li-icon plain">' +
+    '<svg aria-hidden="true" class="icon s24"><use href="#i-shield"/></svg></span>' +
+    '<span class="li-text"><span class="li-primary">' + esc(text) + '</span></span></div>';
+  el.hidden = false;
+}
+
+/* Telegram is the one service whose blocking is measured per data centre: a
+   blocked DC and a blocked IP of a working DC look the same from a browser, so
+   the row names the DC and the address it answered from. */
+function renderTgRow(i, name, ip, status, detail){
+  const isOk = status === 'ok';
+  const ms = isOk ? (parseInt(detail, 10) || 0) : 0;
+  return '<div class="list-item two-line" id="tgrow' + i + '">' +
+    '<span class="status ' + (isOk ? 'ok' : 'bad') + '">' + icon(isOk ? 'check' : 'close', 's16') + '</span>' +
+    '<span class="li-text">' +
+      '<span class="li-primary truncate">' + esc(name) + ' <span class="muted li-mono">(' + esc(ip) + ')</span></span>' +
+      '<span class="li-secondary">' + esc(isOk ? t('Дата-центр отвечает') : t('Нет ответа за 5 с')) + '</span>' +
+    '</span>' +
+    '<span class="li-trail li-value">' + esc(isOk ? ms + ' ms' : '—') + '</span>' +
+  '</div>';
+}
+
+function renderTgMediaRow(status, speed){
+  const isOk = status === 'ok';
+  const isSkip = status === 'skip';
+  const stClass = isOk ? 'ok' : (isSkip ? 'info' : 'bad');
+  return '<div class="list-item" id="tgmedia">' +
+    '<span class="status ' + stClass + '">' + icon(isOk ? 'check' : (isSkip ? 'info' : 'close'), 's16') + '</span>' +
+    '<span class="li-text"><span class="li-primary">' + esc(t('Скорость медиа Telegram')) + '</span></span>' +
+    '<span class="li-trail li-value">' + esc(isSkip ? '—' : (isOk ? speed : t('Недоступно'))) + '</span>' +
   '</div>';
 }
 
@@ -346,10 +463,15 @@ const DNS_SUBSTITUTED = ['stub', 'nxdomain', 'empty'];
 function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail){
   const isSubst = DNS_SUBSTITUTED.indexOf(subst) >= 0;
   const isWarn = !isSubst && (udp === 'fail' || subst === 'timeout' || subst === 'filtered' ||
-    doh === 'fail' || dot === 'fail');
+    doh === 'fail' || dot === 'fail' || dot === 'mitm');
   const stClass = isSubst ? 'bad' : (isWarn ? 'warn' : 'ok');
   const icName = isSubst ? 'warn' : (isWarn ? 'close' : 'check');
-  const proto = (v, label) => (v && v !== 'none') ? [label + ': ' + (v === 'ok' ? 'OK' : t('Блок'))] : [];
+  /* `mitm` is a foreign certificate on 853, `no_ca` is a missing local trust
+     store — the first is interference, the second is our own blind spot, and
+     neither is the plain block that `fail` means. */
+  const protoText = v => v === 'ok' ? 'OK'
+    : (v === 'mitm' ? t('MITM') : (v === 'no_ca' ? t('Нет CA') : t('Блок')));
+  const proto = (v, label) => (v && v !== 'none') ? [label + ': ' + protoText(v)] : [];
   let sub = ['UDP: ' + (udp === 'ok' ? 'OK' : (udp === 'fail' ? t('Блок') : '—'))]
     .concat(proto(doh, 'DoH'), proto(dot, 'DoT')).join(' · ');
   if(isSubst || subst === 'filtered' || subst === 'timeout') sub += ' · ' + t('Подмена: {0}', detail);
@@ -376,11 +498,14 @@ function startBenchFromRec(){
 }
 
 function resetTestResults(){
-  ['tr', 'test-tcp16-list', 'test-dns-list'].forEach(id => {
+  ['tr', 'test-tcp16-list', 'test-wl-list', 'test-dns-list', 'test-tg-list'].forEach(id => {
     const el = $(id);
     if(el){ el.innerHTML = ''; el._html = ''; }
   });
-  webResults = {}; tcp16Results = {}; dnsResults = {}; lastRecommendation = null;
+  /* The summary is a list of its own and stays hidden until a run fills it, so
+     clearing its markup is not enough — a stale total would outlive the rows. */
+  if($('test-wl-sum')){ $('test-wl-sum').innerHTML = ''; $('test-wl-sum').hidden = true; }
+  webResults = {}; tcp16Results = {}; wlResults = {}; wlSum = null; dnsResults = {}; tgResults = {}; lastRecommendation = null; dnsTruth = null; probeTool = '';
   quicStatusResult = null; tlsDiffResult = null; discoveredGoogleVideoCdn = null; discoveredGoogleVideoOrigin = null;
   const recEl = $('test-recommendation');
   if(recEl){ recEl.hidden = true; recEl.innerHTML = ''; }
@@ -478,6 +603,10 @@ async function runTest(){
     const p = l.split('\t');
     if(p[0] === 'tool') {
       tool = p[1];
+      if(probeTool !== p[1]){
+        probeTool = p[1] || '';
+        renderTestWarn();
+      }
     } else if(p[0] === 'H') {
       hosts[+p[1]] = p[2];
       webResults[p[1]] = {host: p[2], list: []};
@@ -508,6 +637,27 @@ async function runTest(){
       const rowHtml = renderTcp16Row(idx, provider, ip, port, st, detail);
       if(existing) existing.outerHTML = rowHtml;
       else if($('test-tcp16-list')) $('test-tcp16-list').insertAdjacentHTML('beforeend', rowHtml);
+    } else if(p[0] === 'WL_SUM') {
+      wlSum = { total: +p[1] || 0, blocked: +p[2] || 0, ok: +p[3] || 0 };
+      renderWlSummary();
+    } else if(p[0] === 'WL') {
+      const idx = p[1], as = p[2], provider = p[3], ip = p[4], st = p[5], detail = p[6];
+      wlResults[idx] = {as, provider, ip, status: st, detail};
+      const existing = $('wlrow' + idx);
+      const rowHtml = renderWlRow(idx, as, provider, ip, st, detail);
+      if(existing) existing.outerHTML = rowHtml;
+      else if($('test-wl-list')) $('test-wl-list').insertAdjacentHTML('beforeend', rowHtml);
+    } else if(p[0] === 'TG') {
+      const idx = p[1], name = p[2], ip = p[3], st = p[4], detail = p[5];
+      tgResults[idx] = {name, ip, status: st, detail};
+      const existing = $('tgrow' + idx);
+      const rowHtml = renderTgRow(idx, name, ip, st, detail);
+      if(existing) existing.outerHTML = rowHtml;
+      else if($('test-tg-list')) $('test-tg-list').insertAdjacentHTML('beforeend', rowHtml);
+    } else if(p[0] === 'TG_MEDIA') {
+      if($('test-tg-list')) $('test-tg-list').insertAdjacentHTML('beforeend', renderTgMediaRow(p[1], p[2]));
+    } else if(p[0] === 'DNS_TRUTH') {
+      dnsTruth = { measured: p[1] === 'measured', n: +p[2] || 0 };
     } else if(p[0] === 'DNS') {
       const idx = p[1], name = p[2], ip = p[3], udp = p[4], doh = p[5], dot = p[6], subst = p[7], detail = p[8];
       dnsResults[idx] = {name, ip, udp, doh, dot, subst, detail};
@@ -537,9 +687,16 @@ async function runTest(){
 
     const args = ['probe-dpi', currentTestTab];
     if(targetDomain) args.push(targetDomain);
-    /* The DNS tab probes every resolver over UDP, DoH and DoT, so it needs a
-       longer budget than the web/tcp16 sweeps. */
-    const budget = currentTestTab === 'dns' ? 300000 : 180000;
+    /* Budgets follow the number of targets each tab sweeps, not one number for
+       all: the DNS tab probes 44 resolvers over three transports, TCP16 walks
+       110 targets on two connections each, and "all" is the sum of them. The
+       old flat 180 s cut the TCP16 sweep short on every run. The white-SNI tab
+       pays for the baseline twice over — a handshake and a 20 KB request per
+       target — and then for the search, which only runs where something is
+       blocked. */
+    const budget = currentTestTab === 'all' ? 480000
+      : (currentTestTab === 'whitelist' ? 420000
+      : ((currentTestTab === 'web' || currentTestTab === 'ru') ? 240000 : 300000));
     const r = await ctlx(args, budget, onLine);
     if(!testCancelled && runToken === testRunToken){
       if(tool === 'none' || (r.code && !hosts.length && (currentTestTab === 'web' || targetDomain))) {
@@ -557,7 +714,7 @@ async function runTest(){
     if(typeof setProgress === 'function') setProgress(null);
     testRunning = false;
     if(testCancelled){
-      document.querySelectorAll('#tr .list-item, #test-tcp16-list .list-item, #test-dns-list .list-item').forEach(el => {
+      document.querySelectorAll('#tr .list-item, #test-tcp16-list .list-item, #test-dns-list .list-item, #test-tg-list .list-item').forEach(el => {
         if(el.querySelector('.spinner')){
           const liSec = el.querySelector('.li-secondary');
           if(liSec) liSec.textContent = t('Прервано');
@@ -677,11 +834,13 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
   let dnsHijacked = 0;
   let dnsUdpBlocked = 0;
   let dnsDotBlocked = 0;
+  let dnsDotMitm = 0;
   dnsKeys.forEach(k => {
     const r = dnsRes[k];
     if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) dnsHijacked++;
     if(r.udp === 'fail') dnsUdpBlocked++;
     if(r.dot === 'fail') dnsDotBlocked++;
+    if(r.dot === 'mitm') dnsDotMitm++;
   });
 
   const tlsVerdicts = Object.values(tlsObj).map(x => x && x.verdict).filter(Boolean);
@@ -748,6 +907,8 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
     dnsWarning = t('Внимание: ответы DNS подменяются ({0} серверов). Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsHijacked);
   } else if(dnsUdpBlocked > 0){
     dnsWarning = t('Внимание: DNS по UDP не отвечает ({0} серверов) — провайдер блокирует запросы. Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsUdpBlocked);
+  } else if(dnsDotMitm > 0){
+    dnsWarning = t('Внимание: DoT-соединение перехватывается ({0} серверов) — на порту 853 предъявлен чужой сертификат.', dnsDotMitm);
   } else if(dnsDotBlocked > 0){
     dnsWarning = t('Внимание: DoT (порт 853) блокируется ({0} серверов) — шифрованный DNS по TLS недоступен.', dnsDotBlocked);
   }
@@ -769,12 +930,13 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
    strategy autoselection at all. */
 function renderDnsVerdict(el){
   const rows = Object.keys(dnsResults).map(k => dnsResults[k]);
-  let subst = 0, udp = 0, dot = 0, filtered = 0, doh = 0;
+  let subst = 0, udp = 0, dot = 0, filtered = 0, doh = 0, mitm = 0;
   rows.forEach(r => {
     if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) subst++;
     if(r.subst === 'filtered') filtered++;
     if(r.udp === 'fail') udp++;
     if(r.dot === 'fail') dot++;
+    if(r.dot === 'mitm') mitm++;
     if(r.doh === 'fail') doh++;
   });
   const total = rows.length;
@@ -787,6 +949,10 @@ function renderDnsVerdict(el){
     cls = 'warn';
     title = t('DNS отвечает с ограничениями');
     reason = t('{0} серверов недоступны по UDP, {1} — по DoH. Подмены ответов не обнаружено, но часть резолверов сеть не пропускает.', udp, doh);
+  } else if(mitm > 0){
+    cls = 'err';
+    title = t('DoT перехватывается');
+    reason = t('{0} серверов предъявили на порту 853 чужой сертификат: соединение расшифровывается по пути. Смените резолвер или перейдите на DoH.', mitm);
   } else if(dot > 0){
     cls = 'warn';
     title = t('DoT блокируется');
@@ -804,6 +970,58 @@ function renderDnsVerdict(el){
     html += '<div class="helper mt-sm">' + icon('info', 's16') + ' ' +
       esc(t('{0} серверов фильтруют по закону (НСДИ, MSK-IX) — это не перехват провайдера.', filtered)) + '</div>';
   }
+  /* Without a measured truth only the shape of an answer can be judged, never
+     the address in it, so a clean result here is weaker than it looks. */
+  if(dnsTruth && !dnsTruth.measured){
+    html += '<div class="helper warn mt-sm">' + icon('warn', 's16') + ' ' +
+      esc(t('Эталон не измерен: шифрованные резолверы не ответили, поэтому подмена по чужому IP не проверялась. Запустите проверку при выключенном обходе.')) + '</div>';
+  }
+  if(cls !== 'ok'){
+    html += '<div class="helper ' + (cls === 'err' ? 'err' : 'warn') + ' mt-sm">' + icon('warn', 's16') + ' ' + esc(title) + '</div>';
+  }
+  el.innerHTML = html;
+  updateAddHostsBtn();
+}
+
+/* Test 4 answers one question — which name survives the filter on a blocked
+   operator — so the verdict is the answer, not a strategy. Autoselection stays
+   off here for the same reason it is off in the DNS tab: a found name is an
+   input to a strategy, not a strategy. */
+function renderWlVerdict(el){
+  const rows = Object.keys(wlResults).map(k => wlResults[k]);
+  const found = rows.filter(r => r.status === 'found');
+  const banned = rows.filter(r => r.status === 'banned');
+  const volume = rows.filter(r => r.status === 'volume');
+  const blocked = wlSum ? wlSum.blocked : rows.filter(r => r.status !== 'clean').length;
+  let title, reason, cls = 'ok';
+  if(!wlSum){
+    cls = 'warn';
+    title = t('Проверка не завершилась');
+    reason = t('Результатов нет: перебор не дошёл до конца. Запустите проверку ещё раз.');
+  } else if(blocked === 0){
+    title = t('Заблокированных операторов нет');
+    reason = t('Ни одна цель не оборвала передачу и не сбросила рукопожатие, поэтому подбирать белое имя не для чего.');
+  } else if(found.length > 0){
+    title = t('Белое имя найдено');
+    reason = t('Фильтр пропускает эти имена: их можно указать в подделке ClientHello (--dpi-desync-fake-tls). Проверьте выбранное имя в тесте «Сайты».');
+  } else if(volume.length > 0 && volume.length === rows.filter(r => r.status !== 'clean').length){
+    cls = 'warn';
+    title = t('Фильтр по объёму, а не по имени');
+    reason = t('Все блокировки — обрыв передачи после 16–20 КБ. Подбор SNI тут не поможет: нужна сегментация TCP или обход по IP.');
+  } else if(banned.length > 0){
+    cls = 'warn';
+    title = t('Перебор прерван баном');
+    reason = t('{0} операторов перестали принимать соединения — это похоже на блокировку по частоте запросов. Подождите и повторите, начиная с другого оператора.', banned.length);
+  } else {
+    cls = 'warn';
+    title = t('Ни одно имя не прошло');
+    reason = t('Пул кандидатов исчерпан. Добавьте имена в lists/whitelist_sni.list и повторите проверку.');
+  }
+  let html = '<div class="subhead-row mt-0">' +
+    '<span class="subhead plain">' + esc(t('Подбор белого SNI')) + '</span>' +
+    '<span class="pill tonal badge">' + esc(title) + '</span>' +
+  '</div>' +
+  '<div class="t-body-medium">' + esc(reason) + '</div>';
   if(cls !== 'ok'){
     html += '<div class="helper ' + (cls === 'err' ? 'err' : 'warn') + ' mt-sm">' + icon('warn', 's16') + ' ' + esc(title) + '</div>';
   }
@@ -814,6 +1032,17 @@ function renderDnsVerdict(el){
 function renderRecommendation(){
   const el = $('test-recommendation');
   if(!el) return;
+  if(currentTestTab === 'whitelist'){
+    lastRecommendation = null;
+    if(!Object.keys(wlResults).length && !wlSum){
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.hidden = false;
+    renderWlVerdict(el);
+    return;
+  }
   if(currentTestTab === 'dns'){
     lastRecommendation = null;
     if(!Object.keys(dnsResults).length){
@@ -967,7 +1196,7 @@ function copyTestReport(){
     rep += `**${t('Обход')}:** ${netInfoData.status === 'running' ? t('Активен') : t('Остановлен')}, ${t('Стратегия')}: ${netInfoData.strategy || '—'}, DNS: ${netInfoData.dns || '—'}\n\n`;
   }
   const rec = lastRecommendation || analyzeProbeResults(webResults, tcp16Results, dnsResults);
-  if(rec && currentTestTab !== 'dns'){
+  if(rec && currentTestTab !== 'dns' && currentTestTab !== 'whitelist'){
     rep += `#### ${t('Анализ и автоподбор стратегии')}:\n`;
     rep += `- ${t('Вердикт')}: ${rec.title}\n`;
     if(rec.strategy) rep += `- ${t('Рекомендованная стратегия')}: ${rec.strategy}\n`;
@@ -991,6 +1220,18 @@ function copyTestReport(){
       const it = tcp16Results[k];
       rep += `- ${it.provider} (${it.ip}): ${it.status === 'clean' ? 'OK (' + it.detail + ')' : (it.status === 'detected' ? t('Блок @ {0}', it.detail) : t('Недоступен'))}\n`;
     }
+    rep += '\n';
+  }
+  if(Object.keys(wlResults).length > 0){
+    rep += `#### ${t('Подбор белого SNI')}:\n`;
+    const wlText = st => st === 'found' ? t('Найдено')
+      : (st === 'clean' ? t('Чисто')
+      : (st === 'volume' ? t('Объём') : (st === 'banned' ? t('Бан') : t('Нет'))));
+    for(const k of Object.keys(wlResults)){
+      const it = wlResults[k];
+      rep += `- ${it.as}: ${wlText(it.status)}` + (it.detail ? ` (${it.detail})` : '') + '\n';
+    }
+    if(wlSum) rep += `- ${t('Заблокировано {0} из {1}; имя подошло для {2}', wlSum.blocked, wlSum.total, wlSum.ok)}\n`;
     rep += '\n';
   }
   if(Object.keys(dnsResults).length > 0){

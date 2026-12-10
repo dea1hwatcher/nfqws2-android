@@ -212,7 +212,7 @@ eq(sampleStr.length, blob.size, 'Blob size matches original byte length');
   sect('i18n completeness');
 
   const i18nSrc = fs.readFileSync(I18N_JS, 'utf8');
-  const enMatch = i18nSrc.match(/EN\s*=\s*(\{[\s\S]*?\});/);
+  const enMatch = i18nSrc.match(/EN\s*=\s*(\{[\s\S]*?\n\});/);
   truthy(enMatch, 'EN dictionary found in i18n-en.js');
   const EN = eval(`(${enMatch[1]})`);
 

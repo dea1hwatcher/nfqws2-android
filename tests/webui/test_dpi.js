@@ -92,6 +92,41 @@ truthy(dnsDotBlocked.includes('status warn') && dnsDotBlocked.includes('DoT: Б�
 const dnsFiltered = sandbox.renderDnsRow(3, 'НСДИ', '195.208.4.1', 'ok', 'none', 'none', 'filtered', 'STUB (1.2.3.4)');
 truthy(dnsFiltered.includes('ФИЛЬТР') && !dnsFiltered.includes('ПОДМЕНА'), 'lawful filtering is shown but is not called a substitution');
 
+const tcpEarly = sandbox.renderTcp16Row(2, 'OVH', '5.196.63.68', 443, 'early', '8KB');
+truthy(tcpEarly.includes('status warn') && tcpEarly.includes('8KB'), 'a session cut before the window keeps its mark and is not a block');
+
+const tcpTls = sandbox.renderTcp16Row(3, 'Oracle', '153.72.114.110', 443, 'tls', '35');
+truthy(tcpTls.includes('status warn') && tcpTls.includes('TLS-сбой'), 'a handshake failure is not reported as unreachable');
+
+const dnsMitm = sandbox.renderDnsRow(4, 'Quad9', '9.9.9.9', 'ok', 'ok', 'mitm', 'ok', 'OK');
+truthy(dnsMitm.includes('status warn') && dnsMitm.includes('DoT: MITM'), 'a foreign certificate on 853 is named MITM, not blocked');
+
+const dnsNoCa = sandbox.renderDnsRow(5, 'Quad9', '9.9.9.9', 'ok', 'ok', 'no_ca', 'ok', 'OK');
+truthy(dnsNoCa.includes('status ok') && dnsNoCa.includes('DoT: Нет CA'), 'a missing local CA store is not a finding about the network');
+
+/* Test 4 rows: the four endings of a search must stay distinguishable — a name
+   that passed, a filter that cuts by volume, an exhausted pool and a ban. */
+const wlFound = sandbox.renderWlRow(0, 'Hetzner', 'Hetzner_HE-01', '91.98.156.82', 'found', 'ya.ru, vk.com');
+truthy(wlFound.includes('status ok') && wlFound.includes('Найдено') && wlFound.includes('ya.ru, vk.com'), 'a found white name is rendered with the names themselves');
+
+const wlVolume = sandbox.renderWlRow(1, 'OVH', 'OVH_OVH-01', '5.196.63.68', 'volume', '2');
+truthy(wlVolume.includes('status warn') && wlVolume.includes('Объём') && !wlVolume.includes('Найдено'), 'a volume filter is not reported as a missing name');
+
+const wlNone = sandbox.renderWlRow(2, 'Gcore', 'Gcore_1_GCR-01', '62.112.221.146', 'none', '28');
+truthy(wlNone.includes('status bad') && wlNone.includes('28'), 'an exhausted pool keeps the number of names tried');
+
+const wlBanned = sandbox.renderWlRow(3, 'Vultr', 'Vultr_VLT-01', '209.250.243.50', 'banned', '8');
+truthy(wlBanned.includes('status warn') && wlBanned.includes('Бан'), 'a ban is a warn, not a block');
+
+const wlClean = sandbox.renderWlRow(4, 'Cloudflare', '-', '-', 'clean', '6');
+truthy(wlClean.includes('status ok') && !wlClean.includes('li-mono'), 'an unblocked operator renders without a target address');
+
+vm.runInContext('wlSum = { total: 14, blocked: 2, ok: 1 }; renderWlSummary();', sandbox);
+const wlSumEl = sandbox.$('test-wl-sum');
+truthy(!wlSumEl.hidden && wlSumEl.innerHTML.includes('2') && wlSumEl.innerHTML.includes('14'), 'the summary carries the denominator, not just a count of rows');
+vm.runInContext('wlSum = { total: 14, blocked: 0, ok: 0 }; renderWlSummary();', sandbox);
+truthy(sandbox.$('test-wl-sum').innerHTML.includes('ни один'), 'nothing blocked is said in words, not as an empty list');
+
 const benchRowRunning = sandbox.renderBenchRow(0, 'fake_tls_auto', null, null, null, null, true);
 truthy(benchRowRunning.includes('status info') && benchRowRunning.includes('spinner'), 'Bench running row renders with spinner');
 
@@ -193,7 +228,24 @@ truthy(dnsTabHtml.length > 0, 'the DNS tab still gets its own verdict');
 truthy(dnsTabHtml.indexOf('Проверка DNS') >= 0, 'the DNS verdict is titled as a DNS check, not as autoselection');
 truthy(dnsTabHtml.indexOf('startBenchFromRec') < 0, 'the DNS tab offers no full autoselection');
 truthy(dnsTabHtml.indexOf('applyRecommendedStrategy') < 0, 'the DNS tab offers no strategy to apply');
-vm.runInContext("currentTestTab = 'all'; dnsResults = {}; renderRecommendation()", sandbox);
+// 3.7c: an unmeasured reference is stated, not hidden behind a clean verdict
+vm.runInContext("currentTestTab = 'dns'; dnsResults = { 0: { name: 'ISP', ip: '192.168.1.1', udp: 'ok', doh: 'fail', dot: 'fail', subst: 'unknown', detail: 'OK' } }; dnsTruth = { measured: false, n: 0 };", sandbox);
+vm.runInContext('renderRecommendation()', sandbox);
+truthy(sandbox.$('test-recommendation').innerHTML.indexOf('Эталон не измерен') >= 0,
+  'a DNS run without a measured reference says so in the verdict');
+vm.runInContext('dnsTruth = { measured: true, n: 2 }; renderRecommendation()', sandbox);
+truthy(sandbox.$('test-recommendation').innerHTML.indexOf('Эталон не измерен') < 0,
+  'a measured reference carries no caveat');
+vm.runInContext("currentTestTab = 'all'; dnsResults = {}; dnsTruth = null; renderRecommendation()", sandbox);
+
+// 3.7d: a run without curl says which measurements it could not make
+sandbox.setHTML = (id, html) => { if(id === 'test-warn') sandbox.__warn = html; };
+sandbox.__warn = '';
+vm.runInContext("probeTool = 'wget'; renderTestWarn()", sandbox);
+truthy(sandbox.__warn.indexOf('curl не найден') >= 0,
+  'a wget-only run explains that DoH, DoT, TCP16 and QUIC are not measured');
+vm.runInContext("probeTool = 'curl'; renderTestWarn()", sandbox);
+truthy(sandbox.__warn.indexOf('curl не найден') < 0, 'a curl run carries no such caveat');
 
 // 3.8: Tab selection
 sandbox.selectTestTab('ru');

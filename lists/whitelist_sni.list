@@ -1,7 +1,35 @@
+# Кандидаты «белого» SNI — имена, которые фильтр обычно пропускает.
+#
+# Первая строка файла используется как SNI по умолчанию в проверке «IP против
+# SNI» (`lib/probe.sh`), поэтому она должна оставаться рабочим именем.
+#
+# Порядок = порядок перебора в тесте 4 (`probe-dpi whitelist`): пачки по 8,
+# первые три успеха выигрывают. Ставьте вверх имена, которые нужны чаще.
 ya.ru
 yandex.ru
 vk.com
 gosuslugi.ru
 300.ya.ru
+mail.ru
+ok.ru
+avito.ru
+ozon.ru
+wildberries.ru
+sberbank.ru
+tinkoff.ru
+kinopoisk.ru
+dzen.ru
+rutube.ru
+yandex.net
+yastatic.net
+passport.yandex.ru
+id.vk.com
+mos.ru
+nalog.ru
+mts.ru
+beeline.ru
+megafon.ru
+2ip.ru
+rt.ru
 ad.adriver.ru
 hcaptcha.com
