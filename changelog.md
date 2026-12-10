@@ -1,3 +1,13 @@
+### Изменения в v3.3.1:
+
+RU
+
+- Исправлено применение стратегий с большим набором параметров («Argument list too long»)
+
+EN
+
+- Fixed applying strategies with a large parameter set ("Argument list too long")
+
 ### Изменения в v3.3.0:
 
 RU
