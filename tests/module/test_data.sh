@@ -584,4 +584,20 @@ assert_contains "$(cat "$REPO_DIR/defaults/lists/ipset.list")" "52.28.208.0/20" 
 assert_contains "$(cat "$REPO_DIR/defaults/lists/exclude.list")" "xmeye.org" "defaults/lists/exclude.list includes XMeye P2P excludes"
 assert_contains "$(cat "$REPO_DIR/lists/exclude.list")" "xmeye.org" "lists/exclude.list includes XMeye P2P excludes"
 
+# Substring expansion is a bash/ksh extension. On Android `sh` is mksh, which has
+# it, but dash — `sh` on Ubuntu and therefore in CI — answers "Bad substitution",
+# and the failure only shows up at runtime in the one branch that uses it. That is
+# how a `${pad:0:n}` in the TCP16 volume probe passed every local run and broke
+# the release: the suite ran under bash here and under dash there.
+_substr_hits=$(grep -rnE '\$\{[A-Za-z_][A-Za-z_0-9]*:([0-9]|\$)' \
+  "$REPO_DIR/lib" "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR"/system/bin/* \
+  "$REPO_DIR/service.sh" "$REPO_DIR/action.sh" "$REPO_DIR/post-fs-data.sh" \
+  "$REPO_DIR/boot-completed.sh" "$REPO_DIR/customize.sh" "$REPO_DIR/uninstall.sh" 2>/dev/null |
+  awk -F: '$3 !~ /^[[:space:]]*#/')
+if [ -z "$_substr_hits" ]; then
+  _ok "no non-POSIX substring expansion (\${var:0:n}) in the module's shell code"
+else
+  _fail "non-POSIX substring expansion breaks dash -- $_substr_hits"
+fi
+
 harness_finish

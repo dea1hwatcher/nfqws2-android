@@ -689,8 +689,8 @@ OVH_OVH-01|5.196.63.68|443|"
   # Five steps reach 20 KB, which is the window this test is named after.
   local chunk=4096
   local steps=5
-  local pad_all
-  pad_all=$(printf '%*s' $((chunk * steps)) '' | tr ' ' 'a')
+  local pad_chunk
+  pad_chunk=$(printf '%*s' "$chunk" '' | tr ' ' 'a')
   local has_next=0
   "$bin" --help 2>&1 | grep -q -- '--next' && has_next=1
   local to_many=""
@@ -735,10 +735,15 @@ OVH_OVH-01|5.196.63.68|443|"
     if [ "$has_next" = 1 ]; then
       set --
       local step=1
+      local pad_step=""
       while [ "$step" -le "$steps" ]; do
         [ "$step" -gt 1 ] && set -- "$@" --next
+        # Grown by one chunk per step instead of `${pad_all:0:n}`: substring
+        # expansion is not POSIX, and dash — which is what `sh` is on Ubuntu and
+        # in this project's CI — answers it with "Bad substitution".
+        pad_step="$pad_step$pad_chunk"
         set -- "$@" -sS -k -o /dev/null -m 6 --connect-timeout 4 $rargs \
-          -H "X-Pad: ${pad_all:0:$((step * chunk))}" -w '%{http_code}\n' "$url"
+          -H "X-Pad: $pad_step" -w '%{http_code}\n' "$url"
         step=$((step + 1))
       done
       local out_all
