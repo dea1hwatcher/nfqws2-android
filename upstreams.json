@@ -1,7 +1,7 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
   "updated": "2026-12-10",
-  "module": "nfqws2-android v3.3.1",
+  "module": "nfqws2-android v3.3.2",
   "projects": [
     {
       "id": "zapret2",
@@ -137,6 +137,17 @@
       "label": "v1.9.1 (09.12)",
       "date": "2026-12-09T01:07:19+03:00",
       "use": "Добавлен quic_upgrade после fake в QUIC-профиль strategies/universal_v13.conf и подсети Roblox/AWS (3.127.64.0/20, 18.196.208.0/20, 52.28.208.0/20) в lists/ipset.list и defaults/lists/ipset.list; ветка до v1.9.1 / 9a39ecf5e проверена (4 блоба Google из Flowseal 2.0.0 и tls_clienthello_www_sferum_ru.bin 661 Б уже совпадают; albion/albion-network DefaultOff и не проверялись вживую, 5.188.125.0/24 уже покрыта 5.188.124.0/22; Universal V14 nz-video.lua/--wf-tcp-empty, VLESS xudp, TUN stack, Defender UTF-8, MCP 1.2.0 и списки Sing-Box/EA относятся только к Windows WinDivert/Sing-Box и не переносятся)"
+    },
+    {
+      "id": "dpi-detector",
+      "name": "dpi-detector — эталон проверок ТСПУ",
+      "repo": "Runnin4ik/dpi-detector",
+      "branch": "rust",
+      "track": "commits",
+      "ref": "1f7a2c1c1555c6347fb4535a5425a9a5c463382d",
+      "label": "rust (10.12)",
+      "date": "2026-12-10T00:00:00Z",
+      "use": "Схема проверок tests 0-8 и правила вердиктов перенесены в lib/ctl/probe.sh: эталон DNS из собственного прогона (live_truth), SPOOF vs DROP, NO CA BUNDLE вне знаменателя, RedirSuspect, NoIpv6, подбор белого SNI по AS (тест 4). Код не переносился: только логика и пороги, средствами curl/wget."
     }
   ]
 }
