@@ -80,11 +80,17 @@ truthy(tcpClean.includes('status ok') && tcpClean.includes('42ms'), 'TCP16 clean
 const tcpDetected = sandbox.renderTcp16Row(1, 'Hetzner', '91.98.156.82', 443, 'detected', '16KB');
 truthy(tcpDetected.includes('status bad') && tcpDetected.includes('16KB'), 'TCP16 detected row renders with status bad');
 
-const dnsRow = sandbox.renderDnsRow(0, 'Google', '8.8.8.8', 'ok', 'ok', 'no', 'OK');
-truthy(dnsRow.includes('status ok') && dnsRow.includes('UDP: OK'), 'DNS clean row renders with status ok');
+const dnsRow = sandbox.renderDnsRow(0, 'Google', '8.8.8.8', 'ok', 'ok', 'ok', 'ok', 'OK');
+truthy(dnsRow.includes('status ok') && dnsRow.includes('UDP: OK') && dnsRow.includes('DoT: OK'), 'DNS clean row renders with status ok');
 
-const dnsHijacked = sandbox.renderDnsRow(1, 'ISP DNS', '192.168.1.1', 'ok', 'none', 'yes', 'Заглушка');
-truthy(dnsHijacked.includes('status bad') && dnsHijacked.includes('ПЕРЕХВАТ'), 'DNS hijacked row renders with status bad');
+const dnsHijacked = sandbox.renderDnsRow(1, 'ISP DNS', '192.168.1.1', 'ok', 'none', 'none', 'stub', 'STUB (198.18.0.5)');
+truthy(dnsHijacked.includes('status bad') && dnsHijacked.includes('ПОДМЕНА'), 'DNS substituted row renders with status bad');
+
+const dnsDotBlocked = sandbox.renderDnsRow(2, 'Quad9', '9.9.9.9', 'ok', 'ok', 'fail', 'ok', 'OK');
+truthy(dnsDotBlocked.includes('status warn') && dnsDotBlocked.includes('DoT: Блок'), 'a filtered port 853 renders as DoT blocked');
+
+const dnsFiltered = sandbox.renderDnsRow(3, 'НСДИ', '195.208.4.1', 'ok', 'none', 'none', 'filtered', 'STUB (1.2.3.4)');
+truthy(dnsFiltered.includes('ФИЛЬТР') && !dnsFiltered.includes('ПОДМЕНА'), 'lawful filtering is shown but is not called a substitution');
 
 const benchRowRunning = sandbox.renderBenchRow(0, 'fake_tls_auto', null, null, null, null, true);
 truthy(benchRowRunning.includes('status info') && benchRowRunning.includes('spinner'), 'Bench running row renders with spinner');
@@ -164,13 +170,30 @@ const recDrop = sandbox.analyzeProbeResults(
 );
 eq('alt11', recDrop.strategy, 'silent drop recommends alt11');
 
-// 3.7: DNS hijacking warning
+// 3.7: DNS substitution warning
 const recDnsHijack = sandbox.analyzeProbeResults(
   { 0: { host: 'clean.site', list: [{ ok: true, ms: 10 }] } },
   {},
-  { 0: { name: 'ISP', udp: 'ok', doh: 'none', hijacked: 'yes', detail: 'Заглушка' } }
+  { 0: { name: 'ISP', udp: 'ok', doh: 'none', dot: 'none', subst: 'stub', detail: 'STUB (198.18.0.5)' } }
 );
-truthy(recDnsHijack.dnsWarning.length > 0, 'hijacked DNS emits dnsWarning');
+truthy(recDnsHijack.dnsWarning.length > 0, 'a substituted DNS answer emits dnsWarning');
+
+const recDnsDot = sandbox.analyzeProbeResults(
+  { 0: { host: 'clean.site', list: [{ ok: true, ms: 10 }] } },
+  {},
+  { 0: { name: 'Quad9', udp: 'ok', doh: 'ok', dot: 'fail', subst: 'ok', detail: 'OK' } }
+);
+truthy(recDnsDot.dnsWarning.length > 0, 'a filtered port 853 emits dnsWarning');
+
+// 3.7b: the DNS tab diagnoses the resolver, never pushes a strategy
+vm.runInContext("currentTestTab = 'dns'; dnsResults = { 0: { name: 'ISP', ip: '192.168.1.1', udp: 'ok', doh: 'ok', dot: 'fail', subst: 'stub', detail: 'STUB (198.18.0.5)' } };", sandbox);
+vm.runInContext('renderRecommendation()', sandbox);
+const dnsTabHtml = sandbox.$('test-recommendation').innerHTML;
+truthy(dnsTabHtml.length > 0, 'the DNS tab still gets its own verdict');
+truthy(dnsTabHtml.indexOf('Проверка DNS') >= 0, 'the DNS verdict is titled as a DNS check, not as autoselection');
+truthy(dnsTabHtml.indexOf('startBenchFromRec') < 0, 'the DNS tab offers no full autoselection');
+truthy(dnsTabHtml.indexOf('applyRecommendedStrategy') < 0, 'the DNS tab offers no strategy to apply');
+vm.runInContext("currentTestTab = 'all'; dnsResults = {}; renderRecommendation()", sandbox);
 
 // 3.8: Tab selection
 sandbox.selectTestTab('ru');
@@ -226,7 +249,8 @@ tcp16Results = {
   0: { provider: 'Hetzner', ip: '91.98.156.82', status: 'detected', detail: '16KB' }
 };
 dnsResults = {
-  0: { name: 'Cloudflare', ip: '1.1.1.1', udp: 'ok', doh: 'ok', hijacked: 'no', detail: 'OK' }
+  0: { name: 'Cloudflare', ip: '1.1.1.1', udp: 'ok', doh: 'ok', dot: 'ok', subst: 'ok', detail: 'OK' },
+  1: { name: 'ISP DNS', ip: '192.168.1.1', udp: 'ok', doh: 'none', dot: 'none', subst: 'stub', detail: 'STUB (198.18.0.5)' }
 };
 benchResults = {
   default: { idx: 0, name: 'default', ok: 5, total: 30, avg_ms: 120, top_fail: 'tls_rst' },
@@ -245,6 +269,8 @@ truthy(copiedText.includes('### DPI Detector (nfqws2-android)'), 'report header 
 truthy(copiedText.includes('5.18.158.84') && copiedText.includes('Z-Telecom'), 'network info is present in report');
 truthy(copiedText.includes('youtube.com'), 'web test is present in report');
 truthy(copiedText.includes('Блок @ 16KB'), 'TCP16 test is present in report');
+truthy(copiedText.includes('DoT=ok'), 'the report carries the DoT result');
+truthy(copiedText.includes('STUB (198.18.0.5)'), 'the report names the substitution kind');
 truthy(!copiedText.includes('Telegram датацентры'), 'Telegram section is removed from DPI report');
 truthy(copiedText.includes('Рекомендованная стратегия'), 'strategy recommendation is present in report');
 

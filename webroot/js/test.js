@@ -231,6 +231,9 @@ function selectTestTab(tab){
   if($('test-sec-web')) $('test-sec-web').hidden = !showWeb;
   if($('test-sec-tcp16')) $('test-sec-tcp16').hidden = !showTcp;
   if($('test-sec-dns')) $('test-sec-dns').hidden = !showDns;
+  /* The verdict card belongs to the tab: the DNS tab must not keep showing a
+     strategy autoselection left over from another one. */
+  if(typeof renderRecommendation === 'function') renderRecommendation();
 }
 
 /* net-info returns one TAB-separated line: NET ip loc isp asn iface gw dns status strategy; unknown is "-" */
@@ -334,22 +337,30 @@ function renderTcp16Row(i, provider, ip, port, status, detail){
   '</div>';
 }
 
-function renderDnsRow(i, name, ip, udp, doh, hijacked, detail){
-  const isHijacked = hijacked === 'yes';
-  const isUdpOk = udp === 'ok';
-  const stClass = isHijacked ? 'bad' : (isUdpOk ? 'ok' : 'warn');
-  const icName = isHijacked ? 'warn' : (isUdpOk ? 'check' : 'close');
-  let sub = `UDP: ${isUdpOk ? 'OK' : t('Блок')}`;
-  if(doh && doh !== 'none') sub += ` · DoH: ${doh === 'ok' ? 'OK' : t('Блок')}`;
-  if(isHijacked) sub += ` · ${detail}`;
-  const trail = isHijacked ? t('ПЕРЕХВАТ') : (isUdpOk ? 'OK' : t('СБОЙ'));
+/* The four kinds of a replaced answer are protocol tokens (STUB, NXDOMAIN,
+   EMPTY, TIMEOUT) and stay Latin: they name what the resolver did, not a UI
+   state. `filtered` is the lawful filtering of НСДИ / MSK-IX — visible, but not
+   an ISP interception. */
+const DNS_SUBSTITUTED = ['stub', 'nxdomain', 'empty'];
+
+function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail){
+  const isSubst = DNS_SUBSTITUTED.indexOf(subst) >= 0;
+  const isWarn = !isSubst && (udp === 'fail' || subst === 'timeout' || subst === 'filtered' ||
+    doh === 'fail' || dot === 'fail');
+  const stClass = isSubst ? 'bad' : (isWarn ? 'warn' : 'ok');
+  const icName = isSubst ? 'warn' : (isWarn ? 'close' : 'check');
+  const proto = (v, label) => (v && v !== 'none') ? [label + ': ' + (v === 'ok' ? 'OK' : t('Блок'))] : [];
+  let sub = ['UDP: ' + (udp === 'ok' ? 'OK' : (udp === 'fail' ? t('Блок') : '—'))]
+    .concat(proto(doh, 'DoH'), proto(dot, 'DoT')).join(' · ');
+  if(isSubst || subst === 'filtered' || subst === 'timeout') sub += ' · ' + t('Подмена: {0}', detail);
+  const trail = isSubst ? t('ПОДМЕНА') : (subst === 'filtered' ? t('ФИЛЬТР') : (isWarn ? t('СБОЙ') : 'OK'));
   return '<div class="list-item two-line" id="dnsrow' + i + '">' +
     '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
     '<span class="li-text">' +
       '<span class="li-primary truncate">' + esc(name.replace(/_/g, ' ')) + ' <span class="muted li-mono">(' + esc(ip) + ')</span></span>' +
       '<span class="li-secondary">' + esc(sub) + '</span>' +
     '</span>' +
-    '<span class="li-trail ' + (isHijacked ? 't-label-medium bad' : 'li-value') + '">' + esc(trail) + '</span>' +
+    '<span class="li-trail ' + (isSubst ? 't-label-medium bad' : 'li-value') + '">' + esc(trail) + '</span>' +
   '</div>';
 }
 
@@ -498,10 +509,10 @@ async function runTest(){
       if(existing) existing.outerHTML = rowHtml;
       else if($('test-tcp16-list')) $('test-tcp16-list').insertAdjacentHTML('beforeend', rowHtml);
     } else if(p[0] === 'DNS') {
-      const idx = p[1], name = p[2], ip = p[3], udp = p[4], doh = p[5], hijacked = p[6], detail = p[7];
-      dnsResults[idx] = {name, ip, udp, doh, hijacked, detail};
+      const idx = p[1], name = p[2], ip = p[3], udp = p[4], doh = p[5], dot = p[6], subst = p[7], detail = p[8];
+      dnsResults[idx] = {name, ip, udp, doh, dot, subst, detail};
       const existing = $('dnsrow' + idx);
-      const rowHtml = renderDnsRow(idx, name, ip, udp, doh, hijacked, detail);
+      const rowHtml = renderDnsRow(idx, name, ip, udp, doh, dot, subst, detail);
       if(existing) existing.outerHTML = rowHtml;
       else if($('test-dns-list')) $('test-dns-list').insertAdjacentHTML('beforeend', rowHtml);
     } else if(p[0] === 'QUIC_STATUS') {
@@ -526,7 +537,10 @@ async function runTest(){
 
     const args = ['probe-dpi', currentTestTab];
     if(targetDomain) args.push(targetDomain);
-    const r = await ctlx(args, 180000, onLine);
+    /* The DNS tab probes every resolver over UDP, DoH and DoT, so it needs a
+       longer budget than the web/tcp16 sweeps. */
+    const budget = currentTestTab === 'dns' ? 300000 : 180000;
+    const r = await ctlx(args, budget, onLine);
     if(!testCancelled && runToken === testRunToken){
       if(tool === 'none' || (r.code && !hosts.length && (currentTestTab === 'web' || targetDomain))) {
         await runTestWebView(targetDomain);
@@ -662,9 +676,12 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
 
   let dnsHijacked = 0;
   let dnsUdpBlocked = 0;
+  let dnsDotBlocked = 0;
   dnsKeys.forEach(k => {
-    if(dnsRes[k].hijacked === 'yes') dnsHijacked++;
-    if(dnsRes[k].udp === 'fail') dnsUdpBlocked++;
+    const r = dnsRes[k];
+    if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) dnsHijacked++;
+    if(r.udp === 'fail') dnsUdpBlocked++;
+    if(r.dot === 'fail') dnsDotBlocked++;
   });
 
   const tlsVerdicts = Object.values(tlsObj).map(x => x && x.verdict).filter(Boolean);
@@ -727,8 +744,12 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
   }
 
   let dnsWarning = '';
-  if(dnsHijacked > 0 || dnsUdpBlocked > 0){
-    dnsWarning = t('Внимание: обнаружен перехват или подмена DNS провайдером. Рекомендуется включить «Частный DNS» (DoH) в настройках системы.');
+  if(dnsHijacked > 0){
+    dnsWarning = t('Внимание: ответы DNS подменяются ({0} серверов). Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsHijacked);
+  } else if(dnsUdpBlocked > 0){
+    dnsWarning = t('Внимание: DNS по UDP не отвечает ({0} серверов) — провайдер блокирует запросы. Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsUdpBlocked);
+  } else if(dnsDotBlocked > 0){
+    dnsWarning = t('Внимание: DoT (порт 853) блокируется ({0} серверов) — шифрованный DNS по TLS недоступен.', dnsDotBlocked);
   }
 
   return {
@@ -739,13 +760,71 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
     dnsWarning,
     isClean,
     ipDrop,
-    stats: { totalWeb, okWeb, failWeb, tcp16Detected, tcp16Clean, dnsHijacked }
+    stats: { totalWeb, okWeb, failWeb, tcp16Detected, tcp16Clean, dnsHijacked, dnsUdpBlocked, dnsDotBlocked }
   };
+}
+
+/* The DNS tab diagnoses the resolver, not the DPI profile: there is nothing for
+   a packet-level strategy to fix there, so it gets its own verdict and no
+   strategy autoselection at all. */
+function renderDnsVerdict(el){
+  const rows = Object.keys(dnsResults).map(k => dnsResults[k]);
+  let subst = 0, udp = 0, dot = 0, filtered = 0, doh = 0;
+  rows.forEach(r => {
+    if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) subst++;
+    if(r.subst === 'filtered') filtered++;
+    if(r.udp === 'fail') udp++;
+    if(r.dot === 'fail') dot++;
+    if(r.doh === 'fail') doh++;
+  });
+  const total = rows.length;
+  let title, reason, cls = 'ok';
+  if(subst > 0){
+    cls = 'err';
+    title = t('Обнаружена подмена DNS');
+    reason = t('{0} из {1} серверов вернули не тот ответ на заблокированное имя: запросы перехватываются провайдером или прокси. Включите «Частный DNS» (DoH) в настройках системы.', subst, total);
+  } else if(udp > 0 || doh > 0){
+    cls = 'warn';
+    title = t('DNS отвечает с ограничениями');
+    reason = t('{0} серверов недоступны по UDP, {1} — по DoH. Подмены ответов не обнаружено, но часть резолверов сеть не пропускает.', udp, doh);
+  } else if(dot > 0){
+    cls = 'warn';
+    title = t('DoT блокируется');
+    reason = t('{0} серверов не отвечают по TLS на порту 853: шифрованный DNS по DoT сеть не пропускает, DoH при этом работает.', dot);
+  } else {
+    title = t('DNS без перехвата');
+    reason = t('Все проверенные резолверы отвечают, ответы совпадают с эталоном шифрованных резолверов.');
+  }
+  let html = '<div class="subhead-row mt-0">' +
+    '<span class="subhead plain">' + esc(t('Проверка DNS и перехват')) + '</span>' +
+    '<span class="pill tonal badge">' + esc(title) + '</span>' +
+  '</div>' +
+  '<div class="t-body-medium">' + esc(reason) + '</div>';
+  if(filtered > 0){
+    html += '<div class="helper mt-sm">' + icon('info', 's16') + ' ' +
+      esc(t('{0} серверов фильтруют по закону (НСДИ, MSK-IX) — это не перехват провайдера.', filtered)) + '</div>';
+  }
+  if(cls !== 'ok'){
+    html += '<div class="helper ' + (cls === 'err' ? 'err' : 'warn') + ' mt-sm">' + icon('warn', 's16') + ' ' + esc(title) + '</div>';
+  }
+  el.innerHTML = html;
+  updateAddHostsBtn();
 }
 
 function renderRecommendation(){
   const el = $('test-recommendation');
   if(!el) return;
+  if(currentTestTab === 'dns'){
+    lastRecommendation = null;
+    if(!Object.keys(dnsResults).length){
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.hidden = false;
+    renderDnsVerdict(el);
+    return;
+  }
   const rec = analyzeProbeResults(webResults, tcp16Results, dnsResults);
   lastRecommendation = rec;
   if(!rec){
@@ -888,7 +967,7 @@ function copyTestReport(){
     rep += `**${t('Обход')}:** ${netInfoData.status === 'running' ? t('Активен') : t('Остановлен')}, ${t('Стратегия')}: ${netInfoData.strategy || '—'}, DNS: ${netInfoData.dns || '—'}\n\n`;
   }
   const rec = lastRecommendation || analyzeProbeResults(webResults, tcp16Results, dnsResults);
-  if(rec){
+  if(rec && currentTestTab !== 'dns'){
     rep += `#### ${t('Анализ и автоподбор стратегии')}:\n`;
     rep += `- ${t('Вердикт')}: ${rec.title}\n`;
     if(rec.strategy) rep += `- ${t('Рекомендованная стратегия')}: ${rec.strategy}\n`;
@@ -918,7 +997,10 @@ function copyTestReport(){
     rep += `#### ${t('DNS и перехват')}:\n`;
     for(const k of Object.keys(dnsResults)){
       const it = dnsResults[k];
-      rep += `- ${it.name} (${it.ip}): UDP=${it.udp}, DoH=${it.doh}, ${t('Перехват')}=${it.hijacked === 'yes' ? t('ДА') + ' (' + it.detail + ')' : t('НЕТ')}\n`;
+      const protos = [`UDP=${it.udp}`, `DoH=${it.doh}`];
+      if(it.dot && it.dot !== 'none') protos.push(`DoT=${it.dot}`);
+      const kind = it.subst || 'unknown';
+      rep += `- ${it.name} (${it.ip}): ${protos.join(', ')}, ${t('Подмена')}=${kind === 'ok' ? t('НЕТ') : kind.toUpperCase() + ' (' + it.detail + ')'}\n`;
     }
     rep += '\n';
   }

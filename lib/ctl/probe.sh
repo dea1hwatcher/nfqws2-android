@@ -721,6 +721,53 @@ OVH_OVH-01|5.196.63.68|443|"
   done
 }
 
+# All A records for a name as the encrypted resolvers see them. DoH only: the
+# system resolver is the very thing under test, so it must not decide the truth
+# a substituted answer is judged against.
+doh_truth_ips() { # <domain> <curl_bin> [timeout_prefix] -> one IPv4 per line
+  local host="$1" bin="$2" to="$3" resp
+  [ -n "$bin" ] || return 1
+  resp=$($to "$bin" -s -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  [ -n "$resp" ] || resp=$($to "$bin" -s -k -m 5 --connect-timeout 3 --resolve "dns.google:443:8.8.8.8" "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  [ -n "$resp" ] || resp=$($to "$bin" -s -k -m 5 --connect-timeout 3 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null)
+  [ -n "$resp" ] || return 1
+  printf '%s\n' "$resp" | tr ',' '\n' |
+    sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p'
+}
+
+nslookup_ips() { # stdin nslookup output -> its address records
+  awk '/^Name:/ { seen = 1; next }
+       seen && /^Address/ {
+         for (i = 1; i <= NF; i++)
+           if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print $i
+       }'
+}
+
+# What a resolver answered for a blocked name, judged against the truth the
+# encrypted resolvers give: ok | stub | nxdomain | empty | timeout | unknown.
+# Everything but `ok` is a replaced answer, and the kind says what the
+# interception looks like — a denied name, a NOERROR without an address, a stub
+# address and plain silence are four different behaviours, and one number would
+# hide which one is in front of the user.
+dns_answer_kind() { # <nslookup_output> <rc> <truth_ips space separated>
+  local out="$1" rc="$2" truth="$3" ips ip
+  if [ "$rc" != 0 ] ||
+     printf '%s\n' "$out" | grep -qi -e 'timed out' -e 'no servers could be reached' -e 'connection refused'; then
+    printf 'timeout'
+    return 0
+  fi
+  case "$out" in
+    *NXDOMAIN*|*nxdomain*) printf 'nxdomain'; return 0 ;;
+  esac
+  ips=$(printf '%s\n' "$out" | nslookup_ips)
+  [ -n "$ips" ] || { printf 'empty'; return 0; }
+  [ -n "$truth" ] || { printf 'unknown'; return 0; }
+  for ip in $ips; do
+    case " $truth " in *" $ip "*) printf 'ok'; return 0 ;; esac
+  done
+  printf 'stub'
+}
+
 cmd_probe_dns() {
   local tool
   local kind
@@ -744,18 +791,27 @@ cmd_probe_dns() {
   if [ -f "$LISTS_DIR/probe_dns.list" ]; then
     servers=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$LISTS_DIR/probe_dns.list" 2>/dev/null | tr -d '\r')
   fi
-  [ -z "$servers" ] && servers="Google|8.8.8.8|https://dns.google/dns-query
-Cloudflare_IP|1.1.1.1|https://1.1.1.1/dns-query
-Quad9|9.9.9.9|https://dns.quad9.net/dns-query
-AdGuard|94.140.14.14|https://dns.adguard-dns.com/dns-query
-Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query"
+  [ -z "$servers" ] && servers="Google|8.8.8.8|https://dns.google/dns-query|dns.google
+Cloudflare_IP|1.1.1.1|https://1.1.1.1/dns-query|one.one.one.one
+Quad9|9.9.9.9|https://dns.quad9.net/dns-query|dns.quad9.net
+AdGuard|94.140.14.14|https://dns.adguard-dns.com/dns-query|dns.adguard-dns.com
+Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yandex.net"
+
+  # The truth a substituted answer is judged against: what the encrypted
+  # resolvers return for a name the ISP is known to filter. Looked up once for
+  # the whole run, over DoH, so the local resolver cannot colour it.
+  local blocked="rutracker.org"
+  local truth=""
+  [ "$kind" = "curl" ] && truth=$(doh_truth_ips "$blocked" "$bin" "$to" 2>/dev/null | tr '\n' ' ')
+  truth="${truth% }"
 
   local idx=0
-  printf '%s\n' "$servers" | while IFS='|' read -r name ip doh; do
+  printf '%s\n' "$servers" | while IFS='|' read -r name ip doh dot; do
     if [ -z "$name" ] || [ -z "$ip" ]; then continue; fi
     local udp_status="skip"
     local doh_status="none"
-    local hijacked="no"
+    local dot_status="none"
+    local subst="unknown"
     local detail="OK"
 
     if [ -n "$ns_cmd" ]; then
@@ -767,18 +823,25 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query"
         udp_status="ok"
       fi
 
-      local ns_chk
-      local blocked_ip
-      ns_chk=$($to $ns_cmd rutracker.org "$ip" 2>&1)
-      blocked_ip=$(printf '%s\n' "$ns_chk" | awk '/^Name:/ {seen=1} seen && /^Address( 1)?: / {ip=$NF} END {print ip}')
-      case "$blocked_ip" in
-        198.18.*|198.19.*)
-          hijacked="yes"; detail="Fake-IP ($blocked_ip)" ;;
-        127.0.0.1|0.0.0.0|10.*|192.168.*|195.82.146.214|82.202.164.12)
-          hijacked="yes"; detail="Заглушка ($blocked_ip)" ;;
+      # Answer substitution: the blocked name is asked of this resolver and the
+      # reply is judged against the encrypted resolvers' truth, not against a
+      # hand-written list of "suspicious" ranges.
+      local ns_chk rc_b sub_ip
+      ns_chk=$($to $ns_cmd "$blocked" "$ip" 2>&1); rc_b=$?
+      subst=$(dns_answer_kind "$ns_chk" "$rc_b" "$truth")
+      sub_ip=$(printf '%s\n' "$ns_chk" | nslookup_ips | head -n 1)
+      case "$subst" in
+        stub) detail="STUB ($sub_ip)" ;;
+        nxdomain) detail="NXDOMAIN" ;;
+        empty) detail="EMPTY" ;;
+        timeout) detail="TIMEOUT" ;;
       esac
+      case "$sub_ip" in 198.18.*|198.19.*) detail="Fake-IP ($sub_ip)" ;; esac
+      # НСДИ и MSK-IX фильтруют по закону: это не перехват провайдера, поэтому
+      # подмена у них помечается отдельно и в предупреждение не идёт.
       case "$name" in
-        *MSK-IX*|*НСДИ*) hijacked="no" ;;
+        *MSK-IX*|*НСДИ*)
+          case "$subst" in stub|nxdomain|empty) subst="filtered" ;; esac ;;
       esac
     fi
 
@@ -791,16 +854,26 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query"
       else
         doh_status="fail"
       fi
-    elif [ -z "$doh" ] && [ "$kind" = "curl" ]; then
-# DoT probe (TLS port 853)
-      local rc_dot
-      $to "$bin" -s -k -m 4 --connect-timeout 3 -o /dev/null "https://$ip:853/" >/dev/null 2>&1; rc_dot=$?
-      if [ "$rc_dot" = 0 ] || [ "$rc_dot" = 35 ] || [ "$rc_dot" = 52 ] || [ "$rc_dot" = 56 ]; then
-        doh_status="ok"
-      fi
     fi
 
-    printf 'DNS\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$name" "$ip" "$udp_status" "$doh_status" "$hijacked" "$detail"
+    # DoT (TLS, port 853). A DoT server speaks length-prefixed DNS, not HTTP, so
+    # the handshake completing and curl then failing with 52/56 is a success:
+    # what the probe measures is whether 853 survives the network, not whether
+    # the server answers HTTP.
+    if [ -n "$dot" ] && [ "$kind" = "curl" ]; then
+      local rc_dot dot_host dot_args=""
+      dot_host="$dot"
+      [ "$dot" = "-" ] && dot_host="$ip"
+      if [ "$dot_host" != "$ip" ]; then dot_args="--resolve $dot_host:853:$ip"; fi
+      $to "$bin" -s -k -m 4 --connect-timeout 3 $dot_args -o /dev/null "https://$dot_host:853/" >/dev/null 2>&1
+      rc_dot=$?
+      case "$rc_dot" in
+        0|52|56) dot_status="ok" ;;
+        *) dot_status="fail" ;;
+      esac
+    fi
+
+    printf 'DNS\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$name" "$ip" "$udp_status" "$doh_status" "$dot_status" "$subst" "$detail"
     idx=$((idx + 1))
   done
 }

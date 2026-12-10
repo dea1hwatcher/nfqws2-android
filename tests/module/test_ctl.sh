@@ -1419,6 +1419,86 @@ rm -f "$MOCK_DIR/stab.n" "$MOCK_DIR/stab_adapt" "$MOCK_DIR/force_ipdrop"
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
 rm -f "$MOCKBIN/ping"
 
+section "DNS test: DoT probe and answer substitution"
+
+# The DNS test judges a resolver's answer against the encrypted resolvers' truth
+# instead of a hand-written list of "suspicious" ranges, and it probes DoT even
+# for resolvers that also speak DoH — the old branch skipped port 853 exactly
+# for the providers that matter, so DoT was never actually measured.
+awk '/^doh_truth_ips\(\)/,/^cmd_probe_tg\(\)/' "$MODDIR/lib/ctl/probe.sh" | sed '/^cmd_probe_tg()/d' > "$SANDBOX/dns_helpers.sh"
+awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/dns_helpers.sh"
+cp "$MOCKBIN/curl" "$SANDBOX/curl.keep"
+
+cat > "$SANDBOX/dns_kind.sh" <<'X'
+#!/bin/sh
+. "$1"
+shift
+dns_answer_kind "$@"
+X
+k() { sh "$SANDBOX/dns_kind.sh" "$SANDBOX/dns_helpers.sh" "$1" "$2" "$3"; }
+
+# 1. the kinds of a replaced answer, and the matched one
+matched='Server:		8.8.8.8
+Name:	rutracker.org
+Address: 104.21.5.7'
+stubbed='Server:		8.8.8.8
+Name:	rutracker.org
+Address: 198.18.0.5'
+assert_eq "ok" "$(k "$matched" 0 "104.21.5.7 87.240.132.78")" "an answer that matches the truth is not a substitution"
+assert_eq "stub" "$(k "$stubbed" 0 "104.21.5.7")" "an address the truth does not name is a substitution"
+assert_eq "nxdomain" "$(k "** server can't find rutracker.org: NXDOMAIN" 0 "104.21.5.7")" "a denied name is a substitution"
+assert_eq "empty" "$(k 'Server:		8.8.8.8' 0 "104.21.5.7")" "NOERROR without an address is a substitution"
+assert_eq "timeout" "$(k '' 1 "104.21.5.7")" "silence is a substitution"
+assert_eq "unknown" "$(k "$stubbed" 0 '')" "with no truth nothing is judged"
+
+# 2. cmd_probe_dns over mocks: DoT next to DoH, substitution per resolver
+mkdir -p "$SANDBOX/dns_lists"
+cat > "$SANDBOX/dns_lists/probe_dns.list" <<'X'
+MockA|10.9.9.9|https://mock-a/dns-query|mock-a.dot
+MockB|10.9.9.10||
+X
+cat > "$MOCKBIN/nslookup" <<'X'
+#!/bin/sh
+case "$1" in
+  vk.ru) printf 'Server:\t%s\n\nName:\tvk.ru\nAddress: 87.240.132.78\n' "${2:-8.8.8.8}"; exit 0 ;;
+  rutracker.org)
+    case "$2" in
+      10.9.9.9) printf 'Server:\t10.9.9.9\n\nName:\trutracker.org\nAddress: 198.18.0.5\n'; exit 0 ;;
+      10.9.9.10) printf "** server can't find rutracker.org: NXDOMAIN\n"; exit 0 ;;
+    esac ;;
+esac
+exit 1
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in
+  *dns.google/resolve*rutracker.org*) printf '{"Status":0,"Answer":[{"data":"104.21.5.7"}]}'; exit 0 ;;
+  *mock-a/dns-query*) printf '{"Status":0,"Answer":[{"data":"87.240.132.78"}]}'; exit 0 ;;
+  *:853/*) [ -f "$MOCK_DIR/dot_blocked" ] && exit 28; exit 56 ;;
+esac
+exit 7
+X
+chmod 0755 "$MOCKBIN/nslookup" "$MOCKBIN/curl"
+
+dns_run() { LISTS_DIR="$SANDBOX/dns_lists" sh -c '. "$1"; cmd_probe_dns' _ "$SANDBOX/dns_helpers.sh" 2>/dev/null; }
+
+rm -f "$MOCK_DIR/dot_blocked"
+dns_out=$(dns_run)
+assert_eq "2" "$(printf '%s\n' "$dns_out" | grep -c '^DNS')" "one DNS line per resolver"
+assert_eq "9" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS" { print NF }' | sort -u | tr -d ' ')" "a DNS line carries nine fields"
+assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "DoT is probed for a resolver that also speaks DoH"
+assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $7 }')" "a resolver without DoT is not probed on 853"
+assert_eq "stub" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $8 }')" "a stub answer is reported as substitution"
+assert_eq "nxdomain" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $8 }')" "a denied name is reported as substitution"
+assert_contains "$dns_out" "Fake-IP (198.18.0.5)" "the fake-ip stub is named in the detail"
+
+touch "$MOCK_DIR/dot_blocked"
+dns_out=$(dns_run)
+assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "a filtered port 853 is reported as DoT blocked"
+
+rm -f "$MOCK_DIR/dot_blocked" "$MOCKBIN/nslookup"
+cp "$SANDBOX/curl.keep" "$MOCKBIN/curl"
+
 section "Phase 1-3 ctl hardening (lint, @up:, uid0 refcount, stab curl rc, cache, smart_bench)"
 
 # 1. lint rejects command substitution and unsafe path without executing as root
