@@ -76,7 +76,7 @@ lint_config() { # <conffile>
     # standard engine arguments that never appear as arg.X in the lua sources,
     # plus the blobs the engine itself provides (nfqws.c load_const_blob_to_collection)
     BEGIN {
-      split("payload dir nodrop final ipfrag ipfrag_pos ipfrag_disorder tcp_md5 datanoack badsum badseq md5sig fool", std, " ")
+      split("payload dir nodrop final ipfrag ipfrag_pos ipfrag_pos_udp ipfrag_disorder tcp_md5 datanoack badsum badseq md5sig fool", std, " ")
       for (i in std) known[std[i]] = 1
       split("fake_default_tls fake_default_http fake_default_quic", bstd, " ")
       for (i in bstd) builtin_blob[bstd[i]] = 1

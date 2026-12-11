@@ -80,7 +80,7 @@
       "ref": "v1.5.3",
       "label": "v1.5.3 (11.12)",
       "date": "2026-12-11T00:00:00Z",
-      "use": "Переносить нечего: v1.5.3 — жизненный цикл пакета и init.d (OpenWrt APK/postinst, откат при провале firewall, running-config, ARGV0-проверка в ndm-хуке). Правки etc/nfqws2/nfqws2.conf (ip_id=zero, midhost=host-2) у нас уже есть — перенесены раньше коммитами 8c91454a/9d6b6992"
+      "use": "Стратегия по умолчанию перенесена из etc/nfqws2/nfqws2.conf v1.5.3: пять вариантов (stun2 + tls_clienthello2, multisplit seqovl=664/681, tls_mod с sni, fake 0x0 с tcp_ack=-66000, hostfakesplit), обработчик http_req перед circular, circular с in-range=-s5556; QUIC-профиль с независимым обработчиком и ipfrag2 второй стратегией; UDP-профиль с out-range=<n2. Блобы tls_clienthello2 и stun2 добавлены. Наши отличия: tcp_nop_del в hostfakesplit (40 байт опций TCP на Android) и отсутствие --fastpath-workaround=auto (workaround MT7621, на телефоне не нужен). Остальное в v1.5.3 — жизненный цикл пакета и init.d, к Android не относится"
     },
     {
       "id": "tachyon",
