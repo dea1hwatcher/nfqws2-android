@@ -1,6 +1,6 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-12-10",
+  "updated": "2026-12-11",
   "module": "nfqws2-android v3.3.2",
   "projects": [
     {
@@ -9,10 +9,10 @@
       "repo": "bol-van/zapret2",
       "branch": "master",
       "track": "commits",
-      "ref": "9790228c041c11e0a5b67613749ea136fd0e65ed",
-      "label": "v1.0.9+ (09.12)",
-      "date": "2026-12-08T16:33:11+03:00",
-      "use": "Бинарник nfqws2 (CI build PIN 9790228c0: LUAEXPORT=1, --interpreter, PIE, ConntrackClearLuaIfCutoff cleanup, lua_init_scripts stack fix, -#/\\-# arg prefix); в lua/zapret-antidpi.lua и lua/zapret-lib.lua перенесены wssize_fixer() (с отложенным разбором cutoff после проверки fuzzer-среза в a5b8b6d31/bcceb3073), pos_parse(), pos_str() и -#/-\\# (в стратегиях с connbytes 1:15 сохраняется wssize+wssize_compensate)"
+      "ref": "be325aa16323de04a21be46785d5a787a3bb10bc",
+      "label": "v1.0.9+ (11.12)",
+      "date": "2026-12-11T17:30:45+03:00",
+      "use": "Бинарник nfqws2 (CI build PIN be325aa16: applist, OOB-фиксы в desync/pools, ConntrackClearLuaIfCutoff перенесён после цикла desync-функций, strnlen в ipcache_get_hostname); в lua/zapret-antidpi.lua перенесён wssize_fixer с состоянием на инстанс (lua_state.wssize_fixer[func_instance] вместо общих полей) и instance_cutoff_shim перед error() на разборе pos; в lua/zapret-auto.lua — общий check_http_reply() и «редирект не на DPI = успех» в standard_success_detector; патч 001-tls-reasm-fastpath перебазирован на новый PIN (конфликт был только в params.h: блок applist и наши поля fastpath)"
     },
     {
       "id": "ext",
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "c22e6737de98354dbcd7fbdb62470d3dee86fd8c",
-      "label": "c22e673 (07.12)",
-      "date": "2026-12-07T15:43:39+03:00",
-      "use": "PR #45 (hardcorp74 +tcp_seq=1000), wireguard_keepalive и lists/ipset_as.list перенесены; по PR #47 (551b411b3) откачены ошибочные сдвиги pos=1->2 из PR #46 в 29 конфигах; коммиты до c22e673 затрагивают только hosts-пиннинг (пропущено по политике), DNS-пресеты роутера и installer_warpscout"
+      "ref": "a7e42d07129e1e5c49b0d004ff168b406f0e1ddf",
+      "label": "a7e42d0 (11.12)",
+      "date": "2026-12-11T11:28:52Z",
+      "use": "Только меню для роутеров: пункт 20 keenloom (TURN MRTT/qWDTT), каналы AWG stable/Dev, tgws-rs 1.4.5 (--cf-disable-tls по умолчанию). Каталог strategies/ и lists/ не менялись, переносить нечего; tgws-rs у нас не используется — списки cfproxy берутся напрямую (ctl tgws-update)"
     },
     {
       "id": "flowseal",
@@ -66,10 +66,10 @@
       "branch": "main",
       "path": "files/Zapret2/zapret2",
       "track": "commits",
-      "ref": "3ef3068925af7874443ba8e49c548ce9ce7dd3c9",
-      "label": "v5.105+ (09.12)",
-      "date": "2026-12-09T00:13:42+05:00",
-      "use": "Кандидаты умного режима Google, исключения v5.104 и домены XMeye P2P (xmeye.org, xmeye.net, xmsecu.com, jftechws.com, xiongmaitech.com) перенесены в exclude.list; прочие правки v5.105 затрагивают только роутерный LuCI/WARP/TPROXY и hosts-блок i.ytimg.com (пропущен)"
+      "ref": "43088328ad8222bb3db614fb52357f1f741c2e6b",
+      "label": "v5.109 (10.12)",
+      "date": "2026-12-11T19:17:17+05:00",
+      "use": "Переносить нечего: v5.106–v5.109 целиком про LuCI-панель (карточка Flowseal 2.0, DoH-валидация ответа, AmneziaWG Jc, починка бэкапа и rpcd). Новых доменов в exclude.list не появилось; блок хостов ytpicsplus (i1–i4/i9/s.ytimg.com, yt3/yt4.ggpht.com через 142.250.150.91) — это hosts-пиннинг роутера, у нас его нет"
     },
     {
       "id": "nfqws2-keenetic",
@@ -77,10 +77,10 @@
       "repo": "nfqws/nfqws2-keenetic",
       "branch": "master",
       "track": "releases",
-      "ref": "v1.5.2",
-      "label": "v1.5.2 (04.12)",
-      "date": "2026-12-04T11:41:22Z",
-      "use": "Перенос http_req перед circular и udp_out=4:udp_in=1 (5d60c506), удаление нерабочего midhost=host-2 в стратегии 3 (9d6b6992) и отсутствие ip_id=zero (8c91454a) в defaults/nfqws2.conf; 9 блобов a17cb4bc пропущены (6 дублей и 3 неиспользуемых), MAX_PKT_OUT_TCP=64 (PR #161) пропущен ради лимита PKT_LIMIT_OUT=15 на Android, исключения fb0f1a65 уже покрыты без microsoft/nvidia/twitch/steamcommunity"
+      "ref": "v1.5.3",
+      "label": "v1.5.3 (11.12)",
+      "date": "2026-12-11T00:00:00Z",
+      "use": "Переносить нечего: v1.5.3 — жизненный цикл пакета и init.d (OpenWrt APK/postinst, откат при провале firewall, running-config, ARGV0-проверка в ndm-хуке). Правки etc/nfqws2/nfqws2.conf (ip_id=zero, midhost=host-2) у нас уже есть — перенесены раньше коммитами 8c91454a/9d6b6992"
     },
     {
       "id": "tachyon",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "179ab27880cc8c563e137aaff233af4722a433fa",
-      "label": "v2.0.2-beta.9 (09.12)",
-      "date": "2026-12-09T09:14:37+03:00",
-      "use": "STUN Discord voice ports 3478-3481 и desync рецепты; коммиты до v2.0.2-beta.9 / 179ab2788 проверены (только OpenWrt/LuCI/WARP/Sing-Box failover и пороги priority, LAN-изоляция и дедуп Telegram)"
+      "ref": "d583b74bf60472ea505f1fc895fe489bd5911f8f",
+      "label": "v2.0.3-beta.20 (11.12)",
+      "date": "2026-12-11T17:28:04+03:00",
+      "use": "Переносить нечего: beta.10–20 — LuCI/OpenWrt-оркестратор, WARP-секции, стример Lampa, telegram-бот, sing-box/WinDivert. Проверены изменения по desync/STUN — только тест tiers в фронтенде, рецепты и порты Discord (3478-3481) не менялись"
     },
     {
       "id": "bindhosts",
@@ -110,10 +110,10 @@
       "repo": "Omn1z/nfqws2-keenetic-strategy-selector",
       "branch": "main",
       "track": "commits",
-      "ref": "50efc17f128562d7d131666b5d0f68741672b066",
-      "label": "v1.9.4 (04.12)",
-      "date": "2026-12-04T13:38:03Z",
-      "use": "Алгоритмы автотестирования, защита tcp_ts-фейков и сортировки стратегий обхода DPI; v1.9.3 0x40000000/stall/reap (паритет уже есть в service.sh); v1.9.4 затрагивает только роутерный package-follow"
+      "ref": "83422cd3d5e76a7fabdc7f9f4f463bff29939d8e",
+      "label": "v1.9.5 (11.12)",
+      "date": "2026-12-11T00:00:00Z",
+      "use": "Переносить нечего: v1.9.5 — HTTPS-загрузчик для opkg и патчи Go/сетевых зависимостей в сборке. Алгоритмы автотестирования и защита tcp_ts не менялись"
     },
     {
       "id": "nfqws-menu-openwrt",
@@ -133,10 +133,10 @@
       "repo": "RixyPow/netzapret",
       "branch": "master",
       "track": "commits",
-      "ref": "9a39ecf5e8251c6eed369c21d88aa38a457bc186",
-      "label": "v1.9.1 (09.12)",
-      "date": "2026-12-09T01:07:19+03:00",
-      "use": "Добавлен quic_upgrade после fake в QUIC-профиль strategies/universal_v13.conf и подсети Roblox/AWS (3.127.64.0/20, 18.196.208.0/20, 52.28.208.0/20) в lists/ipset.list и defaults/lists/ipset.list; ветка до v1.9.1 / 9a39ecf5e проверена (4 блоба Google из Flowseal 2.0.0 и tls_clienthello_www_sferum_ru.bin 661 Б уже совпадают; albion/albion-network DefaultOff и не проверялись вживую, 5.188.125.0/24 уже покрыта 5.188.124.0/22; Universal V14 nz-video.lua/--wf-tcp-empty, VLESS xudp, TUN stack, Defender UTF-8, MCP 1.2.0 и списки Sing-Box/EA относятся только к Windows WinDivert/Sing-Box и не переносятся)"
+      "ref": "bdb50dbd4547833f7d5a8f6fb76cc2623c7b9841",
+      "label": "v1.10.1+ (11.12)",
+      "date": "2026-12-11T15:23:03+03:00",
+      "use": "Переносить нечего: 1.9.2 → 1.10.1 — Windows-приложение (WinDivert, Wintun, трей, PageResources, Doctor) и веб-установщик. Каталоги lists/, strategies/, lua/, files/ в диапазоне 9a39ecf5e..bdb50dbd4 не менялись"
     },
     {
       "id": "dpi-detector",
