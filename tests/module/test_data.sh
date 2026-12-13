@@ -550,15 +550,17 @@ for proj in zapret2 ext nfqws-menu flowseal zapret2-next zapret-manager tachyon 
   assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
 done
 for sha in \
-  be325aa16323de04a21be46785d5a787a3bb10bc \
-  a7e42d07129e1e5c49b0d004ff168b406f0e1ddf \
-  43088328ad8222bb3db614fb52357f1f741c2e6b \
-  d583b74bf60472ea505f1fc895fe489bd5911f8f \
-  bdb50dbd4547833f7d5a8f6fb76cc2623c7b9841; do
+  ffb3054f194e5d903df4e8e0ff9decc52272fb82 \
+  dbb5c3cc20456dd6a7027ee3f3fa16861332729f \
+  71c60a9db0858e2f37f1667f08b2bbac9ed7e752 \
+  08d415d4ba1aaa57d139b20f0977a2f452ef706d \
+  4c6cbb11f42c7fc013b5ee12f617bb1b7b2857b7 \
+  9cc73da2df2ae58cd9be3dc0f84fe32e439436e4 \
+  cbad88911e88a961d4dc7f28c8989e21c9027b99; do
   assert_contains "$(cat "$UPSTREAMS")" "\"ref\": \"$sha\"" "upstreams.json records synced ref $sha"
 done
 assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
-  "be325aa16323de04a21be46785d5a787a3bb10bc" \
+  "ffb3054f194e5d903df4e8e0ff9decc52272fb82" \
   "build-android-binaries pins updated zapret2 SHA"
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
@@ -577,6 +579,8 @@ fi
 # connection overwrote each other's cutoff. Upstream moved it into a table keyed
 # by func_instance.
 assert_contains "$_ws_fixer_block" "wssize_fixer[desync.func_instance]" "wssize_fixer keys its state by instance"
+assert_contains "$_ws_fixer_block" "th_win>0" "wssize_fixer skips zero-window packets (zapret2 8f0fbb0bf)"
+assert_contains "$(cat "$REPO_DIR/lua/zapret-auto.lua")" "dpi_redirect = false" "zapret-auto resets dpi_redirect field cleanly (zapret2 de172f0c4)"
 assert_contains "$(cat "$REPO_DIR/lua/zapret-lib.lua")" "function pos_parse" "zapret-lib provides upstream pos_parse"
 assert_contains "$(cat "$REPO_DIR/strategies/universal_v13.conf")" "quic_upgrade" "universal_v13 pairs quic_upgrade after fake in QUIC profile"
 assert_contains "$(cat "$REPO_DIR/defaults/nfqws2.conf")" "--lua-desync=multisplit:pos=1,midsld" "defaults/nfqws2.conf preserves pos=1 split (nfqws-menu PR #47)"
@@ -588,6 +592,8 @@ assert_contains "$(cat "$REPO_DIR/defaults/lists/ipset.list")" "18.196.208.0/20"
 assert_contains "$(cat "$REPO_DIR/defaults/lists/ipset.list")" "52.28.208.0/20" "defaults/lists/ipset.list carries netzapret Roblox subnet 52.28.208.0/20"
 assert_contains "$(cat "$REPO_DIR/defaults/lists/exclude.list")" "xmeye.org" "defaults/lists/exclude.list includes XMeye P2P excludes"
 assert_contains "$(cat "$REPO_DIR/lists/exclude.list")" "xmeye.org" "lists/exclude.list includes XMeye P2P excludes"
+assert_contains "$(cat "$REPO_DIR/defaults/lists/exclude.list")" "xiaozhi.me" "defaults/lists/exclude.list includes xiaozhi.me exclude (Zapret-Manager v5.115)"
+assert_contains "$(cat "$REPO_DIR/lists/exclude.list")" "xiaozhi.me" "lists/exclude.list includes xiaozhi.me exclude (Zapret-Manager v5.115)"
 
 # Substring expansion is a bash/ksh extension. On Android `sh` is mksh, which has
 # it, but dash — `sh` on Ubuntu and therefore in CI — answers "Bad substitution",
