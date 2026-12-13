@@ -1344,6 +1344,7 @@ section "probe_attempt: a redirect to another site is a stub"
 # ordinary navigation and must stay ok.
 mkdir -p "$SANDBOX/pa_state" "$SANDBOX/pa_lists"
 awk '/^is_block_notice\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" > "$SANDBOX/pa_helpers.sh"
+awk '/^_redirect_allowed\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/pa_helpers.sh"
 awk '/^probe_attempt\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/pa_helpers.sh"
 cat >> "$SANDBOX/pa_helpers.sh" <<'X'
 resolve_probe_target() { printf '%s' "$1"; }
@@ -1354,21 +1355,77 @@ detect_pq_curve() { PROBE_PQ_CURVE=""; PROBE_PQ_CHECKED=1; }
 X
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
-if [ -f "$MOCK_DIR/foreign_redir" ]; then
-  printf '\nREDIRECT_URL:https://stub.example/\nEFFECTIVE_URL:https://stub.example/\nHTTP_CODE:200\n'
-else
-  printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://www.example.com/\nHTTP_CODE:200\n'
-fi
-exit 0
+case "${MOCK_PA:-}" in
+  foreign)
+    printf '\nREDIRECT_URL:https://stub.example/\nEFFECTIVE_URL:https://stub.example/\nHTTP_CODE:200\n'
+    exit 0 ;;
+  cc_mismatch)
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://evil.co.uk/\nHTTP_CODE:200\n'
+    exit 0 ;;
+  sibling)
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://id.vk.ru/\nHTTP_CODE:200\n'
+    exit 0 ;;
+  exc_youtu)
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://www.youtube.com/\nHTTP_CODE:200\n'
+    exit 0 ;;
+  exc_dzen)
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://sso.passport.yandex.ru/\nHTTP_CODE:200\n'
+    exit 0 ;;
+  sub_12k)
+    body=""
+    for a; do case "$prev" in -o) body="$a" ;; esac; prev="$a"; done
+    [ -n "$body" ] && dd if=/dev/zero bs=1024 count=2 of="$body" 2>/dev/null
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:\nHTTP_CODE:000\nRecv failure: connection reset\n'
+    exit 56 ;;
+  win_16k)
+    body=""
+    for a; do case "$prev" in -o) body="$a" ;; esac; prev="$a"; done
+    [ -n "$body" ] && dd if=/dev/zero bs=1024 count=14 of="$body" 2>/dev/null
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:\nHTTP_CODE:000\n'
+    exit 28 ;;
+  win_26k)
+    body=""
+    for a; do case "$prev" in -o) body="$a" ;; esac; prev="$a"; done
+    [ -n "$body" ] && dd if=/dev/zero bs=1024 count=26 of="$body" 2>/dev/null
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:\nHTTP_CODE:000\n'
+    exit 18 ;;
+  tls_block)
+    printf 'curl: (35) error:1409442E:SSL routines:ssl3_read_bytes:tlsv1 alert protocol version\n'
+    exit 35 ;;
+  peer_incompat)
+    printf 'curl: (35) error:14094410:SSL routines:ssl3_read_bytes:no shared cipher\n'
+    exit 35 ;;
+  *)
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://www.example.com/\nHTTP_CODE:200\n'
+    exit 0 ;;
+esac
 X
 chmod 0755 "$MOCKBIN/curl"
-pa_run() { STATE_DIR="$SANDBOX/pa_state" LISTS_DIR="$SANDBOX/pa_lists" sh -c '. "$1"; probe_attempt curl "$2" example.com 1' _ "$SANDBOX/pa_helpers.sh" "$MOCKBIN/curl"; }
+pa_run() { STATE_DIR="$SANDBOX/pa_state" LISTS_DIR="$SANDBOX/pa_lists" sh -c '. "$1"; probe_attempt curl "$2" "${3:-example.com}" "${4:-1}"' _ "$SANDBOX/pa_helpers.sh" "$MOCKBIN/curl" "${1:-example.com}" "${2:-1}"; }
 
-rm -f "$MOCK_DIR/foreign_redir"
-assert_eq "ok 0" "$(pa_run)" "a redirect within the same site stays ok"
-touch "$MOCK_DIR/foreign_redir"
-assert_eq "fail foreign_redir" "$(pa_run)" "a redirect to another site is reported as a stub"
-rm -f "$MOCK_DIR/foreign_redir"
+MOCK_PA=same; export MOCK_PA
+assert_eq "ok 0" "$(pa_run example.com 1)" "a redirect within the same site stays ok"
+MOCK_PA=foreign
+assert_eq "fail foreign_redir" "$(pa_run example.com 1)" "a redirect to another site is reported as a stub"
+MOCK_PA=cc_mismatch
+assert_eq "fail foreign_redir" "$(pa_run a.co.uk 1)" "unrelated ccSLD domains do not match as same site"
+MOCK_PA=sibling
+assert_eq "ok 0" "$(pa_run m.vk.ru 3)" "sibling subdomains of a parent site stay ok"
+MOCK_PA=exc_youtu
+assert_eq "ok 0" "$(pa_run youtu.be 3)" "declared cross-domain exception youtu.be -> youtube.com stays ok"
+MOCK_PA=exc_dzen
+assert_eq "ok 0" "$(pa_run dzen.ru 3)" "declared exception dzen.ru -> sso.passport.yandex.ru stays ok"
+MOCK_PA=sub_12k
+assert_eq "fail tls_rst" "$(pa_run example.com 3)" "partial read under 12 KB is not classified as TCP16 freeze"
+MOCK_PA=win_16k
+assert_eq "fail freeze" "$(pa_run example.com 3)" "transfer stall in 12..18 KB is classified as freeze"
+MOCK_PA=win_26k
+assert_eq "fail late_freeze" "$(pa_run example.com 3)" "transfer stall in 18..36 KB is classified as late_freeze"
+MOCK_PA=tls_block
+assert_eq "fail tls_block" "$(pa_run example.com 3)" "protocol version rejection maps to tls_block"
+MOCK_PA=peer_incompat
+assert_eq "fail peer_incompat" "$(pa_run example.com 3)" "no shared cipher maps to peer_incompat"
+unset MOCK_PA
 
 # 3. domain-check integrates REAL_IP + DISC on all-drop failure
 cat > "$MOCKBIN/curl" <<'X'
@@ -1452,12 +1509,12 @@ rm -f "$MOCK_DIR/stab.n" "$MOCK_DIR/stab_adapt" "$MOCK_DIR/force_ipdrop"
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
 rm -f "$MOCKBIN/ping"
 
-section "DNS test: DoT probe and answer substitution"
+section "DNS test: RFC 8484 Wire DoH, DoT probe, retries and answer substitution"
 
 # The DNS test judges a resolver's answer against the encrypted resolvers' truth
-# instead of a hand-written list of "suspicious" ranges, and it probes DoT even
-# for resolvers that also speak DoH — the old branch skipped port 853 exactly
-# for the providers that matter, so DoT was never actually measured.
+# instead of a hand-written list of "suspicious" ranges, probes DoH via RFC 8484
+# wire GET (?dns=...) with CA verification, and probes DoT even for resolvers
+# that also speak DoH.
 awk '/^doh_truth_ips\(\)/,/^cmd_probe_tg\(\)/' "$MODDIR/lib/ctl/probe.sh" | sed '/^cmd_probe_tg()/d' > "$SANDBOX/dns_helpers.sh"
 awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/dns_helpers.sh"
 cp "$MOCKBIN/curl" "$SANDBOX/curl.keep"
@@ -1484,28 +1541,66 @@ assert_eq "empty" "$(k 'Server:		8.8.8.8' 0 "104.21.5.7")" "NOERROR without an a
 assert_eq "timeout" "$(k '' 1 "104.21.5.7")" "silence is a substitution"
 assert_eq "unknown" "$(k "$stubbed" 0 '')" "with no truth nothing is judged"
 
-# 2. cmd_probe_dns over mocks: DoT next to DoH, substitution per resolver
+# 1b. RFC 8484 wire DNS parser under both A, CNAME->A, NXDOMAIN and non-DNS input
+printf '\000\000\201\200\000\001\000\001\000\000\000\000\011\162\165\164\162\141\143\153\145\162\003\157\162\147\000\000\001\000\001\300\014\000\001\000\001\000\000\001\054\000\004\150\025\005\007' > "$SANDBOX/wire_a.bin"
+printf '\000\000\201\200\000\001\000\002\000\000\000\000\005\162\165\164\157\162\004\151\156\146\157\000\000\001\000\001\300\014\000\005\000\001\000\000\001\054\000\020\003\143\144\156\005\162\165\164\157\162\004\151\156\146\157\000\300\050\000\001\000\001\000\000\001\054\000\004\254\103\266\012' > "$SANDBOX/wire_cname.bin"
+printf '\000\000\201\203\000\001\000\000\000\000\000\000\010\146\154\151\142\165\163\164\141\002\151\163\000\000\001\000\001' > "$SANDBOX/wire_nxd.bin"
+printf '<html>505 HTTP Version Not Supported</html>' > "$SANDBOX/wire_html.bin"
+
+wire_a_out=$(sh -c '. "$1"; _dns_wire_parse "$2"' _ "$SANDBOX/dns_helpers.sh" "$SANDBOX/wire_a.bin")
+wire_cn_out=$(sh -c '. "$1"; _dns_wire_parse "$2"' _ "$SANDBOX/dns_helpers.sh" "$SANDBOX/wire_cname.bin")
+wire_nxd_out=$(sh -c '. "$1"; _dns_wire_parse "$2"' _ "$SANDBOX/dns_helpers.sh" "$SANDBOX/wire_nxd.bin")
+assert_contains "$wire_a_out" "104.21.5.7" "wire parser extracts direct A record IPv4"
+assert_contains "$wire_cn_out" "172.67.182.10" "wire parser follows CNAME and extracts final A record"
+assert_contains "$wire_nxd_out" "RCODE 3" "wire parser reports NXDOMAIN rcode cleanly"
+sh -c '. "$1"; _dns_wire_parse "$2" >/dev/null 2>&1' _ "$SANDBOX/dns_helpers.sh" "$SANDBOX/wire_html.bin"
+assert_rc 1 "$?" "wire parser rejects non-DNS HTML error pages"
+
+# 2. cmd_probe_dns over mocks: RFC 8484 Wire DoH, DoH-only row, DoT next to DoH, UDP retry & substitution
 mkdir -p "$SANDBOX/dns_lists" "$SANDBOX/dns_state"
 cat > "$SANDBOX/dns_lists/probe_dns.list" <<'X'
 MockA|10.9.9.9|https://mock-a/dns-query|mock-a.dot
 MockB|10.9.9.10||
 MockC|10.9.9.11|https://mock-c/dns-query|
+MockDoH|-|https://mock-doh/dns-query|mock-doh.dot
 X
 cat > "$MOCKBIN/nslookup" <<'X'
 #!/bin/sh
 case "$1" in
-  vk.ru) printf 'Server:\t%s\n\nName:\tvk.ru\nAddress: 87.240.132.78\n' "${2:-8.8.8.8}"; exit 0 ;;
+  vk.ru)
+    [ "$2" = "10.9.9.11" ] && exit 1
+    printf 'Server:\t%s\n\nName:\tvk.ru\nAddress: 87.240.132.78\n' "${2:-8.8.8.8}"; exit 0 ;;
+  gosuslugi.ru)
+    printf 'Server:\t%s\n\nName:\tgosuslugi.ru\nAddress: 95.163.250.10\n' "${2:-8.8.8.8}"; exit 0 ;;
   rutracker.org)
     case "$2" in
       10.9.9.9) printf 'Server:\t10.9.9.9\n\nName:\trutracker.org\nAddress: 198.18.0.5\n'; exit 0 ;;
       10.9.9.10) printf "** server can't find rutracker.org: NXDOMAIN\n"; exit 0 ;;
-      10.9.9.11) printf 'Server:\t10.9.9.11\n\nName:\trutracker.org\nAddress: 104.21.5.7\n'; exit 0 ;;
+      10.9.9.11)
+        if [ ! -f "$MOCK_DIR/dns_retry_done" ]; then
+          touch "$MOCK_DIR/dns_retry_done"
+          exit 1
+        fi
+        printf 'Server:\t10.9.9.11\n\nName:\trutracker.org\nAddress: 104.21.5.7\n'; exit 0 ;;
     esac ;;
+  rutor.info)
+    case "$2" in
+      10.9.9.9) printf 'Server:\t10.9.9.9\n\nName:\trutor.info\nAddress: 198.18.0.5\n'; exit 0 ;;
+      10.9.9.10) printf 'Server:\t10.9.9.10\n\nName:\trutor.info\nAddress: 172.67.182.10\n'; exit 0 ;;
+      10.9.9.11) printf 'Server:\t10.9.9.11\n\nName:\trutor.info\nAddress: 172.67.182.10\n'; exit 0 ;;
+    esac ;;
+  flibusta.is)
+    printf 'Server:\t%s\n\nName:\tflibusta.is\nAddress: 104.21.5.7\n' "${2:-8.8.8.8}"; exit 0 ;;
 esac
 exit 1
 X
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
+if [ "$1" = "--help" ]; then
+  printf 'Usage: curl [options]\n  --next  next op\n  --http2  http2\n'
+  exit 0
+fi
+# Detect DoT probe early
 case "$*" in
   *:853/*)
     [ -f "$MOCK_DIR/dot_mitm" ] && exit 60
@@ -1513,37 +1608,65 @@ case "$*" in
     [ -f "$MOCK_DIR/dot_blocked" ] && exit 28
     exit 56 ;;
 esac
+[ -f "$MOCK_DIR/doh_mitm" ] && exit 60
+[ -f "$MOCK_DIR/doh_noca" ] && { printf 'curl: (35) SSL: unable to get local issuer certificate\n' >&2; exit 35; }
 [ -f "$MOCK_DIR/doh_blocked" ] && exit 28
-case "$*" in
-  *dns.google/resolve*rutracker.org*) printf '{"Status":0,"Answer":[{"data":"104.21.5.7"}]}'; exit 0 ;;
-  *mock-a/dns-query*) printf '{"Status":0,"Answer":[{"data":"87.240.132.78"}]}'; exit 0 ;;
-  *mock-c/dns-query*) printf '{"Status":0,"Answer":[{"data":"104.21.5.7"}]}'; exit 0 ;;
-esac
-exit 7
+
+write_wire() {
+  local target="$1" url="$2"
+  local rc=0
+  case "$url" in
+    *dns.google/resolve*rutracker.org*)
+      [ -n "$target" ] && printf '{"Status":0,"Answer":[{"data":"104.21.5.7"}]}' > "$target" || printf '{"Status":0,"Answer":[{"data":"104.21.5.7"}]}' ;;
+    *mock-a/dns-query*)
+      [ -n "$target" ] && printf '\000\000\201\200\000\001\000\001\000\000\000\000\011\162\165\164\162\141\143\153\145\162\003\157\162\147\000\000\001\000\001\300\014\000\001\000\001\000\000\001\054\000\004\127\360\204\116' > "$target" ;;
+    *mock-c/dns-query*BXJ1dG9y*|*mock-doh/dns-query*BXJ1dG9y*)
+      [ -n "$target" ] && printf '\000\000\201\200\000\001\000\002\000\000\000\000\005\162\165\164\157\162\004\151\156\146\157\000\000\001\000\001\300\014\000\005\000\001\000\000\001\054\000\020\003\143\144\156\005\162\165\164\157\162\004\151\156\146\157\000\300\050\000\001\000\001\000\000\001\054\000\004\254\103\266\012' > "$target" ;;
+    *mock-c/dns-query*|*mock-doh/dns-query*)
+      [ -n "$target" ] && printf '\000\000\201\200\000\001\000\001\000\000\000\000\011\162\165\164\162\141\143\153\145\162\003\157\162\147\000\000\001\000\001\300\014\000\001\000\001\000\000\001\054\000\004\150\025\005\007' > "$target" ;;
+    *) rc=7 ;;
+  esac
+  return $rc
+}
+
+outf=""; last_rc=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) outf="$2"; shift 2 ;;
+    --next) outf=""; shift ;;
+    https://*) write_wire "$outf" "$1"; last_rc=$?; outf=""; shift ;;
+    -m|-H|--connect-timeout|--capath|--resolve|-w) shift 2 ;;
+    *) shift ;;
+  esac
+done
+exit $last_rc
 X
 chmod 0755 "$MOCKBIN/nslookup" "$MOCKBIN/curl"
 
 dns_run() { LISTS_DIR="$SANDBOX/dns_lists" STATE_DIR="$SANDBOX/dns_state" sh -c '. "$1"; cmd_probe_dns' _ "$SANDBOX/dns_helpers.sh" 2>/dev/null; }
 
-rm -f "$MOCK_DIR/dot_blocked" "$MOCK_DIR/doh_blocked"
+rm -f "$MOCK_DIR/dot_blocked" "$MOCK_DIR/dot_mitm" "$MOCK_DIR/dot_noca" "$MOCK_DIR/doh_blocked" "$MOCK_DIR/doh_mitm" "$MOCK_DIR/doh_noca" "$MOCK_DIR/dns_retry_done"
 dns_out=$(dns_run)
-assert_eq "3" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS"' | wc -l | tr -d ' ')" "one DNS line per resolver"
+assert_eq "4" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS"' | wc -l | tr -d ' ')" "one DNS line per resolver including DoH-only row"
 assert_eq "9" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS" { print NF }' | sort -u | tr -d ' ')" "a DNS line carries nine fields"
-assert_eq "measured" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $2 }')" "the truth is measured by the run's own DoH probes"
-assert_eq "2" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $3 }')" "the measured truth carries the resolvers' answers"
+assert_eq "measured" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $2 }')" "the truth is measured by the run's own RFC 8484 DoH probes"
+assert_eq "3" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $3 }')" "the measured truth carries the resolvers' wire A answers"
+assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "RFC 8484 wire DoH probe succeeds on MockA"
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "DoT is probed for a resolver that also speaks DoH"
 assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $7 }')" "a resolver without DoT is not probed on 853"
+assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $5 }')" "DoH-only row with ip=- keeps udp_live=none"
+assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $6 }')" "DoH-only row probes RFC 8484 DoH cleanly"
+assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $5 }')" "gosuslugi.ru fallback recovers udp_live when vk.ru drops"
 assert_eq "stub" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $8 }')" "a stub answer is reported as substitution"
-assert_eq "nxdomain" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $8 }')" "a denied name is reported as substitution"
-assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $8 }')" "an answer matching the truth is not a substitution"
+assert_eq "nxdomain" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $8 }')" "a denied name on any blocked domain is reported as substitution"
+assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $8 }')" "UDP retry + truth match keeps MockC clean"
 assert_contains "$dns_out" "Fake-IP (198.18.0.5)" "the fake-ip stub is named in the detail"
 
 touch "$MOCK_DIR/dot_blocked"
 dns_out=$(dns_run)
 assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "a filtered port 853 is reported as DoT blocked"
 
-# A foreign certificate on 853 is interference, a missing local store is not:
-# the two must not collapse into the same "blocked".
+# Foreign certificates vs missing CA store on both DoT (853) and DoH (443).
 rm -f "$MOCK_DIR/dot_blocked"
 touch "$MOCK_DIR/dot_mitm"
 dns_out=$(dns_run)
@@ -1551,20 +1674,28 @@ assert_eq "mitm" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print
 rm -f "$MOCK_DIR/dot_mitm"
 touch "$MOCK_DIR/dot_noca"
 dns_out=$(dns_run)
-assert_eq "no_ca" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "an unverifiable chain is reported as a missing CA, not as a block"
+assert_eq "no_ca" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "an unverifiable 853 chain is reported as missing CA, not as block"
 rm -f "$MOCK_DIR/dot_noca"
+
+touch "$MOCK_DIR/doh_mitm"
+dns_out=$(dns_run)
+assert_eq "mitm" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "a foreign certificate on DoH is reported as MITM"
+rm -f "$MOCK_DIR/doh_mitm"
+touch "$MOCK_DIR/doh_noca"
+dns_out=$(dns_run)
+assert_eq "no_ca" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "an unverifiable DoH chain is reported as missing CA"
+rm -f "$MOCK_DIR/doh_noca"
 
 # Every encrypted resolver dark: the truth cannot be measured, and a plain stub
 # answer must stay unjudged instead of passing as clean. A fake-IP is still a
 # substitution — that range needs no reference to be recognised.
-rm -f "$MOCK_DIR/dot_blocked"
 touch "$MOCK_DIR/doh_blocked"
 dns_out=$(dns_run)
 assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $2 }')" "with every DoH dark the truth is reported as not measured"
 assert_eq "unknown" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $8 }')" "an address that cannot be judged stays unknown"
 assert_eq "stub" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $8 }')" "a fake-IP answer is a substitution even with no truth"
 
-rm -f "$MOCK_DIR/dot_blocked" "$MOCK_DIR/doh_blocked" "$MOCKBIN/nslookup"
+rm -f "$MOCK_DIR/dot_blocked" "$MOCK_DIR/doh_blocked" "$MOCK_DIR/dns_retry_done" "$MOCKBIN/nslookup"
 cp "$SANDBOX/curl.keep" "$MOCKBIN/curl"
 
 section "TCP16 volume probe: the step that died is the mark"
@@ -1583,13 +1714,18 @@ X
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 case "$*" in
-  --help) printf 'Usage: curl [options]\n  --next  Use a separate operation\n'; exit 0 ;;
+  --help) printf 'Usage: curl [options]\n  --next  Use a separate operation\n  --http1.1  Use HTTP 1.1\n'; exit 0 ;;
   *--next*)
+    # Assert --http1.1, HEAD (-I), and constant 4096-byte X-Pad headers across all 10 steps
+    case "$*" in *--http1.1*) : ;; *) echo "MISSING_HTTP11" >&2; exit 90 ;; esac
+    case "$*" in *" -I "*|"-I "*) : ;; *) echo "MISSING_HEAD" >&2; exit 91 ;; esac
+    max_pad=$(printf '%s\n' "$@" | awk '/^X-Pad: /{ l = length($0) - 7; if (l > m) m = l } END { print m + 0 }')
+    if [ "$max_pad" -ne 4096 ]; then echo "BAD_PAD_LEN=$max_pad" >&2; exit 92; fi
     n=$(cat "$MOCK_DIR/t16_segments" 2>/dev/null)
-    [ -n "$n" ] || n=5
+    [ -n "$n" ] || n=10
     i=0
     while [ "$i" -lt "$n" ]; do printf '200\n'; i=$((i + 1)); done
-    [ "$n" -lt 5 ] && exit 56
+    [ "$n" -lt 10 ] && exit 56
     exit 0 ;;
 esac
 [ -f "$MOCK_DIR/t16_dead" ] && exit 7
@@ -1597,7 +1733,7 @@ printf '0.042'
 exit 0
 X
 chmod 0755 "$MOCKBIN/curl"
-t16_run() { LISTS_DIR="$SANDBOX/t16_lists" SANDBOX="$SANDBOX" sh -c '. "$1"; cmd_probe_tcp16' _ "$SANDBOX/t16_helpers.sh" 2>/dev/null; }
+t16_run() { LISTS_DIR="$SANDBOX/t16_lists" STATE_DIR="$SANDBOX" SANDBOX="$SANDBOX" sh -c '. "$1"; cmd_probe_tcp16' _ "$SANDBOX/t16_helpers.sh" 2>/dev/null; }
 
 rm -f "$SANDBOX/t16_rec.txt" "$MOCK_DIR/t16_dead"
 echo 2 > "$MOCK_DIR/t16_segments"
@@ -1605,13 +1741,17 @@ t16_out=$(t16_run)
 assert_contains "$t16_out" "$(printf 'T16\t0\tHetzner_HE-01\t10.1.2.3\t443\tdetected\t12KB')" "a session cut on the third step is reported at 12 KB"
 assert_contains "$(cat "$SANDBOX/t16_rec.txt" 2>/dev/null)" "Hetzner_HE-01|10.1.2.3|12KB" "a detected window is recorded for the ASN map"
 
+echo 5 > "$MOCK_DIR/t16_segments"
+t16_out=$(t16_run)
+assert_contains "$t16_out" "$(printf 'T16\t0\tHetzner_HE-01\t10.1.2.3\t443\tdetected\t24KB')" "a session cut at 24 KB inside the 40 KB window is detected"
+
 echo 1 > "$MOCK_DIR/t16_segments"
 t16_out=$(t16_run)
 assert_contains "$t16_out" "$(printf '\tearly\t8KB')" "a session cut before the window is not called a volume filter"
 
-echo 5 > "$MOCK_DIR/t16_segments"
+echo 10 > "$MOCK_DIR/t16_segments"
 t16_out=$(t16_run)
-assert_contains "$t16_out" "$(printf '\tclean\t42ms')" "all steps answered means clean"
+assert_contains "$t16_out" "$(printf '\tclean\t42ms')" "all 10 steps answered (40 KB) means clean"
 
 touch "$MOCK_DIR/t16_dead"
 t16_out=$(t16_run)
@@ -1623,10 +1763,10 @@ cp "$SANDBOX/curl.keep" "$MOCKBIN/curl"
 section "White-SNI search: which name survives the filter on a blocked operator"
 
 # Test 4 answers the question the other checks leave open: "the operator is
-# blocked — so what do I put in the fake instead of a name it cuts?". The
-# baseline decides whether a search is even worth starting: a volume filter cuts
-# by bytes, so no name can rescue it, while a killed handshake means the filter
-# is looking at the name.
+# blocked — so what do I put in the fake instead of a name it cuts?". Both a
+# killed handshake (SNI filter) and a transfer-window cut (TCP16 volume) trigger
+# white-SNI search on the lowest-RTT blocked IP; if candidates still die only on
+# the padded payload (no TLS rejection), the operator is reported as pure volume.
 mkdir -p "$SANDBOX/wl_lists" "$SANDBOX/wl_state"
 printf 'Hetzner_HE-01|10.1.2.3|443|\nHetzner_HE-02|10.1.2.4|443|\nCloudflare_CF-01|10.9.9.9|443|\nCloudflare_HTTP_CF-09|10.9.9.8|80|\n' > "$SANDBOX/wl_lists/tcp16.list"
 printf 'ya.ru\nvk.com\nok.ru\n' > "$SANDBOX/wl_lists/whitelist_sni.list"
@@ -1640,27 +1780,50 @@ awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/wl_helpers.sh"
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 case "$*" in
-  *'%{http_code}'*) out=200 ;;
-  *) out=0.012 ;;
+  *--help*) echo "--http1.1"; exit 0 ;;
 esac
-# A name is only tried through --resolve; the baseline and the volume request go
-# to the bare address, which is how the two are told apart here.
+case " $* " in
+  *" -I "*) : ;;
+  *) exit 2 ;;
+esac
 case "$*" in
+  *--http1.1*) : ;;
+  *) exit 2 ;;
+esac
+case "$*" in
+  *'10.1.2.4'*) rtt=0.005 ;;
+  *) rtt=0.025 ;;
+esac
+case "$*" in
+  *'%{http_code}'*) out=200 ;;
+  *) out="$rtt" ;;
+esac
+case "$*" in
+  *"--resolve example.com:443:"*)
+    for ip in $(cat "$MOCK_DIR/wl_tls" 2>/dev/null); do
+      case "$*" in *"$ip"*) exit 35 ;; esac
+    done
+    for ip in $(cat "$MOCK_DIR/wl_cut" 2>/dev/null); do
+      case "$*" in
+        *"$ip"*) case "$*" in *X-Pad*) exit 56 ;; esac ;;
+      esac
+    done
+    printf '%s' "$out"
+    exit 0 ;;
   *--resolve*)
     [ -f "$MOCK_DIR/wl_ban" ] && exit 7
     for n in $(cat "$MOCK_DIR/wl_allow" 2>/dev/null); do
       case "$*" in *"--resolve $n:443:"*) printf '%s' "$out"; exit 0 ;; esac
     done
+    for ip in $(cat "$MOCK_DIR/wl_cut" 2>/dev/null); do
+      case "$*" in
+        *"$ip"*)
+          case "$*" in *X-Pad*) exit 56 ;; esac
+          printf '%s' "$out"; exit 0 ;;
+      esac
+    done
     exit 35 ;;
 esac
-for ip in $(cat "$MOCK_DIR/wl_tls" 2>/dev/null); do
-  case "$*" in *"$ip"*) exit 35 ;; esac
-done
-for ip in $(cat "$MOCK_DIR/wl_cut" 2>/dev/null); do
-  case "$*" in
-    *"$ip"*) case "$*" in *X-Pad*) exit 56 ;; esac ;;
-  esac
-done
 printf '%s' "$out"
 exit 0
 X
@@ -1676,13 +1839,16 @@ rm -f "$MOCK_DIR/wl_ban"
 printf '10.1.2.3\n10.1.2.4\n' > "$MOCK_DIR/wl_cut"
 
 wl_out=$(wl_run)
-assert_contains "$wl_out" "$(printf 'WL\t0\tHetzner\tHetzner_HE-01\t10.1.2.3\tvolume\t2')" "a transfer-window cut is a volume block, not a name to search for"
+assert_contains "$wl_out" "$(printf 'WL\t0\tHetzner\tHetzner_HE-02\t10.1.2.4\tvolume\t2')" "volume cut picks lowest-RTT blocked IP and falls back to volume when candidates die on padding"
 assert_contains "$wl_out" "$(printf 'WL\t1\tCloudflare\t-\t-\tclean\t1')" "an operator with nothing blocked is clean, and port 80 is out of scope"
 assert_contains "$wl_out" "$(printf 'WL_SUM\t2\t1\t0')" "the sum carries the denominator: 2 operators, 1 blocked, 0 found"
 
+printf 'vk.com\n' > "$MOCK_DIR/wl_allow"
+wl_out=$(wl_run)
+assert_contains "$wl_out" "$(printf 'WL\t0\tHetzner\tHetzner_HE-02\t10.1.2.4\tfound\tvk.com')" "white-SNI search also runs on TCP16 volume blocks and finds bypassing names"
+
 : > "$MOCK_DIR/wl_cut"
 printf '10.1.2.3\n10.1.2.4\n' > "$MOCK_DIR/wl_tls"
-printf 'vk.com\n' > "$MOCK_DIR/wl_allow"
 wl_out=$(wl_run)
 assert_contains "$wl_out" "$(printf 'WL\t0\tHetzner\tHetzner_HE-01\t10.1.2.3\tfound\tvk.com')" "a killed handshake is searched and the surviving name is reported"
 
@@ -1696,6 +1862,31 @@ assert_contains "$wl_out" "$(printf '\tbanned\t3')" "every attempt dying before 
 assert_not_contains "$wl_out" "$(printf '\tfound\t')" "a banned operator reports no name"
 
 rm -f "$MOCK_DIR/wl_ban" "$MOCK_DIR/wl_cut" "$MOCK_DIR/wl_tls" "$MOCK_DIR/wl_allow"
+cp "$SANDBOX/curl.keep" "$MOCKBIN/curl"
+
+section "Telegram affinity: primary_media matches the lowest-latency media DC"
+
+mkdir -p "$SANDBOX/tg_lists" "$SANDBOX/tg_state"
+printf 'DC2|149.154.167.51|443\nDC4|149.154.167.91|443\n' > "$SANDBOX/tg_lists/probe_tg.list"
+awk '/^cmd_probe_tg\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" > "$SANDBOX/tg_helpers.sh"
+awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/tg_helpers.sh"
+awk '/^json_str\(\)/,/^}/' "$MODDIR/lib/ctl/core.sh" >> "$SANDBOX/tg_helpers.sh"
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in
+  *149.154.167.51*) printf '0.015' ;;
+  *149.154.167.91*) printf '0.090' ;;
+  *telegram.org*) printf '2621440' ;;
+esac
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+tg_out=$(LISTS_DIR="$SANDBOX/tg_lists" STATE_DIR="$SANDBOX/tg_state" TG_AFFINITY_FILE="$SANDBOX/tg_state/tg_affinity.json" \
+  sh -c '. "$1"; cmd_probe_tg' _ "$SANDBOX/tg_helpers.sh" 2>/dev/null)
+assert_contains "$tg_out" "$(printf 'TG_AFFINITY\tDC2\t149.154.167.51\tprimary_media\t15ms')" "DC2 wins primary_media on lower latency"
+tg_json=$(cat "$SANDBOX/tg_state/tg_affinity.json" 2>/dev/null)
+assert_contains "$tg_json" '"DC2": {"ip": "149.154.167.51", "port": 443, "status": "ok", "latency_ms": 15, "primary_media": true}' "DC2 has primary_media true in affinity JSON"
+assert_contains "$tg_json" '"DC4": {"ip": "149.154.167.91", "port": 443, "status": "ok", "latency_ms": 90, "primary_media": false}' "slower DC4 has primary_media false in affinity JSON"
 cp "$SANDBOX/curl.keep" "$MOCKBIN/curl"
 
 section "Phase 1-3 ctl hardening (lint, @up:, uid0 refcount, stab curl rc, cache, smart_bench)"

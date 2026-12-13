@@ -213,7 +213,7 @@ PROBE_PQ_CURVE=""
 PROBE_PQ_CHECKED=0
 detect_pq_curve() {
   local bin="${1:-curl}"
-  [ "$PROBE_PQ_CHECKED" -eq 1 ] && return 0
+  [ "${PROBE_PQ_CHECKED:-0}" -eq 1 ] && return 0
   PROBE_PQ_CHECKED=1
   if [ -n "$PROBE_PQ_CURVE" ] || [ "${PROBE_NO_PQ:-0}" = "1" ]; then
     return 0
@@ -240,6 +240,38 @@ detect_pq_curve() {
 
 uptime_diff_ms() {
   awk -v t0="${1:-0}" -v t1="${2:-0}" 'BEGIN { d = t1 - t0; if (d < 0) d = 0; printf "%.0f", d * 10 }'
+}
+
+_redirect_allowed() { # <req_host> <eff_host> -> 0 if same site/sibling/declared exception
+  local req_h eff_h rsite="" esite=""
+  req_h=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  eff_h=$(printf '%s' "$2" | tr 'A-Z' 'a-z')
+  req_h="${req_h#www.}"
+  eff_h="${eff_h#www.}"
+  [ "$eff_h" = "$req_h" ] && return 0
+  case "$eff_h" in *."$req_h") return 0 ;; esac
+  case "$req_h" in *."$eff_h") return 0 ;; esac
+  case "$req_h" in *.*.*) rsite="${req_h#*.}" ;; esac
+  case "$eff_h" in *.*.*) esite="${eff_h#*.}" ;; esac
+  if [ -n "$rsite" ] && [ "$rsite" = "$esite" ]; then
+    case "$rsite" in
+      co.*|com.*|org.*|net.*) : ;;
+      *) return 0 ;;
+    esac
+  fi
+  case "$req_h:$eff_h" in
+    messenger.com:facebook.com|\
+    instagram.com:facebook.com|\
+    youtu.be:youtube.com|\
+    studio.youtube.com:accounts.google.com|\
+    googlevideo.com:google.com|\
+    googlevideo.com:video.google.com|\
+    mail.ru:login.vk.ru|\
+    vkvideo.ru:login.vk.ru|\
+    dzen.ru:sso.passport.yandex.ru)
+      return 0 ;;
+  esac
+  return 1
 }
 
 probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=tls1.3, 4=quic] -> "ok <ms>" | "fail <reason>" | "skip <reason>"
@@ -306,7 +338,7 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       local url="https://${target}"
       if [ "$kind" = "curl" ]; then
         local pq=""
-        if [ "$PROBE_PQ_CHECKED" -eq 0 ]; then
+        if [ "${PROBE_PQ_CHECKED:-0}" -eq 0 ]; then
           detect_pq_curve "$bin"
         fi
         [ -n "$PROBE_PQ_CURVE" ] && pq="--curves $PROBE_PQ_CURVE"
@@ -326,7 +358,9 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       ;;
     4) # QUIC / HTTP/3 (UDP 443)
       rm -f "$tmp_body" "$jar"
-      if grep -qFix "$host" "$LISTS_DIR/quic_unsupported.list" 2>/dev/null; then
+      local apex="${host#www.}"
+      if grep -qFix "$host" "$LISTS_DIR/quic_unsupported.list" 2>/dev/null ||
+         grep -qFix "$apex" "$LISTS_DIR/quic_unsupported.list" 2>/dev/null; then
         echo "skip quic_unsupported"
         return
       fi
@@ -376,16 +410,11 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
   # direction (www.example.com -> example.com), is ordinary navigation.
   if [ -n "$eff_url" ]; then
     local eff_host
-    eff_host=$(printf '%s' "$eff_url" | sed 's#^[a-z]*://##; s#/.*##; s#:[0-9]*$##')
-    if [ -n "$eff_host" ] && [ "$eff_host" != "$host" ]; then
-      case "$eff_host" in
-        *".$host") : ;;
-        *)
-          case "$host" in
-            *".$eff_host") : ;;
-            *) rm -f "$tmp_body" "$jar"; echo "fail foreign_redir"; return ;;
-          esac ;;
-      esac
+    eff_host=$(printf '%s' "$eff_url" | tr 'A-Z' 'a-z' | sed 's#^[a-z]*://##; s#/.*##; s#:[0-9]*$##')
+    if [ -n "$eff_host" ] && ! _redirect_allowed "$host" "$eff_host"; then
+      rm -f "$tmp_body" "$jar"
+      echo "fail foreign_redir"
+      return
     fi
   fi
 
@@ -421,14 +450,14 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       ;;
   esac
 
-  if [ "$body_sz" -gt 0 ]; then
+  if [ "$body_sz" -ge 12288 ]; then
     case "$kind:$rc" in
       curl:18|curl:28|curl:52|curl:56|*:124|*:143)
-        if [ "$body_sz" -le 17408 ]; then
+        if [ "$body_sz" -le 18432 ]; then
           echo "fail freeze"
           return
         fi
-        if [ "$body_sz" -le 30000 ]; then
+        if [ "$body_sz" -le 36864 ]; then
           echo "fail late_freeze"
           return
         fi
@@ -439,6 +468,8 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
   case "$kind:$rc:$out" in
     curl:35:*)
       case "$out" in
+        *unsupported\ protocol*|*protocol\ version*|*no\ protocols\ available*) echo "fail tls_block" ;;
+        *no\ cipher*|*no\ shared\ cipher*|*inappropriate\ fallback*) echo "fail peer_incompat" ;;
         *alert*|*Alert*|*unrecognized_name*|*handshake_failure*) echo "fail tls_alert" ;;
         *wrong\ version*|*record\ overflow*|*illegal\ parameter*) echo "fail tls_spoof" ;;
         *Russian\ Trusted*|*Ministry\ of\ Digital*) echo "fail ru_ca" ;;
@@ -450,7 +481,7 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
         *Russian\ Trusted*|*Ministry\ of\ Digital*) echo "fail ru_ca" ;;
         *) echo "fail tls_mitm" ;;
       esac ;;
-    curl:52:*|curl:56:*)
+    curl:18:*|curl:52:*|curl:56:*)
       case "$out" in
         *reset*|*Reset*|*connection\ reset*|*broken\ pipe*) echo "fail tls_rst" ;;
         *invalid\ HTTP*|*Invalid\ HTTP*) echo "fail not_http" ;;
@@ -676,32 +707,41 @@ Google_Cloud_GC-01|147.189.239.240|443|
 Oracle_Cloud_OR-01|153.72.114.110|443|
 OVH_OVH-01|5.196.63.68|443|"
 
-  # 4 KB per step over one keep-alive connection, because that is how the
-  # transfer-window filter is met in life: it cuts a session after a volume, not
-  # after one oversized request. curl keeps its connection cache across --next
-  # segments, so the steps ride one socket and the step that died is the mark —
-  # a number, instead of "somewhere between 16 and 32 KB".
-  #
-  # Five steps, not ten: every step carries its own X-Pad argument, so the whole
-  # command line is the sum of them. Ten steps to 40 KB would put ~220 KiB of
-  # arguments on the stack, and Android's total argv budget is historically 32
-  # pages (128 KiB) — the same E2BIG that v3.3.1 fixed, only on the way in.
-  # Five steps reach 20 KB, which is the window this test is named after.
+  # 4 KB per step over one keep-alive connection (4..40 KB across 10 steps).
+  # Each --next segment sends a fixed ~4 KB random X-Pad header with --http1.1
+  # and HEAD (-I): HTTP/2 HPACK would compress repeated padding down to bytes,
+  # while growing X-Pad quadratically per step would exceed Android's 128 KiB
+  # ARG_MAX and misalign step numbers with bytes transferred on the socket.
   local chunk=4096
-  local steps=5
-  local pad_chunk
-  pad_chunk=$(printf '%*s' "$chunk" '' | tr ' ' 'a')
-  local has_next=0
-  "$bin" --help 2>&1 | grep -q -- '--next' && has_next=1
+  local steps=10
+  local has_next=0 h1_arg="" help_out=""
+  help_out=$("$bin" --help 2>&1 || :)
+  printf '%s\n' "$help_out" | grep -q -- '--next' && has_next=1
+  printf '%s\n' "$help_out" | grep -q -- '--http1\.1' && h1_arg="--http1.1"
   local to_many=""
-  command -v timeout >/dev/null 2>&1 && to_many="timeout 40"
-  # Kept for the fallback below: a curl without --next gets the three fixed sizes.
-  local pad16
-  local pad24
-  local pad32
-  pad16=$(printf '%*s' 16384 '' | tr ' ' 'a')
-  pad24=$(printf '%*s' 24576 '' | tr ' ' 'b')
-  pad32=$(printf '%*s' 32768 '' | tr ' ' 'c')
+  command -v timeout >/dev/null 2>&1 && to_many="timeout 65"
+
+  # Generate 10 distinct pseudo-random 4096-char ASCII headers once per sweep
+  local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
+  local pads_file="$work_dir/t16.pads.$$"
+  mkdir -p "$work_dir" 2>/dev/null
+  awk -v s="$$" -v n="$steps" -v len="$chunk" 'BEGIN {
+    srand(s + 0)
+    c = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    pool = ""
+    plen = len + n * 80
+    for (i = 1; i <= plen; i++) pool = pool substr(c, int(rand() * 62) + 1, 1)
+    for (k = 0; k < n; k++) print substr(pool, 1 + k * 79, len)
+  }' > "$pads_file"
+  # Fallback fixed-size random buffers for curls without --next
+  local pad16 pad24 pad32
+  if [ "$has_next" = 0 ]; then
+    local p4
+    p4=$(head -n1 "$pads_file" 2>/dev/null)
+    pad16="$p4$p4$p4$p4"
+    pad24="$pad16$p4$p4"
+    pad32="$pad24$p4$p4"
+  fi
 
   local idx=0
   printf '%s\n' "$targets" | while IFS='|' read -r provider ip port sni; do
@@ -718,10 +758,10 @@ OVH_OVH-01|5.196.63.68|443|"
       url="$proto://$ip:$port/"
     fi
 
-    # Step 1: 0KB probe — reachability, and the clean timing below
+    # Step 0: 0KB reachability probe + clean RTT timing
     local out0
     local rc0
-    out0=$($to "$bin" -sS -k -o /dev/null $rargs -m 5 --connect-timeout 4 -w "%{time_total}" "$url" 2>&1); rc0=$?
+    out0=$($to "$bin" -sS -k -I $h1_arg -o /dev/null $rargs -m 5 --connect-timeout 4 -w "%{time_total}" "$url" 2>&1); rc0=$?
     if [ "$rc0" != 0 ] && [ "$rc0" != 22 ]; then
       case "$rc0" in
         35|51|58|59|60|77) printf 'T16\t%s\t%s\t%s\t%s\ttls\t%s\n' "$idx" "$provider" "$ip" "$port" "$rc0" ;;
@@ -735,22 +775,18 @@ OVH_OVH-01|5.196.63.68|443|"
     if [ "$has_next" = 1 ]; then
       set --
       local step=1
-      local pad_step=""
-      while [ "$step" -le "$steps" ]; do
+      local pad_line=""
+      while IFS= read -r pad_line; do
+        [ -n "$pad_line" ] || continue
         [ "$step" -gt 1 ] && set -- "$@" --next
-        # Grown by one chunk per step instead of `${pad_all:0:n}`: substring
-        # expansion is not POSIX, and dash — which is what `sh` is on Ubuntu and
-        # in this project's CI — answers it with "Bad substitution".
-        pad_step="$pad_step$pad_chunk"
-        set -- "$@" -sS -k -o /dev/null -m 6 --connect-timeout 4 $rargs \
-          -H "X-Pad: $pad_step" -w '%{http_code}\n' "$url"
+        set -- "$@" -sS -k -I $h1_arg -o /dev/null -m 6 --connect-timeout 4 $rargs \
+          -H "X-Pad: $pad_line" -w '%{http_code}\n' "$url"
         step=$((step + 1))
-      done
+      done < "$pads_file"
       local out_all
       local done_n
       out_all=$($to_many "$bin" "$@" 2>&1)
-      # curl stops at the first hard error, so the segments that answered are
-      # exactly the volume that got through.
+      # curl stops at the first hard error, so (done_n + 1) * 4 KB is the failing step's mark.
       done_n=$(printf '%s\n' "$out_all" | awk '/^[0-9][0-9][0-9]$/ { n++ } END { print n + 0 }')
       if [ "$done_n" -lt "$steps" ]; then
         kb=$(( (done_n + 1) * chunk / 1024 ))
@@ -763,7 +799,7 @@ OVH_OVH-01|5.196.63.68|443|"
       local rcp
       for sz in 16KB 24KB 32KB; do
         case "$sz" in 16KB) pad="$pad16" ;; 24KB) pad="$pad24" ;; 32KB) pad="$pad32" ;; esac
-        outp=$($to "$bin" -sS -k -o /dev/null $rargs -m 6 --connect-timeout 4 -H "X-Pad: $pad" "$url" 2>&1); rcp=$?
+        outp=$($to "$bin" -sS -k -I $h1_arg -o /dev/null $rargs -m 6 --connect-timeout 4 -H "X-Pad: $pad" "$url" 2>&1); rcp=$?
         if [ "$rcp" != 0 ] && [ "$rcp" != 22 ]; then
           case "$rcp:$outp" in
             52:*|56:*|28:*|*:*reset*|*:*timed\ out*|*:*EOF*)
@@ -775,8 +811,7 @@ OVH_OVH-01|5.196.63.68|443|"
     fi
 
     if [ -n "$kb" ]; then
-      # Below the window the session died for its own reasons, not because a
-      # volume was reached — that is a different verdict and a different advice.
+      # Below 12 KB the session died before the transfer-window range.
       if [ "$kb" -lt 12 ]; then
         printf 'T16\t%s\t%s\t%s\t%s\tearly\t%sKB\n' "$idx" "$provider" "$ip" "$port" "$kb"
       else
@@ -792,6 +827,7 @@ OVH_OVH-01|5.196.63.68|443|"
     printf 'T16\t%s\t%s\t%s\t%s\tclean\t%sms\n' "$idx" "$provider" "$ip" "$port" "$ms"
     idx=$((idx + 1))
   done
+  rm -f "$pads_file"
 }
 
 # ------------------------------------------------- white SNI per operator (test 4)
@@ -806,80 +842,86 @@ wl_as_key() { # <provider> -> operator
   printf '%s' "${1%%_*}"
 }
 
-_wl_base() { # <bin> <to> <ip> <pad> -> clean | detected | tls | unreachable
-  local bin="$1" to="$2" ip="$3" pad="$4" out rc
-  out=$($to "$bin" -sS -k -o /dev/null -m 5 --connect-timeout 4 -w '%{http_code}' "https://$ip/" 2>&1)
+_wl_base() { # <bin> <to> <ip> <sni> <pad> <h1_arg> -> "<state><TAB><rtt_ms>"
+  local bin="$1" to="$2" ip="$3" sni="$4" pad="$5" h1_arg="$6" base_sni rargs url out rc rtt_ms
+  base_sni="${sni:-example.com}"
+  rargs="--resolve $base_sni:443:$ip"
+  url="https://$base_sni/"
+  out=$($to "$bin" -sS -k -I $h1_arg -o /dev/null $rargs -m 5 --connect-timeout 4 -w '%{time_total}' "$url" 2>&1)
   rc=$?
   if [ "$rc" != 0 ] && [ "$rc" != 22 ]; then
-    # Same split as the TCP16 tab: a TLS-layer kill is a block, anything else is
-    # the operator not answering at all.
     case "$rc" in
-      35|51|58|59|60|77) printf 'tls' ;;
-      *) printf 'unreachable' ;;
+      35|51|58|59|60|77) printf 'tls\t99999\n' ;;
+      *) printf 'unreachable\t99999\n' ;;
     esac
     return 0
   fi
-  # One 20 KB request, not the five-step run of the TCP16 tab: the search needs
-  # only "blocked or not", not the kilobyte of the cut, and this is six times
-  # cheaper per target.
-  out=$($to "$bin" -sS -k -o /dev/null -m 6 --connect-timeout 4 -H "X-Pad: $pad" -w '%{http_code}' "https://$ip/" 2>&1)
+  rtt_ms=$(awk -v t="${out:-0}" 'BEGIN { printf "%d", t * 1000 }' 2>/dev/null || :)
+  [ -n "$rtt_ms" ] || rtt_ms=0
+  out=$($to "$bin" -sS -k -I $h1_arg -o /dev/null $rargs -m 6 --connect-timeout 4 -H "X-Pad: $pad" -w '%{http_code}' "$url" 2>&1)
   rc=$?
   if [ "$rc" != 0 ] && [ "$rc" != 22 ]; then
-    printf 'detected'
+    case "$rc" in
+      35|51|58|59|60|77) printf 'tls\t%s\n' "$rtt_ms" ;;
+      *) printf 'detected\t%s\n' "$rtt_ms" ;;
+    esac
     return 0
   fi
-  printf 'clean'
+  printf 'clean\t%s\n' "$rtt_ms"
 }
 
-_wl_try() { # <bin> <to> <ip> <sni> <pad> -> "ok <ms>" | "connect <rc>" | "cut <rc>"
-  local bin="$1" to="$2" ip="$3" sni="$4" pad="$5" url rargs out rc ms
+_wl_try() { # <bin> <to> <ip> <sni> <pad> <h1_arg> -> "ok <ms>" | "connect <rc>" | "tls <rc>" | "cut <rc>"
+  local bin="$1" to="$2" ip="$3" sni="$4" pad="$5" h1_arg="$6" url rargs="" out rc ms
   if [ -n "$sni" ]; then
     rargs="--resolve $sni:443:$ip"
     url="https://$sni/"
   else
-    # No name means no SNI extension at all, which is exactly what step 0 wants.
     url="https://$ip/"
   fi
-  # Every attempt carries the same volume as the baseline. A bare handshake would
-  # pass on a transfer-window filter — small requests are exactly what it lets
-  # through — and then "no SNI" would be reported as a working name for every
-  # operator on earth.
-  out=$($to "$bin" -sS -k -o /dev/null -m 6 --connect-timeout 4 $rargs -H "X-Pad: $pad" -w '%{time_total}' "$url" 2>&1)
+  out=$($to "$bin" -sS -k -I $h1_arg -o /dev/null -m 4 --connect-timeout 3 $rargs -H "X-Pad: $pad" -w '%{time_total}' "$url" 2>&1)
   rc=$?
   case "$rc" in
     0|22)
       ms=$(awk -v t="${out:-0}" 'BEGIN { printf "%d", t * 1000 }' 2>/dev/null || :)
       printf 'ok %s' "${ms:-0}" ;;
-    # 7 = refused, 28 = the connect timeout above. Nothing answered the SYN, so
-    # this says nothing about the name — it is the ban signal the caller looks for.
     7|28) printf 'connect %s' "$rc" ;;
-    # A handshake or a transfer that died is the filter still standing in the way.
-    # It is also what a server says when it does not host the name, which is why
-    # a pool that never passes reads as "не найдено", not as "не заблокировано".
+    35|51|58|59|60|77) printf 'tls %s' "$rc" ;;
     *) printf 'cut %s' "$rc" ;;
   esac
 }
 
-_wl_batch() { # <bin> <to> <ip> <pad> <name>... -> "name<TAB>verdict", stops at 3 successes
-  local bin="$1" to="$2" ip="$3" pad="$4"
-  shift 4
-  local name r ok=0
-  # Sequential on purpose: eight connections at once to one operator is how you
-  # earn the rate limit that makes the rest of the batch useless.
+_wl_batch() { # <bin> <to> <ip> <pad> <h1_arg> <name>... -> "name<TAB>verdict"
+  local bin="$1" to="$2" ip="$3" pad="$4" h1_arg="$5"
+  shift 5
+  local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
+  local bdir
+  bdir=$(mktemp -d "$work_dir/wl_b.XXXXXX" 2>/dev/null || echo "$work_dir/wl_b.$$")
+  mkdir -p "$bdir" 2>/dev/null
+  local name k=0
   for name in "$@"; do
-    r=$(_wl_try "$bin" "$to" "$ip" "$name" "$pad")
-    printf '%s\t%s\n' "$name" "$r"
-    case "$r" in
-      ok*) ok=$((ok + 1)); [ "$ok" -ge 3 ] && break ;;
-    esac
+    (
+      local r
+      r=$(_wl_try "$bin" "$to" "$ip" "$name" "$pad" "$h1_arg")
+      printf '%s\t%s\n' "$name" "$r" > "$bdir/$k"
+    ) &
+    k=$((k + 1))
   done
+  wait
+  local j=0
+  while [ "$j" -lt "$k" ]; do
+    [ -f "$bdir/$j" ] && cat "$bdir/$j"
+    j=$((j + 1))
+  done
+  rm -rf "$bdir"
 }
 
 cmd_probe_whitelist() {
   local tool kind bin to=""
   tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
   [ "$kind" = "curl" ] || return 0
-  command -v timeout >/dev/null 2>&1 && to="timeout 12"
+  command -v timeout >/dev/null 2>&1 && to="timeout 10"
+  local h1_arg=""
+  "$bin" --help 2>&1 | grep -q -- '--http1\.1' && h1_arg="--http1.1"
 
   local cand_file="$LISTS_DIR/whitelist_sni.list"
   local cands=""
@@ -894,39 +936,69 @@ cmd_probe_whitelist() {
   [ -f "$LISTS_DIR/tcp16.list" ] && targets=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$LISTS_DIR/tcp16.list" 2>/dev/null | tr -d '\r')
   [ -n "$targets" ] || return 0
 
-  mkdir -p "$STATE_DIR"
+  local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
+  mkdir -p "$work_dir" 2>/dev/null
   local pad
-  pad=$(printf '%*s' 20480 '' | tr ' ' 'a')
+  pad=$(awk -v s="$$" 'BEGIN {
+    srand(s + 0)
+    c = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    out = ""
+    for (i = 1; i <= 20480; i++) out = out substr(c, int(rand() * 62) + 1, 1)
+    printf "%s", out
+  }')
 
-  # Baseline over the 443 targets. A file, not a pipe: the loop below keeps
-  # counters, and a pipeline would run it in a subshell where they are lost.
-  local tf="$STATE_DIR/wl.targets.$$"
-  local pf="$STATE_DIR/wl.plan.$$"
+  # Parallel baseline in batches of 8 over the 443 targets.
+  local tf="$work_dir/wl.targets.$$"
+  local pf="$work_dir/wl.plan.$$"
+  local bdir="$work_dir/wl.base.$$"
+  rm -rf "$bdir"
+  mkdir -p "$bdir" 2>/dev/null
   printf '%s\n' "$targets" > "$tf"
-  : > "$pf"
-  local provider ip port sni st
+  local provider ip port sni ti=0 b=0
   while IFS='|' read -r provider ip port sni; do
     [ -n "$provider" ] || continue
     [ -n "$ip" ] || continue
     [ "${port:-443}" = "443" ] || continue
-    st=$(_wl_base "$bin" "$to" "$ip" "$pad")
-    printf '%s\t%s\t%s\t%s\n' "$(wl_as_key "$provider")" "$provider" "$ip" "$st" >> "$pf"
+    (
+      local res st rtt
+      res=$(_wl_base "$bin" "$to" "$ip" "$sni" "$pad" "$h1_arg")
+      st="${res%%	*}"
+      rtt="${res#*	}"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$(wl_as_key "$provider")" "$provider" "$ip" "$st" "${rtt:-99999}" > "$bdir/$ti"
+    ) &
+    PROBE_WORKERS="${PROBE_WORKERS:-} $!"
+    b=$((b + 1))
+    if [ "$b" -ge 8 ]; then
+      wait
+      PROBE_WORKERS=""
+      b=0
+    fi
+    ti=$((ti + 1))
   done < "$tf"
+  wait
+  PROBE_WORKERS=""
   rm -f "$tf"
 
-  # One row per operator: how many targets it has, how many are blocked, whether
-  # any of them died at the handshake, and the first blocked one to search on.
-  # `-` stands in for an empty field — `read` splits on tab, and tab is IFS
-  # whitespace, so a genuinely empty column would collapse and shift the rest.
-  local gf="$STATE_DIR/wl.groups.$$"
+  : > "$pf"
+  local j=0
+  while [ "$j" -lt "$ti" ]; do
+    [ -f "$bdir/$j" ] && cat "$bdir/$j" >> "$pf"
+    j=$((j + 1))
+  done
+  rm -rf "$bdir"
+
+  # Pick the blocked target with minimum RTT per operator.
+  local gf="$work_dir/wl.groups.$$"
   awk -F'\t' '
-    { as = $1
+    { as = $1; rtt = $5 + 0
       if (!(as in seen)) { seen[as] = 1; order[++n] = as }
       total[as]++
       if ($4 == "detected" || $4 == "tls") {
         blocked[as]++
         if ($4 == "tls") tlsn[as]++
-        if (!(as in bip)) { bip[as] = $3; bprov[as] = $2 }
+        if (!(as in bip) || rtt < brtt[as]) {
+          bip[as] = $3; bprov[as] = $2; brtt[as] = rtt
+        }
       }
     }
     END {
@@ -940,7 +1012,7 @@ cmd_probe_whitelist() {
 
   local idx=0 n_as=0 n_blocked=0 n_ok=0
   local as_total as_blocked as_tls as_ip as_prov
-  local verdict detail tried r out okn nbn connn names batch_n batch_names name i
+  local verdict detail tried out okn nbn connn tls_tries ban_hit all_names batch_n batch_names name i t_as_start t_as_now
   while IFS="$(printf '\t')" read -r as as_total as_blocked as_tls as_ip as_prov; do
     [ -n "$as" ] || continue
     n_as=$((n_as + 1))
@@ -951,63 +1023,74 @@ cmd_probe_whitelist() {
     fi
     n_blocked=$((n_blocked + 1))
 
-    # A volume filter cuts by bytes, not by name, so no SNI can rescue it: the
-    # search would spend the pool to learn what the baseline already said. Those
-    # operators get their own verdict — the advice for them is segmentation, not
-    # a fake name.
-    if [ "$as_tls" -eq 0 ]; then
-      printf 'WL\t%s\t%s\t%s\t%s\tvolume\t%s\n' "$idx" "$as" "$as_prov" "$as_ip" "$as_blocked"
-      idx=$((idx + 1))
-      continue
-    fi
-
     if [ "$cand_n" -eq 0 ]; then
-      printf 'WL\t%s\t%s\t%s\t%s\tnone\t0\n' "$idx" "$as" "$as_prov" "$as_ip"
+      printf 'WL\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$as" "$as_prov" "$as_ip" "$([ "$as_tls" -eq 0 ] && echo volume || echo none)" "$([ "$as_tls" -eq 0 ] && echo "$as_blocked" || echo 0)"
       idx=$((idx + 1))
       continue
     fi
 
-    # No "step 0, empty SNI" here on purpose: the baseline already sent a request
-    # without a name to this very address, and its `tls` verdict is what selected
-    # the operator. Repeating it would measure the same thing twice and could only
-    # ever agree.
+    # Search both TLS-blocked AND TCP16-blocked operators (white SNI often bypasses 16KB too).
     verdict=""
     detail=""
     tried=0
+    tls_tries=0
+    ban_hit=0
+    all_names=""
+    ok_total=0
     batch_n=0
     batch_names=""
     i=0
+    t_as_start=$(date +%s 2>/dev/null || echo 0)
     for name in $cands; do
       i=$((i + 1))
       batch_names="$batch_names $name"
       batch_n=$((batch_n + 1))
-      # A batch runs when it is full, or when the pool is exhausted.
-      if [ "$batch_n" -lt 8 ] && [ "$i" -lt "$cand_n" ]; then continue; fi
-      out=$(_wl_batch "$bin" "$to" "$as_ip" "$pad" $batch_names)
-      okn=$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^ok/ { n++ } END { print n + 0 }')
+      if [ "$batch_n" -lt 5 ] && [ "$i" -lt "$cand_n" ]; then continue; fi
+      out=$(_wl_batch "$bin" "$to" "$as_ip" "$pad" "$h1_arg" $batch_names)
       nbn=$(printf '%s\n' "$out" | awk 'NF >= 2 { n++ } END { print n + 0 }')
       connn=$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^connect/ { n++ } END { print n + 0 }')
       tried=$((tried + nbn))
-      if [ "$okn" -gt 0 ]; then
-        names=$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^ok/ { printf "%s%s", (n++ ? ", " : ""), $1 }')
-        verdict="found"
-        detail="$names"
-        break
+      if printf '%s\n' "$out" | grep -q '	tls '; then
+        tls_tries=$((tls_tries + 1))
+      fi
+      local b_oks
+      b_oks=$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^ok/ { printf "%s%s", (n++ ? ", " : ""), $1 }')
+      if [ -n "$b_oks" ]; then
+        okn=$(printf '%s\n' "$out" | awk -F'\t' '$2 ~ /^ok/ { n++ } END { print n + 0 }')
+        ok_total=$((ok_total + okn))
+        all_names="${all_names:+$all_names, }$b_oks"
+        if [ "$ok_total" -ge 3 ]; then
+          verdict="found"
+          detail="$all_names"
+          break
+        fi
       fi
       if [ "$nbn" -gt 0 ] && [ "$connn" -eq "$nbn" ]; then
-        # Every attempt died before the handshake: the operator is rate-limiting
-        # us, and pushing further only deepens the ban.
-        verdict="banned"
+        ban_hit=1
         break
       fi
       batch_names=""
       batch_n=0
+      t_as_now=$(date +%s 2>/dev/null || echo 0)
+      if [ "$t_as_start" -gt 0 ] && [ "$((t_as_now - t_as_start))" -ge 90 ]; then
+        break
+      fi
     done
-    [ -n "$verdict" ] || verdict="none"
-    case "$verdict" in
-      found) n_ok=$((n_ok + 1)) ;;
-      *) detail="$tried" ;;
-    esac
+
+    if [ "$ok_total" -gt 0 ]; then
+      verdict="found"
+      detail="$all_names"
+      n_ok=$((n_ok + 1))
+    elif [ "$ban_hit" -eq 1 ]; then
+      verdict="banned"
+      detail="$tried"
+    elif [ "$as_tls" -eq 0 ] && [ "$tls_tries" -eq 0 ]; then
+      verdict="volume"
+      detail="$as_blocked"
+    else
+      verdict="none"
+      detail="$tried"
+    fi
     printf 'WL\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$as" "$as_prov" "$as_ip" "$verdict" "$detail"
     idx=$((idx + 1))
   done < "$gf"
@@ -1021,15 +1104,104 @@ cmd_probe_whitelist() {
 # All A records for a name as the encrypted resolvers see them. DoH only: the
 # system resolver is the very thing under test, so it must not decide the truth
 # a substituted answer is judged against.
-doh_truth_ips() { # <domain> <curl_bin> [timeout_prefix] -> one IPv4 per line
-  local host="$1" bin="$2" to="$3" resp
+doh_truth_ips() { # <domain> <curl_bin> [timeout_prefix] [ca_args] -> one IPv4 per line
+  local host="$1"
+  local bin="$2"
+  local to="$3"
+  local ca_args="${4:-}"
+  local resp=""
   [ -n "$bin" ] || return 1
-  resp=$($to "$bin" -s -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  if [ -n "$ca_args" ]; then
+    resp=$($to "$bin" -s $ca_args -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  else
+    resp=$($to "$bin" -s -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  fi
   [ -n "$resp" ] || resp=$($to "$bin" -s -k -m 5 --connect-timeout 3 --resolve "dns.google:443:8.8.8.8" "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
   [ -n "$resp" ] || resp=$($to "$bin" -s -k -m 5 --connect-timeout 3 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null)
   [ -n "$resp" ] || return 1
   printf '%s\n' "$resp" | tr ',' '\n' |
     sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p'
+}
+
+_dns_wire_b64_for() { # <domain> -> RFC 8484 base64url A query
+  case "$1" in
+    rutracker.org) printf 'AAABAAABAAAAAAAACXJ1dHJhY2tlcgNvcmcAAAEAAQ' ;;
+    rutor.info)    printf 'AAABAAABAAAAAAAABXJ1dG9yBGluZm8AAAEAAQ' ;;
+    flibusta.is)   printf 'AAABAAABAAAAAAAACGZsaWJ1c3RhAmlzAAABAAE' ;;
+    vk.ru)         printf 'AAABAAABAAAAAAAAAnZrAnJ1AAABAAE' ;;
+    *)             printf 'AAABAAABAAAAAAAACXJ1dHJhY2tlcgNvcmcAAAEAAQ' ;;
+  esac
+}
+
+# Parse a DNS response file (RFC 8484 wire message, or application/dns-json fallback).
+# Line 1: "RCODE <n>"; remaining lines: IPv4 A records. Fails if body is not valid DNS.
+_dns_wire_parse() { # <response_file>
+  local f="$1"
+  [ -s "$f" ] || return 1
+  if grep -q '"Status"' "$f" 2>/dev/null; then
+    local st
+    st=$(tr ',{}' '\n\n\n' < "$f" | sed -n 's/.*"Status"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | awk 'NR == 1 { print $1; exit }')
+    [ -n "$st" ] || return 1
+    printf 'RCODE %s\n' "$st"
+    tr ',' '\n' < "$f" | sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p'
+    return 0
+  fi
+  (od -An -v -tx1 "$f" 2>/dev/null || od -An -tx1 "$f" 2>/dev/null) | awk '
+    BEGIN {
+      for (i = 0; i < 16; i++) h[substr("0123456789abcdef", i + 1, 1)] = i
+      n = 0
+    }
+    {
+      for (i = 1; i <= NF; i++) {
+        tok = tolower($i)
+        if (length(tok) == 2 && (substr(tok, 1, 1) in h) && (substr(tok, 2, 1) in h)) {
+          b[++n] = h[substr(tok, 1, 1)] * 16 + h[substr(tok, 2, 1)]
+        }
+      }
+    }
+    function skip_name(pos,   l) {
+      while (pos <= n) {
+        l = b[pos]
+        if (l == 0) return pos + 1
+        if (l >= 192) {
+          if (pos + 1 > n) return n + 1
+          return pos + 2
+        }
+        if (l >= 64) return n + 1
+        pos += 1 + l
+      }
+      return n + 1
+    }
+    END {
+      if (n < 12) exit 1
+      qr = int(b[3] / 128) % 2
+      if (qr != 1) exit 1
+      qd = b[5] * 256 + b[6]
+      an = b[7] * 256 + b[8]
+      if (qd > 10 || an > 64) exit 1
+      rcode = b[4] % 16
+      print "RCODE " rcode
+      if (rcode != 0) exit 0
+      p = 13
+      for (q = 0; q < qd; q++) {
+        p = skip_name(p)
+        p += 4
+        if (p > n + 1) exit 0
+      }
+      for (a = 0; a < an; a++) {
+        p = skip_name(p)
+        if (p + 9 > n) exit 0
+        rtype = b[p] * 256 + b[p + 1]
+        rclass = b[p + 2] * 256 + b[p + 3]
+        rdlen = b[p + 8] * 256 + b[p + 9]
+        p += 10
+        if (p + rdlen - 1 > n) exit 0
+        if (rtype == 1 && rclass == 1 && rdlen == 4) {
+          printf "%d.%d.%d.%d\n", b[p], b[p + 1], b[p + 2], b[p + 3]
+        }
+        p += rdlen
+      }
+    }'
 }
 
 nslookup_ips() { # stdin nslookup output -> its address records
@@ -1080,40 +1252,131 @@ dns_answer_kind() { # <nslookup_output> <rc> <truth_ips space separated>
     "$(printf '%s\n' "$1" | nslookup_ips | tr '\n' ' ')" "$3"
 }
 
+_dns_udp_query_once() { # <to> <ns_cmd> <domain> <ip> -> "<status>|<ips>"
+  local to="$1"
+  local ns_cmd="$2"
+  local dom="$3"
+  local ip="$4"
+  local out rc st ips
+  out=$($to $ns_cmd "$dom" "$ip" 2>&1); rc=$?
+  st=$(dns_udp_status "$out" "$rc")
+  if [ "$st" = "timeout" ]; then
+    out=$($to $ns_cmd "$dom" "$ip" 2>&1); rc=$?
+    st=$(dns_udp_status "$out" "$rc")
+  fi
+  ips=$(printf '%s\n' "$out" | nslookup_ips | tr '\n' ' ')
+  ips="${ips% }"
+  printf '%s|%s\n' "$st" "${ips:--}"
+}
+
+_dns_parsed_ips() { # <parsed_output> -> space-separated IPv4 list or '-'
+  local parsed="$1" ips
+  [ -n "$parsed" ] || { printf '-'; return 0; }
+  ips=$(printf '%s\n' "$parsed" | awk 'NR > 1 && /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $1 }' | tr '\n' ' ')
+  ips="${ips% }"
+  printf '%s\n' "${ips:--}"
+}
+
 # One resolver, one row. Runs as a background subshell that only collects and
 # writes a single tab-separated line: nothing is judged here, because the truth
 # a UDP answer is measured against is produced by these very DoH probes.
 _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
   local idx="$1" name="$2" ip="$3" doh="$4" dot="$5"
   local out rc
-  local udp_live="skip" udp_status="timeout" udp_ips=""
-  local doh_state="none" doh_ips="" dot_state="none"
+  local udp_live="skip"
+  local st0="skip" ips0="-" st1="skip" ips1="-" st2="skip" ips2="-"
+  local doh_state="none" dohips0="-" dohips1="-" dohips2="-"
+  local dot_state="none"
 
-  if [ -n "$ns_cmd" ]; then
+  if [ "$ip" = "-" ]; then
+    udp_live="none"
+  elif [ -n "$ns_cmd" ]; then
     out=$($to $ns_cmd vk.ru "$ip" 2>&1); rc=$?
     if [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -qi -e 'timed out' -e 'no answer' -e 'connection refused'; then
       udp_live="ok"
     else
-      udp_live="fail"
+      out=$($to $ns_cmd gosuslugi.ru "$ip" 2>&1); rc=$?
+      if [ "$rc" = 0 ] && ! printf '%s\n' "$out" | grep -qi -e 'timed out' -e 'no answer' -e 'connection refused'; then
+        udp_live="ok"
+      else
+        udp_live="fail"
+      fi
     fi
-    # The blocked name: this answer is the one that gets judged, and its
-    # addresses are kept as text because the judging pass runs later.
-    out=$($to $ns_cmd "$blocked" "$ip" 2>&1); rc=$?
-    udp_status=$(dns_udp_status "$out" "$rc")
-    udp_ips=$(printf '%s\n' "$out" | nslookup_ips | tr '\n' ' ')
-    udp_ips="${udp_ips% }"
+    if [ "$udp_live" = "ok" ]; then
+      local qres
+      qres=$(_dns_udp_query_once "$to" "$ns_cmd" "rutracker.org" "$ip")
+      st0="${qres%%|*}"; ips0="${qres#*|}"
+      qres=$(_dns_udp_query_once "$to" "$ns_cmd" "rutor.info" "$ip")
+      st1="${qres%%|*}"; ips1="${qres#*|}"
+      qres=$(_dns_udp_query_once "$to" "$ns_cmd" "flibusta.is" "$ip")
+      st2="${qres%%|*}"; ips2="${qres#*|}"
+    else
+      out=$($to $ns_cmd rutracker.org "$ip" 2>&1); rc=$?
+      st0=$(dns_udp_status "$out" "$rc")
+      ips0=$(printf '%s\n' "$out" | nslookup_ips | tr '\n' ' ')
+      ips0="${ips0% }"
+      [ -n "$ips0" ] || ips0="-"
+    fi
   fi
 
-  # DoH asks the blocked name too, so its answer can serve as the truth. A
-  # resolver that filters the name (AdGuard Family and the like) still counts as
-  # answering — it just contributes no addresses.
+  # DoH uses RFC 8484 wire GET (?dns=...) with CA verification and --http2 when supported,
+  # falling back to JSON only if a server replies with application/dns-json.
   if [ -n "$doh" ] && [ "$kind" = "curl" ]; then
-    out=$($to "$bin" -s -m 4 -H 'accept: application/dns-json' "$doh?name=${blocked}&type=A" 2>&1); rc=$?
-    if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q '"Status"'; then
+    local q0 q1 q2 w0 w1 w2 err_f verify p0 p1 p2
+    local do_to="${to_doh:-$to}"
+    local use_next="${has_next:-0}"
+    q0=$(_dns_wire_b64_for rutracker.org)
+    q1=$(_dns_wire_b64_for rutor.info)
+    q2=$(_dns_wire_b64_for flibusta.is)
+    w0="$raw_dir/${idx}.w0"
+    w1="$raw_dir/${idx}.w1"
+    w2="$raw_dir/${idx}.w2"
+    err_f="$raw_dir/${idx}.err"
+    verify="-k"
+    [ -n "$ca_args" ] && verify="$ca_args"
+    if [ "$use_next" -eq 1 ]; then
+      $do_to "$bin" -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
+        --next -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w1" "${doh}?dns=${q1}" \
+        --next -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w2" "${doh}?dns=${q2}" \
+        2>"$err_f" >/dev/null
+      rc=$?
+      if [ "$rc" = 4 ] && [ -n "$ca_args" ]; then
+        rm -f "$w0" "$w1" "$w2"
+        $do_to "$bin" -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
+          --next -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w1" "${doh}?dns=${q1}" \
+          --next -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w2" "${doh}?dns=${q2}" \
+          2>"$err_f" >/dev/null
+        rc=$?
+      fi
+    else
+      $to "$bin" -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
+        2>"$err_f" >/dev/null
+      rc=$?
+      if [ "$rc" = 4 ] && [ -n "$ca_args" ]; then
+        rm -f "$w0"
+        $to "$bin" -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
+          2>"$err_f" >/dev/null
+        rc=$?
+      fi
+    fi
+    out=$(cat "$err_f" 2>/dev/null)
+    p0=$(_dns_wire_parse "$w0" 2>/dev/null || :)
+    p1=$(_dns_wire_parse "$w1" 2>/dev/null || :)
+    p2=$(_dns_wire_parse "$w2" 2>/dev/null || :)
+    rm -f "$w0" "$w1" "$w2" "$err_f"
+    if [ "$rc" = 60 ]; then
+      doh_state="mitm"
+    elif [ "$rc" = 35 ] && [ -z "$p0" ] && [ -z "$p1" ] && [ -z "$p2" ]; then
+      case "$out" in
+        *"unable to get local issuer"*|*"unable to get issuer"*) doh_state="no_ca" ;;
+        *self-signed*|*"self signed"*) doh_state="mitm" ;;
+        *) doh_state="fail" ;;
+      esac
+    elif [ -n "$p0" ] || [ -n "$p1" ] || [ -n "$p2" ]; then
       doh_state="ok"
-      doh_ips=$(printf '%s\n' "$out" | tr ',' '\n' |
-        sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' | tr '\n' ' ')
-      doh_ips="${doh_ips% }"
+      dohips0=$(_dns_parsed_ips "$p0")
+      dohips1=$(_dns_parsed_ips "$p1")
+      dohips2=$(_dns_parsed_ips "$p2")
     else
       doh_state="fail"
     fi
@@ -1126,22 +1389,16 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
   if [ -n "$dot" ] && [ "$kind" = "curl" ]; then
     local dot_host="$dot" dot_args=""
     if [ "$dot" = "-" ]; then
-      # `-` used to mean "SNI = the IP", but an IP literal carries no SNI at
-      # all, and a DoT server serving several names answers an unnamed client
-      # with unrecognized_name — a false "853 is blocked". The DoH host on the
-      # same line is the name that certificate actually covers.
       dot_host=$(printf '%s' "$doh" | sed 's#^[a-z]*://##; s#/.*##; s#:[0-9]*$##')
       [ -n "$dot_host" ] || dot_host="$ip"
     fi
-    if [ "$dot_host" != "$ip" ]; then dot_args="--resolve $dot_host:853:$ip"; fi
-    # With a trust store the chain is verified, so an intercepted 853 shows up
-    # as a foreign certificate instead of passing as healthy. Without one `-k`
-    # stays: a missing local store is not a finding about the network.
+    if [ -n "$ip" ] && [ "$ip" != "-" ] && [ "$dot_host" != "$ip" ]; then
+      dot_args="--resolve $dot_host:853:$ip"
+    fi
     local verify="-k"
     [ -n "$ca_args" ] && verify="$ca_args"
     out=$($to "$bin" -sS $verify -m 3 --connect-timeout 3 $dot_args -o /dev/null "https://$dot_host:853/" 2>&1); rc=$?
     if [ "$rc" = 4 ] && [ -n "$ca_args" ]; then
-      # this curl cannot read a hashed directory — fall back to the old probe
       out=$($to "$bin" -sS -k -m 3 --connect-timeout 3 $dot_args -o /dev/null "https://$dot_host:853/" 2>&1); rc=$?
     fi
     case "$rc" in
@@ -1160,9 +1417,9 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
   # `-` stands for an empty address list: `read` splits on tab, and tab is IFS
   # whitespace, so a genuinely empty field would collapse and shift every column
   # after it.
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$idx" "$name" "$ip" "$udp_live" "$udp_status" "${udp_ips:--}" "$doh_state" "${doh_ips:--}" "$dot_state" \
-    > "$raw_dir/$idx"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$idx" "$name" "$ip" "$udp_live" "$st0" "$ips0" "$st1" "$ips1" "$st2" "$ips2" "$doh_state" "$dohips0" "$dohips1" "$dohips2" "$dot_state" \
+    > "$raw_dir/row.$idx"
 }
 
 cmd_probe_dns() {
@@ -1170,11 +1427,23 @@ cmd_probe_dns() {
   local kind
   local bin
   local to=""
+  local to_doh=""
   local ns_cmd=""
   local b
   tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
   [ "$kind" = "none" ] && return 0
-  command -v timeout >/dev/null 2>&1 && to="timeout 6"
+  if command -v timeout >/dev/null 2>&1; then
+    to="timeout 6"
+    to_doh="timeout 8"
+  fi
+  local h2_arg=""
+  local has_next=0
+  if [ "$kind" = "curl" ]; then
+    local help_txt
+    help_txt=$("$bin" --help 2>&1 || :)
+    printf '%s' "$help_txt" | grep -q -- '--http2' && h2_arg="--http2"
+    printf '%s' "$help_txt" | grep -q -- '--next' && has_next=1
+  fi
 
   if command -v nslookup >/dev/null 2>&1; then
     ns_cmd="nslookup"
@@ -1194,11 +1463,6 @@ Quad9|9.9.9.9|https://dns.quad9.net/dns-query|dns.quad9.net
 AdGuard|94.140.14.14|https://dns.adguard-dns.com/dns-query|dns.adguard-dns.com
 Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yandex.net"
 
-  local blocked="rutracker.org"
-  # Android ships its roots as a hashed directory, not a bundle, and that is the
-  # layout curl's --capath expects. On the device this turns the DoT probe from
-  # "did 853 answer anything" into "did it answer with the resolver's own
-  # certificate".
   local ca_args=""
   [ -d /system/etc/security/cacerts ] && ca_args="--capath /system/etc/security/cacerts"
   local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
@@ -1209,9 +1473,6 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
   mkdir -p "$raw_dir" 2>/dev/null
   printf '%s\n' "$servers" > "$srv_file"
 
-  # Phase A — eight resolvers at a time, each on its own three connections. The
-  # sweep costs one resolver's worst case per batch instead of one per resolver,
-  # which is what kept the whole tab from fitting in the interface's budget.
   local idx=0
   local batch=0
   local name
@@ -1235,67 +1496,76 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
   PROBE_WORKERS=""
   rm -f "$srv_file"
 
-  # The truth: what the encrypted resolvers of this run answered for the blocked
-  # name, fake-IPs aside. Asking Google directly is only a fallback for a run
-  # that measured nothing — on a filtered line Google is the first thing to go
-  # dark, which is exactly when the fallback is needed and exactly when it
-  # cannot answer.
-  local truth
-  truth=$(cat "$raw_dir"/* 2>/dev/null | awk -F'\t' '
-    NF >= 8 {
-      n = split($8, a, " ")
-      for (i = 1; i <= n; i++)
-        if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a[i] !~ /^198\.1[89]\./) print a[i]
-    }' | sort -u | tr '\n' ' ')
-  truth="${truth% }"
-  if [ -z "$truth" ]; then
-    truth=$(doh_truth_ips "$blocked" "$bin" "$to" 2>/dev/null | tr '\n' ' ')
-    truth="${truth% }"
-  fi
-  # One space-separated line, so the count is fields, not records.
+  # Per-domain truth from live DoH probes (fake-IPs excluded); google/cloudflare fallback if missing.
+  local t_all t0 t1 t2
+  t0=$(awk -F'\t' 'NF >= 15 { n = split($12, a, " "); for (i=1;i<=n;i++) if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a[i] !~ /^198\.1[89]\./) print a[i] }' "$raw_dir"/row.* 2>/dev/null | sort -u | tr '\n' ' ')
+  t1=$(awk -F'\t' 'NF >= 15 { n = split($13, a, " "); for (i=1;i<=n;i++) if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a[i] !~ /^198\.1[89]\./) print a[i] }' "$raw_dir"/row.* 2>/dev/null | sort -u | tr '\n' ' ')
+  t2=$(awk -F'\t' 'NF >= 15 { n = split($14, a, " "); for (i=1;i<=n;i++) if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a[i] !~ /^198\.1[89]\./) print a[i] }' "$raw_dir"/row.* 2>/dev/null | sort -u | tr '\n' ' ')
+  t0="${t0% }"; t1="${t1% }"; t2="${t2% }"
+  [ -n "$t0" ] || { t0=$(doh_truth_ips rutracker.org "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t0="${t0% }"; }
+  [ -n "$t1" ] || { t1=$(doh_truth_ips rutor.info "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t1="${t1% }"; }
+  [ -n "$t2" ] || { t2=$(doh_truth_ips flibusta.is "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t2="${t2% }"; }
+  t_all=$(printf '%s %s %s\n' "$t0" "$t1" "$t2" | tr ' ' '\n' | grep '^[0-9]' | sort -u)
   local truth_n
-  truth_n=$(printf '%s\n' "$truth" | awk '{ n += NF } END { print n + 0 }')
+  truth_n=$(printf '%s\n' "$t_all" | awk '/^[0-9]/ { n++ } END { print n + 0 }')
   printf 'DNS_TRUTH\t%s\t%s\n' "$([ "$truth_n" -gt 0 ] && echo measured || echo none)" "$truth_n"
 
-  # Phase B — judge in list order, so the rows read like the file.
+  # Phase B — judge in list order across the blocked domains.
   local i=0
-  local r_idx
-  local r_name
-  local r_ip
-  local r_live
-  local r_status
-  local r_ips
-  local r_doh
-  local r_dohips
-  local r_dot
-  local subst
-  local detail
-  local sub_ip
-  while [ -f "$raw_dir/$i" ]; do
-    IFS="$(printf '\t')" read -r r_idx r_name r_ip r_live r_status r_ips r_doh r_dohips r_dot < "$raw_dir/$i"
-    [ "$r_ips" = "-" ] && r_ips=""
-    subst=$(dns_judge_ips "$r_status" "$r_ips" "$truth")
-    sub_ip="${r_ips%% *}"
-    detail="OK"
-    case "$subst" in
-      stub) detail="STUB ($sub_ip)" ;;
-      nxdomain) detail="NXDOMAIN" ;;
-      empty) detail="EMPTY" ;;
-      timeout) detail="TIMEOUT" ;;
-    esac
-    case "$sub_ip" in
-      198.18.*|198.19.*)
-        # A proxy answering in the resolver's place is a substituted answer by
-        # definition, so this one needs no truth to be called what it is.
-        case "$subst" in ok|unknown|empty) subst="stub" ;; esac
-        detail="Fake-IP ($sub_ip)" ;;
-    esac
-    # НСДИ и MSK-IX фильтруют по закону: это не перехват провайдера, поэтому
-    # подмена у них помечается отдельно и в предупреждение не идёт.
-    case "$r_name" in
-      *MSK-IX*|*НСДИ*)
-        case "$subst" in stub|nxdomain|empty) subst="filtered" ;; esac ;;
-    esac
+  local r_idx r_name r_ip r_live st0 ips0 st1 ips1 st2 ips2 r_doh d0 d1 d2 r_dot
+  local subst detail sub_ip has_ok has_unk has_to w_fake w_stub w_nxd w_emp k sk ipk tk s_k
+  while [ -f "$raw_dir/row.$i" ]; do
+    IFS="$(printf '\t')" read -r r_idx r_name r_ip r_live st0 ips0 st1 ips1 st2 ips2 r_doh d0 d1 d2 r_dot < "$raw_dir/row.$i"
+    if [ "$r_live" = "none" ]; then
+      subst="ok"
+      detail="-"
+    else
+      has_ok=0; has_unk=0; has_to=0
+      w_fake=""; w_stub=""; w_nxd=0; w_emp=0
+      for k in 0 1 2; do
+        case "$k" in
+          0) sk="$st0"; ipk="$ips0"; tk="$t0" ;;
+          1) sk="$st1"; ipk="$ips1"; tk="$t1" ;;
+          2) sk="$st2"; ipk="$ips2"; tk="$t2" ;;
+        esac
+        [ "$sk" = "skip" ] && continue
+        [ "$ipk" = "-" ] && ipk=""
+        s_k=$(dns_judge_ips "$sk" "$ipk" "$tk")
+        sub_ip="${ipk%% *}"
+        case "$sub_ip" in
+          198.18.*|198.19.*)
+            [ -n "$w_fake" ] || w_fake="$sub_ip"
+            continue ;;
+        esac
+        case "$s_k" in
+          stub) [ -n "$w_stub" ] || w_stub="$sub_ip" ;;
+          nxdomain) w_nxd=1 ;;
+          empty) w_emp=1 ;;
+          timeout) has_to=1 ;;
+          unknown) has_unk=1 ;;
+          ok) has_ok=1 ;;
+        esac
+      done
+      if [ -n "$w_fake" ]; then
+        subst="stub"; detail="Fake-IP ($w_fake)"
+      elif [ -n "$w_stub" ]; then
+        subst="stub"; detail="STUB ($w_stub)"
+      elif [ "$w_nxd" -eq 1 ]; then
+        subst="nxdomain"; detail="NXDOMAIN"
+      elif [ "$w_emp" -eq 1 ]; then
+        subst="empty"; detail="EMPTY"
+      elif [ "$has_ok" -eq 0 ] && [ "$has_to" -eq 1 ]; then
+        subst="timeout"; detail="TIMEOUT"
+      elif [ "$has_unk" -eq 1 ]; then
+        subst="unknown"; detail="OK"
+      else
+        subst="ok"; detail="OK"
+      fi
+      case "$r_name" in
+        *MSK-IX*|*НСДИ*)
+          case "$subst" in stub|nxdomain|empty) subst="filtered" ;; esac ;;
+      esac
+    fi
     printf 'DNS\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$r_idx" "$r_name" "$r_ip" "$r_live" "$r_doh" "$r_dot" "$subst" "$detail"
     i=$((i + 1))
@@ -1368,8 +1638,6 @@ DC5|91.108.56.130|443"
 
   local nl="
 "
-  local af_json="{${nl}  \"updated_at\": $(date +%s 2>/dev/null || echo 0),${nl}  \"dcs\": {${nl}"
-  local first=1
   while IFS="$(printf '\t')" read -r d_name d_ip d_port d_status d_latency; do
     [ -z "$d_name" ] && continue
     if [ "$d_name" = "DC4" ] || [ "$d_name" = "DC2" ]; then
@@ -1379,8 +1647,14 @@ DC5|91.108.56.130|443"
         best_media_ip="$d_ip"
       fi
     fi
+  done < "$affinity_tmp"
+
+  local af_json="{${nl}  \"updated_at\": $(date +%s 2>/dev/null || echo 0),${nl}  \"dcs\": {${nl}"
+  local first=1
+  while IFS="$(printf '\t')" read -r d_name d_ip d_port d_status d_latency; do
+    [ -z "$d_name" ] && continue
     local is_pm="false"
-    [ "$d_name" = "DC4" ] && is_pm="true"
+    [ "$d_name" = "$best_media_dc" ] && is_pm="true"
     if [ "$first" = 1 ]; then
       first=0
     else

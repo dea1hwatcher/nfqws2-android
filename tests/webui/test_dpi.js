@@ -236,6 +236,17 @@ truthy(sandbox.$('test-recommendation').innerHTML.indexOf('Эталон не и�
 vm.runInContext('dnsTruth = { measured: true, n: 2 }; renderRecommendation()', sandbox);
 truthy(sandbox.$('test-recommendation').innerHTML.indexOf('Эталон не измерен') < 0,
   'a measured reference carries no caveat');
+// 3.7d: DoH-only row rendering (UDP: —, no (-)), DoH MITM warning, and no_ca note
+const dohOnlyHtml = sandbox.renderDnsRow(9, 'LibreDNS', '-', 'none', 'ok', 'ok', 'ok', '-');
+truthy(dohOnlyHtml.indexOf('UDP: —') >= 0 && dohOnlyHtml.indexOf('(-)') < 0 && dohOnlyHtml.indexOf('LibreDNS') >= 0,
+  'DoH-only row renders UDP dash cleanly without (-) placeholder');
+const dohMitmHtml = sandbox.renderDnsRow(10, 'MitmDoH', '1.1.1.1', 'ok', 'mitm', 'ok', 'ok', 'OK');
+truthy(dohMitmHtml.indexOf('DoH: MITM') >= 0 && dohMitmHtml.indexOf('СБОЙ') >= 0,
+  'DoH MITM flags row with failure state');
+vm.runInContext("currentTestTab = 'dns'; dnsResults = { 0: { name: 'A', ip: '-', udp: 'none', doh: 'mitm', dot: 'no_ca', subst: 'ok', detail: '-' } }; dnsTruth = { measured: true, n: 2 }; renderRecommendation();", sandbox);
+const dnsMitmHtml = sandbox.$('test-recommendation').innerHTML;
+truthy(dnsMitmHtml.indexOf('Шифрованный DNS перехватывается') >= 0 && dnsMitmHtml.indexOf('без проверки CA (1)') >= 0,
+  'DNS verdict surfaces DoH MITM interception and missing-CA note');
 vm.runInContext("currentTestTab = 'all'; dnsResults = {}; dnsTruth = null; renderRecommendation()", sandbox);
 
 // 3.7d: a run without curl says which measurements it could not make

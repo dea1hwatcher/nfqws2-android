@@ -463,10 +463,10 @@ const DNS_SUBSTITUTED = ['stub', 'nxdomain', 'empty'];
 function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail){
   const isSubst = DNS_SUBSTITUTED.indexOf(subst) >= 0;
   const isWarn = !isSubst && (udp === 'fail' || subst === 'timeout' || subst === 'filtered' ||
-    doh === 'fail' || dot === 'fail' || dot === 'mitm');
+    doh === 'fail' || doh === 'mitm' || dot === 'fail' || dot === 'mitm');
   const stClass = isSubst ? 'bad' : (isWarn ? 'warn' : 'ok');
   const icName = isSubst ? 'warn' : (isWarn ? 'close' : 'check');
-  /* `mitm` is a foreign certificate on 853, `no_ca` is a missing local trust
+  /* `mitm` is a foreign certificate on 853/443, `no_ca` is a missing local trust
      store — the first is interference, the second is our own blind spot, and
      neither is the plain block that `fail` means. */
   const protoText = v => v === 'ok' ? 'OK'
@@ -476,10 +476,11 @@ function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail){
     .concat(proto(doh, 'DoH'), proto(dot, 'DoT')).join(' · ');
   if(isSubst || subst === 'filtered' || subst === 'timeout') sub += ' · ' + t('Подмена: {0}', detail);
   const trail = isSubst ? t('ПОДМЕНА') : (subst === 'filtered' ? t('ФИЛЬТР') : (isWarn ? t('СБОЙ') : 'OK'));
+  const ipTag = (ip && ip !== '-') ? ' <span class="muted li-mono">(' + esc(ip) + ')</span>' : '';
   return '<div class="list-item two-line" id="dnsrow' + i + '">' +
     '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
     '<span class="li-text">' +
-      '<span class="li-primary truncate">' + esc(name.replace(/_/g, ' ')) + ' <span class="muted li-mono">(' + esc(ip) + ')</span></span>' +
+      '<span class="li-primary truncate">' + esc(name.replace(/_/g, ' ')) + ipTag + '</span>' +
       '<span class="li-secondary">' + esc(sub) + '</span>' +
     '</span>' +
     '<span class="li-trail ' + (isSubst ? 't-label-medium bad' : 'li-value') + '">' + esc(trail) + '</span>' +
@@ -835,12 +836,14 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
   let dnsUdpBlocked = 0;
   let dnsDotBlocked = 0;
   let dnsDotMitm = 0;
+  let dnsDohMitm = 0;
   dnsKeys.forEach(k => {
     const r = dnsRes[k];
     if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) dnsHijacked++;
     if(r.udp === 'fail') dnsUdpBlocked++;
     if(r.dot === 'fail') dnsDotBlocked++;
     if(r.dot === 'mitm') dnsDotMitm++;
+    if(r.doh === 'mitm') dnsDohMitm++;
   });
 
   const tlsVerdicts = Object.values(tlsObj).map(x => x && x.verdict).filter(Boolean);
@@ -909,6 +912,8 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
     dnsWarning = t('Внимание: DNS по UDP не отвечает ({0} серверов) — провайдер блокирует запросы. Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsUdpBlocked);
   } else if(dnsDotMitm > 0){
     dnsWarning = t('Внимание: DoT-соединение перехватывается ({0} серверов) — на порту 853 предъявлен чужой сертификат.', dnsDotMitm);
+  } else if(dnsDohMitm > 0){
+    dnsWarning = t('Внимание: DoH-соединение перехватывается ({0} серверов) — предъявлен чужой сертификат.', dnsDohMitm);
   } else if(dnsDotBlocked > 0){
     dnsWarning = t('Внимание: DoT (порт 853) блокируется ({0} серверов) — шифрованный DNS по TLS недоступен.', dnsDotBlocked);
   }
@@ -930,14 +935,16 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
    strategy autoselection at all. */
 function renderDnsVerdict(el){
   const rows = Object.keys(dnsResults).map(k => dnsResults[k]);
-  let subst = 0, udp = 0, dot = 0, filtered = 0, doh = 0, mitm = 0;
+  let subst = 0, udp = 0, dot = 0, filtered = 0, doh = 0, mitm = 0, dohMitm = 0, noCa = 0;
   rows.forEach(r => {
     if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) subst++;
     if(r.subst === 'filtered') filtered++;
     if(r.udp === 'fail') udp++;
     if(r.dot === 'fail') dot++;
     if(r.dot === 'mitm') mitm++;
+    if(r.doh === 'mitm') dohMitm++;
     if(r.doh === 'fail') doh++;
+    if(r.dot === 'no_ca' || r.doh === 'no_ca') noCa++;
   });
   const total = rows.length;
   let title, reason, cls = 'ok';
@@ -949,6 +956,10 @@ function renderDnsVerdict(el){
     cls = 'warn';
     title = t('DNS отвечает с ограничениями');
     reason = t('{0} серверов недоступны по UDP, {1} — по DoH. Подмены ответов не обнаружено, но часть резолверов сеть не пропускает.', udp, doh);
+  } else if(dohMitm > 0){
+    cls = 'err';
+    title = t('Шифрованный DNS перехватывается');
+    reason = t('{0} серверов предъявили чужой TLS-сертификат на DoH/DoT: соединение расшифровывается по пути.', mitm + dohMitm);
   } else if(mitm > 0){
     cls = 'err';
     title = t('DoT перехватывается');
@@ -969,6 +980,10 @@ function renderDnsVerdict(el){
   if(filtered > 0){
     html += '<div class="helper mt-sm">' + icon('info', 's16') + ' ' +
       esc(t('{0} серверов фильтруют по закону (НСДИ, MSK-IX) — это не перехват провайдера.', filtered)) + '</div>';
+  }
+  if(noCa > 0){
+    html += '<div class="helper mt-sm">' + icon('info', 's16') + ' ' +
+      esc(t('Серверы без проверки CA ({0}): системное хранилище не содержит нужный корень, из статистики сбоев исключены.', noCa)) + '</div>';
   }
   /* Without a measured truth only the shape of an answer can be judged, never
      the address in it, so a clean result here is weaker than it looks. */
