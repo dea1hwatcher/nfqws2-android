@@ -566,17 +566,17 @@ for proj in zapret2 ext nfqws-menu flowseal zapret2-next zapret-manager tachyon 
   assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
 done
 for sha in \
-  dc74b77202299d650faa49aeb01d49e475b4b9d1 \
+  78536d5f7cfa3a01a50dd1ede93b1e50b4546c29 \
   893d36c00f52454c5081ec28edee83ea2467963d \
   71c60a9db0858e2f37f1667f08b2bbac9ed7e752 \
   08d415d4ba1aaa57d139b20f0977a2f452ef706d \
-  8e5b93a41591714554b8067579e619ab9c2e6c5d \
+  18f236eb000e224a7f0da49aeb01d49e475b4b9d1 \
   9cc73da2df2ae58cd9be3dc0f84fe32e439436e4 \
-  eaa176755e6f8d444711a0b76d4dd4a7abbfd919; do
+  621894f504dd0176eae04a9b7a95dc352db070d3; do
   assert_contains "$(cat "$UPSTREAMS")" "\"ref\": \"$sha\"" "upstreams.json records synced ref $sha"
 done
 assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
-  "dc74b77202299d650faa49aeb01d49e475b4b9d1" \
+  "78536d5f7cfa3a01a50dd1ede93b1e50b4546c29" \
   "build-android-binaries pins updated zapret2 SHA"
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"

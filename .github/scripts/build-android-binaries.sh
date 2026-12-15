@@ -30,7 +30,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-$REPO_DIR}"
 
 ZAPRET2_REPO="${ZAPRET2_REPO:-https://github.com/bol-van/zapret2.git}"
 ZAPRET2_TAG="${ZAPRET2_TAG:-master}"
-ZAPRET2_SHA="${ZAPRET2_SHA:-dc74b77202299d650faa49aeb01d49e475b4b9d1}" # v1.0.9 (14.12)
+ZAPRET2_SHA="${ZAPRET2_SHA:-78536d5f7cfa3a01a50dd1ede93b1e50b4546c29}" # v1.0.9+ (15.12)
 
 LUAJIT_RELEASE="${LUAJIT_RELEASE:-2.1-20250826}"
 LUAJIT_VER="2.1"
@@ -281,9 +281,9 @@ build_single_abi() {
   (
     cd "$zapret_src/nfq2"
     CC="$CC" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
-    CFLAGS="-I$deps_dir/include $cpu $MINSIZE -Wno-implicit-function-declaration" \
+    CFLAGS="-std=gnu99 -I$deps_dir/include $cpu $MINSIZE -Wno-implicit-function-declaration" \
     LDFLAGS="-L$deps_dir/lib $LDMINSIZE $pagesize" \
-    make LUA_JIT=1 OPTIMIZE=-Oz \
+    make LUA_JIT=1 MODULES=0 OPTIMIZE=-Oz \
          LUA_CFLAGS="-I$deps_dir/include/luajit-$LUAJIT_VER" \
          LUA_LIB="-L$deps_dir/lib -lluajit-$LUAJIT_LUAVER" \
          -j"$(nproc)" android

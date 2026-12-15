@@ -1,6 +1,6 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-12-14",
+  "updated": "2026-12-15",
   "module": "nfqws2-android v3.3.2",
   "projects": [
     {
@@ -9,10 +9,10 @@
       "repo": "bol-van/zapret2",
       "branch": "master",
       "track": "commits",
-      "ref": "dc74b77202299d650faa49aeb01d49e475b4b9d1",
-      "label": "v1.0.9 (14.12)",
-      "date": "2026-12-14T16:21:57+03:00",
-      "use": "Бинарник nfqws2 (CI build PIN dc74b7720: релиз v1.0.9, nfq2/helpers.c переведён на стандартный IN6_IS_ADDR_UNSPECIFIED вместо ipv6_addr_is_zero, правки docs/manual*.md и builder-linux); каталоги lua/ не менялись; патч 001-tls-reasm-fastpath перебазирован на dc74b7720 с zero-offset/zero-fuzz"
+      "ref": "78536d5f7cfa3a01a50dd1ede93b1e50b4546c29",
+      "label": "v1.0.9+ (15.12)",
+      "date": "2026-12-15T12:43:24Z",
+      "use": "Бинарник nfqws2 (CI build PIN 78536d5f7: --interpreter и luaposix/linenoise, фиксы #if __ANDROID_API__ < 24/28 в getifaddrs/glob/netlink под свежий NDK, сборка Android в CI с MODULES=0 и -std=gnu99); каталоги lua/ не менялись; патч 001-tls-reasm-fastpath перебазирован на 78536d5f7 с zero-offset/zero-fuzz"
     },
     {
       "id": "ext",
@@ -77,10 +77,10 @@
       "repo": "nfqws/nfqws2-keenetic",
       "branch": "master",
       "track": "releases",
-      "ref": "v1.5.3",
-      "label": "v1.5.3 (11.12)",
-      "date": "2026-12-11T00:00:00Z",
-      "use": "Стратегия по умолчанию перенесена из etc/nfqws2/nfqws2.conf v1.5.3: пять вариантов (stun2 + tls_clienthello2, multisplit seqovl=664/681, tls_mod с sni, fake 0x0 с tcp_ack=-66000, hostfakesplit), обработчик http_req перед circular, circular с in-range=-s5556; QUIC-профиль с независимым обработчиком и ipfrag2 второй стратегией; UDP-профиль с out-range=<n2. Блобы tls_clienthello2 и stun2 добавлены. Наши отличия: tcp_nop_del в hostfakesplit (40 байт опций TCP на Android) и отсутствие --fastpath-workaround=auto (workaround MT7621, на телефоне не нужен). Остальное в v1.5.3 — жизненный цикл пакета и init.d, к Android не относится"
+      "ref": "v1.5.4",
+      "label": "v1.5.4 (14.12)",
+      "date": "2026-12-14T14:57:18Z",
+      "use": "Стратегия по умолчанию перенесена из etc/nfqws2/nfqws2.conf v1.5.3: пять вариантов (stun2 + tls_clienthello2, multisplit seqovl=664/681, tls_mod с sni, fake 0x0 с tcp_ack=-66000, hostfakesplit), обработчик http_req перед circular, circular с in-range=-s5556; QUIC-профиль с независимым обработчиком и ipfrag2 второй стратегией; UDP-профиль с out-range=<n2. Блобы tls_clienthello2 и stun2 добавлены. Наши отличия: tcp_nop_del в hostfakesplit (40 байт опций TCP на Android) и отсутствие --fastpath-workaround=auto (workaround MT7621, на телефоне не нужен). В v1.5.4 добавлен откат старта при сбое iptables (у нас уже реализован в service.sh) и перебазирован патч fastpath на v1.0.9"
     },
     {
       "id": "tachyon",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "8e5b93a41591714554b8067579e619ab9c2e6c5d",
-      "label": "v2.0.4-beta.3 (14.12)",
-      "date": "2026-12-14T14:49:09+03:00",
-      "use": "Переносить нечего: v2.0.4-beta.1–beta.3 (OpenWrt nftables 1.0.8 dstnat/srcnat priority, ebpf-in под podman0, Adaptive checkpoints, доработки tachyon-stream/DLNA, Keenetic TProxy и UI/favicon) к Android не относятся"
+      "ref": "18f236eb000e224a7f0da49aeb01d49e475b4b9d1",
+      "label": "v2.0.4-beta.6 (15.12)",
+      "date": "2026-12-15T20:28:50+03:00",
+      "use": "Переносить нечего: v2.0.4-beta.4–beta.6 (политики Keenetic по секциям, eBPF selective discord RTC на OpenWrt, whitelist_probe — в nfqws2-android уже есть wlwatch/wl_probe с контрольными пробами и гистерезисом)"
     },
     {
       "id": "bindhosts",
@@ -133,10 +133,10 @@
       "repo": "RixyPow/netzapret",
       "branch": "master",
       "track": "commits",
-      "ref": "eaa176755e6f8d444711a0b76d4dd4a7abbfd919",
-      "label": "v1.11.2 (14.12)",
-      "date": "2026-12-14T01:02:05+03:00",
-      "use": "Windows-приложение (GUI, автонастройка YouTube/Discord, щит и диагностика). Правки списков — cdn.discordapp.com (config/lists/discord-images.txt) и 34.0.240.0/20 (config/lists/discord-voice-net.txt) — уже покрыты доменом discordapp.com в lists/user.list и суперсетями 34.0.0.0/15 и 34.0.0.0/16 в lists/ipset.list"
+      "ref": "621894f504dd0176eae04a9b7a95dc352db070d3",
+      "label": "v1.11.3 (15.12)",
+      "date": "2026-12-15T19:18:26+03:00",
+      "use": "Windows-приложение (GUI, щит, Doctor). Подсети 35.214.192.0/20 и 35.214.208.0/20 из config/lists/discord-voice-net.txt уже покрыты суперсетью 35.208.0.0/13 в lists/ipset.list"
     },
     {
       "id": "dpi-detector",
