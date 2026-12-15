@@ -67,7 +67,6 @@
   --bottom-inset: var(--window-inset-bottom, env(safe-area-inset-bottom, 0px));
   --appbar-height: 64px;
   --navbar-height: 64px;
-  --navbar-gap: 12px;
   --content-max: 760px;
   --screen-margin: 16px;
   --gap: 12px;

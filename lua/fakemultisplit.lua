@@ -81,6 +81,15 @@ function fakemultisplit(ctx, desync)
 					end
 				end
 
+				local seqovl_val
+				if desync.arg.seqovl then
+					seqovl_val = tonumber(desync.arg.seqovl) or resolve_pos(data, desync.l7payload, desync.arg.seqovl)
+					if not seqovl_val or seqovl_val <= 0 then
+						DLOG("fakemultisplit: seqovl cancelled because could not resolve '"..tostring(desync.arg.seqovl).."'")
+						seqovl_val = nil
+					end
+				end
+
 				local opts_orig = {
 					rawsend = rawsend_opts_base(desync),
 					reconstruct = {},
@@ -113,8 +122,8 @@ function fakemultisplit(ctx, desync)
 
 					local part = string.sub(data, pos_start, pos_end)
 					local seqovl = 0
-					if i==0 and desync.arg.seqovl and tonumber(desync.arg.seqovl)>0 then
-						seqovl = tonumber(desync.arg.seqovl)
+					if i==0 and seqovl_val then
+						seqovl = seqovl_val
 						local pat = "\x00"
 						if desync.arg.seqovl_pattern then
 							if desync.arg.optional and not blob_exist(desync, desync.arg.seqovl_pattern) then
