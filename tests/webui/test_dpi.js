@@ -590,6 +590,15 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
   const dnsPoisonHtml = sandbox.dcRender('poison.example', { mode: 'list', lists: [], ip: '', fakeIp: '', realIp: '93.184.216.34', dnsPoison: '93.184.216.34', disc: '', asset: null, tries: [{ ok: false, v: 'dns_fail' }], keep: '' }, true);
   truthy(dnsPoisonHtml.includes('Блокировка DNS (NXDOMAIN/отказ)') && dnsPoisonHtml.includes('93.184.216.34'), 'dcRender surfaces NXDOMAIN DNS_POISON alongside DoH IP');
 
+  // DNS verdict priority: DoH/DoT TLS MITM must outrank UDP/DoH unavailability warning
+  vm.runInContext("dnsTruth = { measured: true }; dnsResults = { 0: { udp: 'ok', doh: 'fail', dot: 'ok', subst: 'ok' }, 1: { udp: 'fail', doh: 'mitm', dot: 'ok', subst: 'ok' } }; renderDnsVerdict($('dns-verdict'));", sandbox);
+  const mitmVerdictHtml = vm.runInContext("($('dns-verdict') || {}).innerHTML || ''", sandbox);
+  truthy(mitmVerdictHtml.includes('Шифрованный DNS перехватывается') && mitmVerdictHtml.includes('helper err'), 'renderDnsVerdict does not let udp/doh fail warning mask DoH/DoT TLS MITM');
+
+  vm.runInContext("dnsResults = { 0: { udp: 'fail', doh: 'ok', dot: 'mitm', subst: 'ok' } }; renderDnsVerdict($('dns-verdict'));", sandbox);
+  const dotMitmVerdictHtml = vm.runInContext("($('dns-verdict') || {}).innerHTML || ''", sandbox);
+  truthy(dotMitmVerdictHtml.includes('DoT перехватывается') && dotMitmVerdictHtml.includes('helper err'), 'renderDnsVerdict surfaces DoT TLS MITM alongside UDP fail');
+
   finish();
 })().catch(e => {
   console.error(e);

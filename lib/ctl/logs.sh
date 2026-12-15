@@ -216,7 +216,7 @@ cmd_export_logs() { # [target_dir]
 
 # ---------------------------------------------------------------- backup
 # Download archive: config, user lists, apps.list, home nets, strategy edits, imports, ui.json
-BACKUP_LISTS="user exclude ipset ipset_exclude auto probe_hosts probe_ru tcp16 probe_dns probe_tg probe_bench"
+BACKUP_LISTS="user exclude ipset ipset_exclude auto probe_hosts probe_ru tcp16 probe_dns probe_tg probe_bench quic_unsupported"
 cmd_backup_create() { # [ui.json in base64] [target_dir]
   local ui_data=""
   local dest_dir=""

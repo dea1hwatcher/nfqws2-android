@@ -33,7 +33,7 @@ if [ "$did_autostart" = "0" ]; then
   sh "$MODDIR/service.sh" ensure_watchdog >/dev/null 2>&1
 fi
 
-if [ "$ENABLE_HOTSPOT" = "1" ] && [ "$did_autostart" = "0" ] && command -v settings >/dev/null 2>&1; then
+if [ "$ENABLE_HOTSPOT" = "1" ] && { [ "$did_autostart" = "0" ] || ! is_running; } && command -v settings >/dev/null 2>&1; then
   if [ ! -f "$STATE_DIR/tether_dun_orig" ]; then
     mkdir -p "$STATE_DIR" 2>/dev/null || true
     settings get global tether_dun_required 2>/dev/null > "$STATE_DIR/tether_dun_orig" || true

@@ -264,7 +264,7 @@ user_action() { # <command> [args] -> description | empty if not action
     delete-import) echo "deleted imported strategy $2" ;;
     rename-import) echo "renamed strategy $2 -> $3" ;;
     save-list-b64) echo "list $2 saved" ;;
-    add-domain) echo "added domain $2${3:+ to $3}" ;;
+    add-domain) shift; echo "added domain $*" ;;
     clear-auto) echo "auto.list cleared" ;;
     reset-lists) echo "lists reset to defaults" ;;
     set) echo "setting $2=$3" ;;

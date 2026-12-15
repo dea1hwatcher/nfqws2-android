@@ -405,16 +405,16 @@ cmd_doctor() {
   else
     row ok bench "$(M 'хвостов подбора нет' 'no bench leftovers')"
   fi
-  local tp_disp="${TCP_PORTS=80,443}"
-  local up_disp="${UDP_PORTS=443}"
-  [ -z "${TCP_PORTS+x}" ] && tp_disp="80,443" || tp_disp="$TCP_PORTS"
-  [ -z "${UDP_PORTS+x}" ] && up_disp="443" || up_disp="$UDP_PORTS"
-  if [ "${AUTO_PORTS:-0}" = "1" ] || [ "$TCP_PORTS" = "auto" ]; then
+  local tp_disp="80,443"
+  local up_disp="443"
+  [ -n "${TCP_PORTS+x}" ] && tp_disp="$TCP_PORTS"
+  [ -n "${UDP_PORTS+x}" ] && up_disp="$UDP_PORTS"
+  if [ "${AUTO_PORTS:-0}" = "1" ] || [ "${TCP_PORTS:-}" = "auto" ]; then
     tp_disp=$(collect_capture_ports tcp 2>/dev/null)
     [ -n "$tp_disp" ] || tp_disp="80,443"
     tp_disp="$tp_disp (auto)"
   fi
-  if [ "${AUTO_PORTS:-0}" = "1" ] || [ "$UDP_PORTS" = "auto" ]; then
+  if [ "${AUTO_PORTS:-0}" = "1" ] || [ "${UDP_PORTS:-}" = "auto" ]; then
     up_disp=$(collect_capture_ports udp 2>/dev/null)
     [ -n "$up_disp" ] || up_disp="none"
     up_disp="$up_disp (auto)"
@@ -588,7 +588,7 @@ cmd_doctor() {
   fi
   if [ -f "$WN_PIDFILE" ] && kill -0 "$(cat "$WN_PIDFILE" 2>/dev/null)" 2>/dev/null; then
     row ok netwatch "$(M 'работает: мгновенная реакция на смену сети' 'running: instant reaction to network changes')"
-  elif [ "$WATCHDOG" != "1" ] && [ "$HOME_WIFI" != "1" ] && [ "$NET_STRATEGY" != "1" ] && [ "$VPN_PAUSE" != "1" ]; then
+  elif [ "$WATCHDOG" != "1" ] && [ "$HOME_WIFI" != "1" ] && [ "$NET_STRATEGY" != "1" ] && [ "$VPN_PAUSE" != "1" ] && [ "$WL_PAUSE" != "1" ]; then
     row info netwatch "$(M 'выключен вместе с контролем работы' 'off together with the watchdog')"
   elif has_ip; then
     row warn netwatch "$(M 'не запущен — правила обновятся только по watchdog (раз в 20 сек)' 'not running — rules are refreshed by the watchdog only (every 20 s)')"

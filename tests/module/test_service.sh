@@ -313,6 +313,16 @@ assert_file "$PIDFILE" "boot-completed hook maintains running service"
 svc stop >/dev/null 2>&1
 [ -f "$WD_PIDFILE" ] && kill "$(cat "$WD_PIDFILE" 2>/dev/null)" 2>/dev/null
 rm -f "$WD_PIDFILE" "$WN_PIDFILE" "$WL_PIDFILE" "$SK_PIDFILE"
+
+# When ENABLE_HOTSPOT=1 and autostart defers on WL_PAUSE, tether_dun_required 0 is still applied
+printf 'WATCHDOG=0\nAUTOSTART=1\nWL_PAUSE=1\nENABLE_HOTSPOT=1\n' >> "$CONFFILE"
+printf '1\n' > "$WL_FILE"
+rm -f "$MOCK_DIR/settings.log" "$HOME_PAUSED_FILE"
+sh "$MODDIR/boot-completed.sh" >/dev/null 2>&1
+assert_file "$HOME_PAUSED_FILE" "boot-completed records pause when deferred by carrier whitelist"
+assert_contains "$(cat "$MOCK_DIR/settings.log" 2>/dev/null)" "put global tether_dun_required 0" "boot-completed applies tether_dun_required 0 even when autostart defers"
+rm -f "$WL_FILE" "$HOME_PAUSED_FILE"
+conf_reset
 printf 'WATCHDOG=0\n' >> "$CONFFILE"
 
 section "post-fs-data.sh early boot hook"
@@ -1187,6 +1197,22 @@ meta_quic_stop >/dev/null 2>&1
 MOCK_IPT_RESTORE_FAIL=1 meta_quic_start >/dev/null 2>&1
 assert_eq "1" "$(grep -c nfqws_mquic "$MOCK_IPT_STORE/iptables/filter/OUTPUT" 2>/dev/null)" "meta_quic_start falls back to sequential iptables when iptables-restore fails"
 meta_quic_stop >/dev/null 2>&1
+conf_reset
+
+section "SVC_KEEP_PAUSE preserves auto-pause markers across bench cleanup stop"
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\n' >> "$CONFFILE"
+svc start >/dev/null 2>&1
+printf '%s' "HomeSSID" > "$HOME_PAUSED_FILE"
+printf '%s' "OtherSSID" > "$HOME_OVERRIDE_FILE"
+SVC_KEEP_PAUSE=1 svc stop >/dev/null 2>&1
+assert_rc 0 "$svc_rc" "SVC_KEEP_PAUSE=1 svc stop succeeds"
+assert_no_file "$PIDFILE" "SVC_KEEP_PAUSE=1 svc stop stops daemon pidfile"
+assert_file "$HOME_PAUSED_FILE" "SVC_KEEP_PAUSE=1 preserves HOME_PAUSED_FILE"
+assert_file "$HOME_OVERRIDE_FILE" "SVC_KEEP_PAUSE=1 preserves HOME_OVERRIDE_FILE"
+assert_contains "$(cat "$MODDIR/module.prop")" "HomeSSID" "SVC_KEEP_PAUSE=1 restores paused description"
+svc stop >/dev/null 2>&1
+assert_no_file "$HOME_PAUSED_FILE" "plain svc stop still clears HOME_PAUSED_FILE"
 conf_reset
 
 harness_finish

@@ -658,6 +658,9 @@ validate_conf_file() { # <conf_file> [args_out_file]
     args=$(NFQWS_VALIDATE_ALL=1 _startup_args)
     dry_run_check "$args" || exit 1
     if [ -n "$args_out" ]; then
+      # Reuse runtime args without NFQWS_VALIDATE_ALL so empty ipset.list does not
+      # create extra runtime profiles via SVC_ARGS_READY=1.
+      args=$(_startup_args)
       print_safe "$args" > "$args_out" 2>/dev/null || true
     fi
   )

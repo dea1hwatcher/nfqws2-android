@@ -1161,7 +1161,7 @@ assert_eq "0" "$ctl_out" "nothing new the second time"
 rm -f "$MOCKBIN/curl" "$STATE_DIR/tgws_updated"
 
 section "catalog-apply-module preserves quotes, mtproto_initial, and injects lua-init"
-for preset in alt alt11 exp2 hardcorp74 rostelecom; do
+for preset in default circular alt alt11 exp2 hardcorp74 rostelecom; do
   tls_idx=$(awk '!/^[[:space:]]*(#|$)/ { idx++; if ($0 ~ /--lua-desync=hostfakesplit_multi(:| |$)/) { print idx; exit } }' "$REPO_DIR/strategy-catalogs/tcp_tls.list")
   http_idx=$(awk '!/^[[:space:]]*(#|$)/ { idx++; if ($0 ~ /--lua-desync=http_aggressive(:| |$)/) { print idx; exit } }' "$REPO_DIR/strategy-catalogs/tcp_http.list")
   ctl set-strategy "$preset" >/dev/null 2>&1
@@ -1174,6 +1174,8 @@ for preset in alt alt11 exp2 hardcorp74 rostelecom; do
   if [ "$preset" = "hardcorp74" ]; then
     assert_contains "$(cat "$CONFFILE")" "--payload=tls_client_hello,mtproto_initial" "catalog test ($preset): preserved mtproto_initial suffix"
   fi
+  ctl lint >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "catalog test ($preset): lint passes after tcp_tls"
   ctl catalog-apply-module tcp_http "$http_idx" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "catalog test ($preset): apply tcp_http #$http_idx (http_aggressive)"
   sh -n "$CONFFILE" 2>/dev/null
@@ -1182,6 +1184,8 @@ for preset in alt alt11 exp2 hardcorp74 rostelecom; do
   if [ "$preset" = "alt11" ]; then
     assert_contains "$(cat "$CONFFILE")" "--payload=tls_client_hello" "catalog test (alt11): preserved TLS block after HTTP-first replacement"
   fi
+  ctl lint >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "catalog test ($preset): lint passes after tcp_http"
   ctl dry-run >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "catalog test ($preset): dry-run passes"
 done
@@ -2376,5 +2380,67 @@ ctl list-apps check
 assert_rc 0 "$ctl_rc" "list-apps check exits 0 with warm valid cache"
 assert_match "$ctl_out" '^valid:[0-9]+' "list-apps check returns valid:<sig> when cache is fresh"
 rm -f "$STATE_DIR/apps_cache.json" "$STATE_DIR/apps_cache.json.version"
+
+section "Code review v3.3.2 regressions"
+# 1. tr_vodafone and every shipped preset pass conf_trusted_paths_ok; tr_vodafone validates cleanly
+bad_trusted=""
+for sf in "$MODDIR/defaults/nfqws2.conf" "$MODDIR"/strategies/*.conf; do
+  if ! conf_trusted_paths_ok "$sf" >/dev/null 2>&1; then
+    bad_trusted="$bad_trusted ${sf##*/}"
+  fi
+done
+assert_eq "" "$(printf '%s' "$bad_trusted" | sed 's/^ *//')" "every shipped strategy config passes conf_trusted_paths_ok"
+ctl set-strategy tr_vodafone
+assert_rc 0 "$ctl_rc" "tr_vodafone can be selected via set-strategy"
+ctl lint
+assert_rc 0 "$ctl_rc" "tr_vodafone passes ctl lint"
+
+# 2. set-strategy restart does not pass validation-only NFQWS_VALIDATE_ALL ipset args into runtime
+conf_reset
+printf '# empty comments only\n' > "$LISTS_DIR/ipset.list"
+svc start >/dev/null 2>&1 || true
+rm -f "$MOCK_NFQWS_ARGS_FILE"
+ctl set-strategy default restart >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "set-strategy default restart succeeds with empty ipset.list"
+live_argv=$(cat "$MOCK_NFQWS_ARGS_FILE" 2>/dev/null || true)
+assert_not_contains "$live_argv" "--dry-run" "MOCK_NFQWS_ARGS_FILE captured live daemon launch argv"
+assert_not_contains "$live_argv" "--ipset=" "set-strategy restart omits --ipset when ipset.list is empty"
+assert_not_contains "$(cat "$ARGS_FILE" 2>/dev/null || true)" "--ipset=" "ARGS_FILE omits --ipset when ipset.list is empty"
+svc stop >/dev/null 2>&1 || true
+cp -f "$MODDIR/defaults/lists/ipset.list" "$LISTS_DIR/ipset.list" 2>/dev/null || true
+
+# 3. add-domain logs multiple domains accurately instead of mistaking $3 for a list name
+: > "$CONFDIR/logs/service.log"
+ctl add-domain multi1.example multi2.example >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "add-domain accepts multiple domains"
+assert_contains "$(cat "$CONFDIR/logs/service.log")" "added domain multi1.example multi2.example" "add-domain log preserves multiple domains accurately"
+assert_not_contains "$(cat "$CONFDIR/logs/service.log")" "to multi2.example" "add-domain log does not format second domain as target list"
+
+# 4. backup-create / backup-restore preserves quic_unsupported.list
+_qu_orig=""
+[ -f "$LISTS_DIR/quic_unsupported.list" ] && _qu_orig=$(cat "$LISTS_DIR/quic_unsupported.list")
+printf 'quic-test-host.example\n' >> "$LISTS_DIR/quic_unsupported.list"
+ctl backup-create "$(b64 '{}')"
+assert_rc 0 "$ctl_rc" "backup-create succeeds with modified quic_unsupported.list"
+_qu_bak=$(printf '%s' "$ctl_out" | cut -f1)
+: > "$LISTS_DIR/quic_unsupported.list"
+ctl backup-restore "$_qu_bak" >/dev/null 2>&1
+assert_rc 0 "$ctl_rc" "backup-restore restores archive with quic_unsupported.list"
+assert_contains "$(cat "$LISTS_DIR/quic_unsupported.list")" "quic-test-host.example" "quic_unsupported.list survives backup/restore"
+printf '%s' "$_qu_orig" > "$LISTS_DIR/quic_unsupported.list"
+
+# 5. doctor leaves unset TCP_PORTS/UDP_PORTS unset and accounts for WL_PAUSE in netwatch check
+. "$MODDIR/lib/ctl/core.sh"
+. "$MODDIR/lib/ctl/lint.sh"
+unset TCP_PORTS UDP_PORTS WATCHDOG HOME_WIFI NET_STRATEGY VPN_PAUSE WL_PAUSE
+WL_PAUSE=1 WATCHDOG=0 HOME_WIFI=0 NET_STRATEGY=0 VPN_PAUSE=0
+cmd_doctor > "$SANDBOX/doc.out" 2>/dev/null || true
+_doc_wl=$(cat "$SANDBOX/doc.out" 2>/dev/null || true)
+assert_eq "unset" "${TCP_PORTS+set}${TCP_PORTS:-unset}" "cmd_doctor does not mutate unset TCP_PORTS"
+assert_eq "unset" "${UDP_PORTS+set}${UDP_PORTS:-unset}" "cmd_doctor does not mutate unset UDP_PORTS"
+assert_not_contains "$_doc_wl" "выключен вместе с контролем работы" "cmd_doctor does not claim netwatch is off when WL_PAUSE=1"
+assert_not_contains "$_doc_wl" "off together with the watchdog" "cmd_doctor EN string respects WL_PAUSE=1 for netwatch"
+rm -f "$SANDBOX/doc.out"
+load_conf >/dev/null 2>&1
 
 harness_finish

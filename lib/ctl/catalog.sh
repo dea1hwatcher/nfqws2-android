@@ -48,37 +48,114 @@ cmd_get_catalog() {
 
 _cat_replace_payload_block() { # <payload_name> <desync_line> <src_conf> <out_conf>
   NFQWS_CAT_PAYLOAD="$1" NFQWS_CAT_LINE="$2" awk '
+    function remap_line(s, rank,   out_s, num_s, num_n, pref, rest) {
+      if (s ~ /^[[:space:]]*#/) return s
+      out_s = ""
+      while (match(s, /:strategy=[0-9]+/)) {
+        pref = substr(s, 1, RSTART + 9)
+        rest = substr(s, RSTART + RLENGTH)
+        num_s = substr(s, RSTART + 10, RLENGTH - 10)
+        num_n = num_s + 0
+        if (num_n in rank) num_s = rank[num_n]
+        out_s = out_s pref num_s
+        s = rest
+      }
+      return out_s s
+    }
+    function flush_prof(   k, line, out, on, in_blk, skip_dup, replaced, seen, max_s, v, cnt, rank, need_remap, s, num_n) {
+      if (pn == 0) return
+      on = 0; in_blk = 0; skip_dup = 0; replaced = 0
+      for (k = 1; k <= pn; k++) {
+        line = pbuf[k]
+        if (in_blk) {
+          if (line ~ /^[[:space:]]*(--payload=|--(in|out)-range=|--new([[:space:]]|$|"))/ || line ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+            if (!skip_dup) out[++on] = "            " desync
+            in_blk = 0; skip_dup = 0
+          } else if (line ~ /"/) {
+            if (!skip_dup) {
+              out[++on] = "            " desync "\""
+            } else if (on > 0) {
+              sub(/[[:space:]]*$/, "", out[on])
+              out[on] = out[on] "\""
+            } else {
+              out[++on] = "            \""
+            }
+            in_blk = 0; skip_dup = 0
+            continue
+          } else {
+            continue
+          }
+        }
+        if (line ~ pat) {
+          if (replaced) {
+            if (line ~ /"[[:space:]]*$/) {
+              if (on > 0) {
+                sub(/[[:space:]]*$/, "", out[on])
+                out[on] = out[on] "\""
+              } else {
+                out[++on] = "            \""
+              }
+            } else {
+              in_blk = 1; skip_dup = 1
+            }
+            continue
+          }
+          replaced = 1
+          if (line ~ /"[[:space:]]*$/) {
+            sub(/"[[:space:]]*$/, "", line)
+            out[++on] = line
+            out[++on] = "            " desync "\""
+          } else {
+            out[++on] = line
+            in_blk = 1; skip_dup = 0
+          }
+          continue
+        }
+        out[++on] = line
+      }
+      if (in_blk && !skip_dup) out[++on] = "            " desync
+
+      # Keep circular :strategy=1..N numbers contiguous after removing strategies in a replaced block.
+      if (replaced && on > 0) {
+        split("", seen); split("", rank); max_s = 0
+        for (k = 1; k <= on; k++) {
+          if (out[k] ~ /^[[:space:]]*#/) continue
+          s = out[k]
+          while (match(s, /:strategy=[0-9]+/)) {
+            num_n = substr(s, RSTART + 10, RLENGTH - 10) + 0
+            seen[num_n] = 1
+            if (num_n > max_s) max_s = num_n
+            s = substr(s, RSTART + RLENGTH)
+          }
+        }
+        if (max_s > 0) {
+          cnt = 0; need_remap = 0
+          for (v = 1; v <= max_s; v++) {
+            if (v in seen) {
+              cnt++
+              rank[v] = cnt
+              if (v != cnt) need_remap = 1
+            }
+          }
+          if (need_remap) {
+            for (k = 1; k <= on; k++) out[k] = remap_line(out[k], rank)
+          }
+        }
+      }
+      for (k = 1; k <= on; k++) print out[k]
+      pn = 0
+    }
     BEGIN {
       p = ENVIRON["NFQWS_CAT_PAYLOAD"]
       desync = ENVIRON["NFQWS_CAT_LINE"]
-      in_blk = 0
+      pn = 0
       pat = "--payload=" p "([[:space:]]|,|$|\")"
     }
-    in_blk {
-      if ($0 ~ /^[[:space:]]*(--payload=|--(in|out)-range=|--new([[:space:]]|$|"))/ || $0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
-        print "            " desync
-        in_blk = 0
-      } else if ($0 ~ /"/) {
-        print "            " desync "\""
-        in_blk = 0
-        next
-      } else {
-        next
-      }
+    /^[[:space:]]*--new([[:space:]]|$|")/ || /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      flush_prof()
     }
-    $0 ~ pat {
-      if ($0 ~ /"[[:space:]]*$/) {
-        sub(/"[[:space:]]*$/, "")
-        print
-        print "            " desync "\""
-      } else {
-        print
-        in_blk = 1
-      }
-      next
-    }
-    { print }
-    END { if (in_blk) print "            " desync }
+    { pbuf[++pn] = $0 }
+    END { flush_prof() }
   ' "$3" > "$4"
 }
 

@@ -660,7 +660,7 @@ for nb in tls_clienthello_web_max_ru.bin tls_clienthello_alfabank_ru.bin tls_cli
           dtls_clienthello_w3_org.bin syn_packet.bin; do
   assert_file "$REPO_DIR/blobs/$nb" "new verified blob $nb exists in blobs/"
 done
-for nl in fakemultisplit.lua fakemultidisorder.lua; do
+for nl in fakemultisplit.lua fakemultidisorder.lua tls-rnd.lua; do
   assert_file "$REPO_DIR/lua/$nl" "community Lua module $nl exists in lua/"
 done
 assert_contains "$(cat "$REPO_DIR/lua/fakemultisplit.lua")" "function fakemultisplit(" "fakemultisplit defines entrypoint"

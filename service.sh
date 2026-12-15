@@ -1255,7 +1255,16 @@ firewall_apply_locked() {
 case "$1" in
   start)              manual_start ;;
   autostart)          autostart_service ;;
-  stop)               rm -f "$HOME_PAUSED_FILE" "$HOME_OVERRIDE_FILE"; stop ;;
+  stop)
+    if [ "${SVC_KEEP_PAUSE:-0}" = "1" ]; then
+      stop
+      if [ -f "$HOME_PAUSED_FILE" ]; then
+        update_description paused "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)"
+      fi
+    else
+      rm -f "$HOME_PAUSED_FILE" "$HOME_OVERRIDE_FILE"
+      stop
+    fi ;;
   vpn_check|home_check|net_recheck) home_check; smart_net_update; ensure_watchdog ;;
   net_check)          network_strategy_check ;;
   restart)

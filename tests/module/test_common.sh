@@ -422,7 +422,7 @@ conf_reset
 awk 'BEGIN { s = ""; for (i = 1; i <= 6000; i++) s = s " --hostlist-domains=h" i ".example.com"
              print "NFQWS_ARGS_CUSTOM=\"" s "\"" }' >> "$CONFFILE"
 reload_conf
-args=$(NFQWS_VALIDATE_ALL=1 _startup_args 2>&1)
+args=$(_startup_args 2>&1)
 assert_ge "${#args}" 131073 "the sample argument set is above the 128 KiB argv limit"
 
 err=$(validate_conf_file "$CONFFILE" "$SANDBOX/args.out" 2>&1)

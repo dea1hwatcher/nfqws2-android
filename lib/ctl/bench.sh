@@ -1047,7 +1047,7 @@ cmd_bench_strategies() {
       if [ "$orig_running" = "true" ]; then
         sh "$SERVICE" restart >/dev/null 2>&1
       else
-        sh "$SERVICE" stop >/dev/null 2>&1
+        SVC_KEEP_PAUSE=1 sh "$SERVICE" stop >/dev/null 2>&1
       fi
     fi
   }
