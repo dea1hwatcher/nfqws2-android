@@ -1,6 +1,6 @@
 {
   "about": "Что взято из чужих проектов и до какой версии. Обновляется при каждом переносе изменений; читает трекер обновлений и тесты целостности.",
-  "updated": "2026-12-13",
+  "updated": "2026-12-14",
   "module": "nfqws2-android v3.3.2",
   "projects": [
     {
@@ -9,10 +9,10 @@
       "repo": "bol-van/zapret2",
       "branch": "master",
       "track": "commits",
-      "ref": "ffb3054f194e5d903df4e8e0ff9decc52272fb82",
-      "label": "v1.0.9+ (13.12)",
-      "date": "2026-12-13T16:21:05+03:00",
-      "use": "Бинарник nfqws2 (CI build PIN ffb3054f1: откат ConntrackClearLuaIfCutoff после краша, --filter-app-status, ipset с CIDR и пробелами, безопасное чтение без unaligned access в pools.c, -fvisibility=hidden с luaexport.txt); в lua/zapret-antidpi.lua перенесён фикс wssize_fixer (не трогать нулевое окно th_win>0) и обвязки if b_debug then DLOG(...); в lua/zapret-auto.lua исправлена опечатка is_dpi_redirect -> dpi_redirect и добавлены b_debug-гарды; в lua/zapret-lib.lua перенесены b_debug-гарды; патч 001-tls-reasm-fastpath перебазирован на ffb3054f1 с zero-fuzz (конфликт был только в params.h между enum app_known_status и полями fastpath)"
+      "ref": "dc74b77202299d650faa49aeb01d49e475b4b9d1",
+      "label": "v1.0.9 (14.12)",
+      "date": "2026-12-14T16:21:57+03:00",
+      "use": "Бинарник nfqws2 (CI build PIN dc74b7720: релиз v1.0.9, nfq2/helpers.c переведён на стандартный IN6_IS_ADDR_UNSPECIFIED вместо ipv6_addr_is_zero, правки docs/manual*.md и builder-linux); каталоги lua/ не менялись; патч 001-tls-reasm-fastpath перебазирован на dc74b7720 с zero-offset/zero-fuzz"
     },
     {
       "id": "ext",
@@ -32,10 +32,10 @@
       "branch": "main",
       "path": "strategies",
       "track": "commits",
-      "ref": "dbb5c3cc20456dd6a7027ee3f3fa16861332729f",
-      "label": "dbb5c3c (13.12)",
-      "date": "2026-12-13T13:03:56Z",
-      "use": "Ветка меню для роутеров: перевели пресеты на Flowseal 2.0.0 MODE_AUTO (0fde7a6e4), заменили ACTIVE_* на реальные блобы (bb1a559e7) и добавили installer_EasyTier.sh. Пресеты Flowseal 2.0.0 (alt14, fake-tls-auto-alt4, блобы _2/_3 и lua) у нас уже были перенесены напрямую из flowseal, дополнительно переносить нечего"
+      "ref": "893d36c00f52454c5081ec28edee83ea2467963d",
+      "label": "893d36c (14.12)",
+      "date": "2026-12-14T07:11:25Z",
+      "use": "Ветка меню для роутеров (0.11.31–0.11.32): поправили заголовки пресетов для detect_current_strategy и инъекцию --hostlist-exclude=rkn.list только внутрь NFQWS_ARGS_CUSTOM, слили user_extra.list в user.list (555491821) и добавили project-athens.com (c8ab0fe7e). Домен project-athens.com и домены списка уже есть в lists/user.list и lists/exclude.list, переносить нечего"
     },
     {
       "id": "flowseal",
@@ -88,10 +88,10 @@
       "repo": "Dushnilin/tachyon",
       "branch": "main",
       "track": "commits",
-      "ref": "4c6cbb11f42c7fc013b5ee12f617bb1b7b2857b7",
-      "label": "v2.0.3-beta.26+ (13.12)",
-      "date": "2026-12-13T14:58:50+03:00",
-      "use": "Переносить нечего: OpenWrt/Entware LuCI, eBPF, выбор политик доступа TProxy/DNS на Keenetic, sing-box FakeIP IPv6 (2001:2::/48), Tachyon Stream/TV, Доктор, автоапдейтер и фаззер-тесты к Android не относятся"
+      "ref": "8e5b93a41591714554b8067579e619ab9c2e6c5d",
+      "label": "v2.0.4-beta.3 (14.12)",
+      "date": "2026-12-14T14:49:09+03:00",
+      "use": "Переносить нечего: v2.0.4-beta.1–beta.3 (OpenWrt nftables 1.0.8 dstnat/srcnat priority, ebpf-in под podman0, Adaptive checkpoints, доработки tachyon-stream/DLNA, Keenetic TProxy и UI/favicon) к Android не относятся"
     },
     {
       "id": "bindhosts",
@@ -133,10 +133,10 @@
       "repo": "RixyPow/netzapret",
       "branch": "master",
       "track": "commits",
-      "ref": "cbad88911e88a961d4dc7f28c8989e21c9027b99",
-      "label": "v1.11.1+ (13.12)",
-      "date": "2026-12-13T16:27:51+03:00",
-      "use": "Windows-приложение (GUI, оптимизатор winws2, автонастройка Discord, VirusTotal, SaveState). Единственное изменение списков (35.214.224.0/20 в discord-voice-net.txt, 0f2cb196d) уже покрыто суперсетями 35.214.0.0/16 и 35.208.0.0/13 в lists/ipset.list"
+      "ref": "eaa176755e6f8d444711a0b76d4dd4a7abbfd919",
+      "label": "v1.11.2 (14.12)",
+      "date": "2026-12-14T01:02:05+03:00",
+      "use": "Windows-приложение (GUI, автонастройка YouTube/Discord, щит и диагностика). Правки списков — cdn.discordapp.com (config/lists/discord-images.txt) и 34.0.240.0/20 (config/lists/discord-voice-net.txt) — уже покрыты доменом discordapp.com в lists/user.list и суперсетями 34.0.0.0/15 и 34.0.0.0/16 в lists/ipset.list"
     },
     {
       "id": "dpi-detector",

@@ -1,5 +1,5 @@
 diff --git a/docs/manual.en.md b/docs/manual.en.md
-index e38b54204..292dd8947 100644
+index ebac1e4..855a25b 100644
 --- a/docs/manual.en.md
 +++ b/docs/manual.en.md
 @@ -659,6 +659,7 @@ General parameters for all versions - nfqws2, dvtws2, winws2.
@@ -10,7 +10,7 @@ index e38b54204..292dd8947 100644
   --reasm-disable=[type[,type]]                          ; disable fragment reassembly for a list of payloads: tls_client_hello quic_initial. without arguments - disable reasm for everything.
  
  DESYNC ENGINE INIT:
-@@ -1576,6 +1577,12 @@ Currently, two such payloads are supported: `tls_client_hello` and `quic_initial
+@@ -1586,6 +1587,12 @@ Currently, two such payloads are supported: `tls_client_hello` and `quic_initial
  
  For `tls_client_hello`, standard payload assembly of sequential TCP segments is performed, merging them into a single `reasm_data` block.
  
@@ -24,7 +24,7 @@ index e38b54204..292dd8947 100644
  
  Until assembly is finalized, packets are accumulated in the internal buffer without calling Lua. Once finalized, the individual parts are replayed ([replay](#handling-multi-packet-payloads)). The Lua instances receive a dissection of each delayed packet, but with the fields `desync.replay=true`, `desync.replay_piece`, `desync.replay_count`, and `desync.replay_piece_last` set.
 diff --git a/docs/manual.md b/docs/manual.md
-index aa0312b73..4a44e5494 100644
+index 8ff532f..1641076 100644
 --- a/docs/manual.md
 +++ b/docs/manual.md
 @@ -719,6 +719,7 @@ nfqws2 использует стандартный парсер getopt_long_only
@@ -35,7 +35,7 @@ index aa0312b73..4a44e5494 100644
   --reasm-disable=[type[,type]]                          ; отключить сборку фрагментов для списка пейлоадов : tls_client_hello quic_initial . без аргумента - отключить reasm для всего.
  
  DESYNC ENGINE INIT:
-@@ -1715,6 +1716,12 @@ ipv6 extension headers и tcp options представляются в форме
+@@ -1723,6 +1724,12 @@ ipv6 extension headers и tcp options представляются в форме
  
  Для tls_client_hello производится обычная сборка пейлоадов последовательных tcp сегментов и объединение их в единый блок reasm_data.
  
@@ -49,7 +49,7 @@ index aa0312b73..4a44e5494 100644
  
  Пока сборка не финализирована, выполняется накопление пакетов во внутреннем буфере без вызовов Lua. Как только она финализирована, происходит перепроигрывание отдельных частей ([replay](#особенности-приема-многопакетных-пейлоадов)). В Lua инстансы приходит диссект каждого задержанного пакета, но при этом устанавливаются поля desync.replay=true, desync.replay_piece, desync.replay_count и desync.replay_piece_last.
 diff --git a/nfq2/desync.c b/nfq2/desync.c
-index 6ce121186..f861d3e02 100644
+index 6ce1211..f861d3e 100644
 --- a/nfq2/desync.c
 +++ b/nfq2/desync.c
 @@ -18,6 +18,7 @@
@@ -190,7 +190,7 @@ index 6ce121186..f861d3e02 100644
  					return VERDICT_DROP;
  				}
 diff --git a/nfq2/nfqws.c b/nfq2/nfqws.c
-index 8c881ec64..91dc76966 100644
+index 8c881ec..91dc769 100644
 --- a/nfq2/nfqws.c
 +++ b/nfq2/nfqws.c
 @@ -320,10 +320,8 @@ static int nfq_cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg, struct nfq_da
@@ -261,7 +261,7 @@ index 8c881ec64..91dc76966 100644
  #ifdef __linux__
  	result = nfq_main();
 diff --git a/nfq2/params.h b/nfq2/params.h
-index 5592ba2e6..fb8dc77ac 100644
+index 5592ba2..fb8dc77 100644
 --- a/nfq2/params.h
 +++ b/nfq2/params.h
 @@ -56,6 +56,7 @@ extern const uint8_t fake_tls_clienthello_default[680];
