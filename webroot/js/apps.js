@@ -6,6 +6,7 @@ const APP_MODES = [
   ['exclude', 'Все, кроме выбранных']
 ];
 let pkgsCheckedAt = 0;
+let pkgsCacheSig = '';
 async function appsInit(){
   if(pkgs.length){
     drawPk();
@@ -13,30 +14,38 @@ async function appsInit(){
     // so opening the page repeatedly must not re-download it every time.
     if(Date.now() - pkgsCheckedAt > 60000){
       pkgsCheckedAt = Date.now();
-      ctlx(['list-apps']).then(r => {
-        if(!r.code && r.out){
-          const raw = r.out.trim();
-          if(raw.startsWith('[')){
-            try {
-              const next = JSON.parse(raw);
-              let changed = next.length !== pkgs.length;
-              if(!changed){
-                for(let i = 0; i < next.length; i++){
-                  const a = next[i], b = pkgs[i];
-                  const pa = typeof a === 'string' ? a : (a.pkg || '');
-                  const pb = typeof b === 'string' ? b : (b.pkg || '');
-                  const na = typeof a === 'string' ? a : (a.name || '');
-                  const nb = typeof b === 'string' ? b : (b.name || '');
-                  if(pa !== pb || na !== nb){ changed = true; break; }
-                }
-              }
-              if(changed){
-                pkgs = next;
-                drawPk(false);
-              }
-            } catch(_){}
-          }
+      ctlx(['list-apps', 'check']).then(ck => {
+        const sig = (!ck.code && ck.out) ? ck.out.trim() : '';
+        if(sig && sig.startsWith('valid:') && (!pkgsCacheSig || pkgsCacheSig === sig)){
+          pkgsCacheSig = sig;
+          return;
         }
+        ctlx(['list-apps']).then(r => {
+          if(!r.code && r.out){
+            const raw = r.out.trim();
+            if(raw.startsWith('[')){
+              try {
+                const next = JSON.parse(raw);
+                let changed = next.length !== pkgs.length;
+                if(!changed){
+                  for(let i = 0; i < next.length; i++){
+                    const a = next[i], b = pkgs[i];
+                    const pa = typeof a === 'string' ? a : (a.pkg || '');
+                    const pb = typeof b === 'string' ? b : (b.pkg || '');
+                    const na = typeof a === 'string' ? a : (a.name || '');
+                    const nb = typeof b === 'string' ? b : (b.name || '');
+                    if(pa !== pb || na !== nb){ changed = true; break; }
+                  }
+                }
+                pkgsCacheSig = '';
+                if(changed){
+                  pkgs = next;
+                  drawPk(false);
+                }
+              } catch(_){}
+            }
+          }
+        });
       });
     }
   } else {
@@ -75,6 +84,8 @@ async function loadPk(force){
     if(raw.startsWith('[')){
       try {
         pkgs = JSON.parse(raw);
+        pkgsCheckedAt = Date.now();
+        pkgsCacheSig = '';
       } catch(_){
         if(!pkgs.length) pkgs = raw.split('\n').map(s => s.trim()).filter(Boolean);
       }

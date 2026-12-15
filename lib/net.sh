@@ -6,9 +6,49 @@
 # Part of the module shell library: sourced from lib/common.sh, nothing
 # here runs on its own.
 
+_NET_CACHE_ACTIVE=0
+_NC_DEV_SET=0
+_NC_DEV=""
+_NC_SSID_SET=0
+_NC_SSID=""
+_NC_SSID_RC=1
+_NC_VPN_SET=0
+_NC_VPN_RC=1
+
+# Per-tick network query cache for watchdog/netwatch loops (parent + forked subshells).
+net_tick_begin() {
+  local need_ssid="${1:-0}" need_vpn="${2:-0}"
+  _NET_CACHE_ACTIVE=1
+  _NC_DEV_SET=0; _NC_DEV=""
+  _NC_SSID_SET=0; _NC_SSID=""; _NC_SSID_RC=1
+  _NC_VPN_SET=0; _NC_VPN_RC=1
+  _NC_DEV=$(_route_interface_raw)
+  _NC_DEV_SET=1
+  if [ "$need_ssid" = "1" ]; then
+    if _NC_SSID=$(_current_ssid_raw); then
+      _NC_SSID_RC=0
+    else
+      _NC_SSID=""
+      _NC_SSID_RC=1
+    fi
+    _NC_SSID_SET=1
+  fi
+  if [ "$need_vpn" = "1" ]; then
+    if _vpn_active_raw; then _NC_VPN_RC=0; else _NC_VPN_RC=1; fi
+    _NC_VPN_SET=1
+  fi
+}
+
+net_tick_end() {
+  _NET_CACHE_ACTIVE=0
+  _NC_DEV_SET=0; _NC_DEV=""
+  _NC_SSID_SET=0; _NC_SSID=""; _NC_SSID_RC=1
+  _NC_VPN_SET=0; _NC_VPN_RC=1
+}
+
 # ---------------------------------------------------------------- home Wi-Fi
 # Current SSID, rc 1 if not on Wi-Fi. cmd wifi needs Android 11; dumpsys is the fallback.
-current_ssid() {
+_current_ssid_raw() {
   local out s
   out=$(cmd wifi status </dev/null 2>/dev/null)   # no stdin: cmd can block waiting for input
   case "$out" in
@@ -22,6 +62,13 @@ current_ssid() {
   esac
   case "$s" in ''|'<unknown ssid>'|'<none>'|0x) return 1 ;; esac
   printf '%s' "$s"
+}
+current_ssid() {
+  if [ "${_NET_CACHE_ACTIVE:-0}" = "1" ] && [ "${_NC_SSID_SET:-0}" = "1" ]; then
+    [ "$_NC_SSID_RC" = "0" ] && printf '%s' "$_NC_SSID"
+    return "${_NC_SSID_RC:-1}"
+  fi
+  _current_ssid_raw
 }
 ssid_is_home() {
   if [ -z "$1" ] || [ ! -f "$HOME_FILE" ]; then return 1; fi
@@ -52,13 +99,20 @@ active_ssid() {
   printf '%s' "$s"
 }
 
-route_interface() {
+_route_interface_raw() {
   local dev
   dev=$(ip route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
   if [ -z "$dev" ]; then
     dev=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
   fi
   printf '%s' "$dev"
+}
+route_interface() {
+  if [ "${_NET_CACHE_ACTIVE:-0}" = "1" ] && [ "${_NC_DEV_SET:-0}" = "1" ]; then
+    printf '%s' "$_NC_DEV"
+    return 0
+  fi
+  _route_interface_raw
 }
 
 _wlan_up() { # 0 when a Wi-Fi interface is up
@@ -216,7 +270,7 @@ vpn_ip_rules() {
 
 # ---------------------------------------------------------------- VPN pause
 # Returns 0 if an active VPN interface is up (tun+, wg+, awg+, vpn+, warp+, ppp+, tap+, tailscale+)
-vpn_active() {
+_vpn_active_raw() {
   local dev flags i rules="" got=0
   local n="${NFQWS_SYSNET:-/sys/class/net}"
   for dev in "$n"/tun* "$n"/wg* "$n"/awg* "$n"/vpn* "$n"/warp* "$n"/ppp* "$n"/ipsec* "$n"/tap* "$n"/tailscale*; do
@@ -247,6 +301,12 @@ vpn_active() {
     fi
   fi
   return 1
+}
+vpn_active() {
+  if [ "${_NET_CACHE_ACTIVE:-0}" = "1" ] && [ "${_NC_VPN_SET:-0}" = "1" ]; then
+    return "${_NC_VPN_RC:-1}"
+  fi
+  _vpn_active_raw
 }
 
 # ---------------------------------------------------------------- network strategy caching

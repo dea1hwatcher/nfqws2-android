@@ -471,4 +471,64 @@ assert_contains "$(cat "$base_f")" "host.example" "BENCH_VERIFY_PHASE=1 preserve
 unset BENCH_VERIFY_PHASE
 rm -f "$base_f" "$BENCH_STATS" "$res_f"
 
+section "bench: channel precheck emits BENCH_WARN for whitelist and wave"
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+case "$*" in
+  *http://ya.ru/*) printf '%s' "${MOCK_PRE_YA:-200}"; exit 0 ;;
+  *http://www.google.com/generate_204*) printf '%s' "${MOCK_PRE_G80:-204}"; exit 0 ;;
+  *https://www.google.com/generate_204*) printf '%s' "${MOCK_PRE_G443:-204}"; exit 0 ;;
+  *http://cloudflare.com/*) printf '%s' "${MOCK_PRE_CF80:-301}"; exit 0 ;;
+esac
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+export NFQWS_BENCH_PRECHECK_TEST=1 BENCH_SLOTS=2
+MOCK_PRE_YA=200 MOCK_PRE_G80=000 MOCK_PRE_G443=000 MOCK_PRE_CF80=000
+export MOCK_PRE_YA MOCK_PRE_G80 MOCK_PRE_G443 MOCK_PRE_CF80
+ctl bench-strategies
+assert_contains "$ctl_out" "BENCH_WARN	whitelist" "precheck emits BENCH_WARN whitelist when only domestic ya.ru answers"
+assert_contains "$ctl_out" "BENCH_BEST	default	3	3" "whitelist warning does not abort the benchmark"
+
+MOCK_PRE_YA=302 MOCK_PRE_G80=000 MOCK_PRE_G443=204 MOCK_PRE_CF80=200
+ctl bench-strategies
+assert_contains "$ctl_out" "BENCH_WARN	wave" "precheck emits BENCH_WARN wave on partial foreign HTTP 80 outage"
+
+MOCK_PRE_YA=302 MOCK_PRE_G80=204 MOCK_PRE_G443=000 MOCK_PRE_CF80=301
+ctl bench-strategies
+assert_not_contains "$ctl_out" "BENCH_WARN	whitelist" "normal DPI (TLS 443 blocked, HTTP 80 open) does not trigger whitelist warning"
+assert_not_contains "$ctl_out" "BENCH_WARN	wave" "normal DPI (TLS 443 blocked, HTTP 80 open) does not trigger wave warning"
+
+MOCK_PRE_YA=200 MOCK_PRE_G80=000 MOCK_PRE_G443=000 MOCK_PRE_CF80=000
+ctl bench-strategies x.com
+assert_not_contains "$ctl_out" "BENCH_WARN	whitelist" "custom single-domain benchmark skips channel precheck"
+
+unset NFQWS_BENCH_PRECHECK_TEST MOCK_PRE_YA MOCK_PRE_G80 MOCK_PRE_G443 MOCK_PRE_CF80 BENCH_SLOTS
+
+section "bench: IsGatewayFriendly heuristic & weighted tiebreak"
+cat > "$MODDIR/strategies/gw_bad.conf" <<'X'
+NFQWS_ARGS="--filter-tcp=443 --payload=tls_client_hello --lua-desync=multisplit:pos=1,midsld:seqovl=650"
+X
+cat > "$MODDIR/strategies/gw_good.conf" <<'X'
+NFQWS_ARGS="--filter-tcp=443 --payload=tls_client_hello --lua-desync=fake:blob=tls_google:tcp_ts=-1000 --lua-desync=multisplit:pos=1,midsld:seqovl=650"
+X
+bench_strategy_gw_ok gw_good
+assert_rc 0 $? "primed fake:tcp_ts + big seqovl passes IsGatewayFriendly"
+bench_strategy_gw_ok gw_bad
+assert_rc 1 $? "unprimed big seqovl (>=100) fails IsGatewayFriendly"
+
+BENCH_STATS="$SANDBOX/test_gw_tie_stats"
+BENCH_VERIFIED=""
+res_bad="$SANDBOX/res_gw_bad.tmp"
+res_good="$SANDBOX/res_gw_good.tmp"
+printf 'example.com\t3\tok 40\ngateway.discord.gg\t3\tok 40\n' > "$res_bad"
+printf 'example.com\t1\tok 50\ngateway.discord.gg\t3\tok 50\n' > "$res_good"
+gw_out_bad=$(bench_aggregate "$res_bad" 0 gw_bad)
+assert_contains "$gw_out_bad" "BENCH_GW_WARN	0	gw_bad	gateway_unprimed" "unprimed Discord strategy emits BENCH_GW_WARN"
+bench_aggregate "$res_good" 1 gw_good >/dev/null
+best_tie=$(bench_best_line)
+assert_match "$best_tie" '^1	gw_good	2	2' "weighted HTTP+gateway-friendly candidate breaks equal-ok tie despite slightly higher ms"
+rm -f "$BENCH_STATS" "$res_bad" "$res_good" "$MODDIR/strategies/gw_bad.conf" "$MODDIR/strategies/gw_good.conf"
+
 harness_finish

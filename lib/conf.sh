@@ -103,7 +103,7 @@ catalog_file() { # <category>
 validate_conf() {
   awk '
     BEGIN {
-      split("PATH IFS ENV BASH_ENV SHELLOPTS BASHOPTS GLOBIGNORE CDPATH FIGNORE PROMPT_COMMAND TMPDIR HOME PS1 PS2 PS3 PS4 CONFDIR MODDIR STATE_DIR LOG_DIR LISTS_DIR STRATEGIES_DIR USER_STRATEGIES_DIR IMPORTS_DIR BLOBS_DIR LUA_DIR NFQWS_BIN PIDFILE WD_PIDFILE WN_PIDFILE WL_PIDFILE SK_PIDFILE ARGS_FILE ACTIVE_FILE HOME_FILE FW_SIG_FILE SERVICE_LOG NFQWS_LOG SNAPSHOT_DIR IPT_CAP_CACHE LIST_COUNTS_CACHE FW_RESTORE_DIR LISTS_PENDING_DIR NET_STRATEGIES_DIR SMART_DIR SUSFS_BIN KSUD_BIN HELPER_BIN NFQWS_BACKUP_DIR MOCKBIN MOCK_DIR PROC_NET_ROOT PROC_SYS_ROOT SYS_POWER_ROOT NFQWS_IP_BIN PROBE_NO_PQ NFQWS_IPT_CAP_CACHE NFQWS_FW_CAP_SALT", _bad, " ")
+      split("PATH IFS ENV BASH_ENV SHELLOPTS BASHOPTS GLOBIGNORE CDPATH FIGNORE PROMPT_COMMAND TMPDIR HOME PS1 PS2 PS3 PS4 CONFDIR MODDIR STATE_DIR LOG_DIR LISTS_DIR STRATEGIES_DIR USER_STRATEGIES_DIR IMPORTS_DIR BLOBS_DIR LUA_DIR NFQWS_BIN PIDFILE WD_PIDFILE WN_PIDFILE WL_PIDFILE SK_PIDFILE ARGS_FILE ACTIVE_FILE HOME_FILE FW_SIG_FILE SERVICE_LOG NFQWS_LOG SNAPSHOT_DIR IPT_CAP_CACHE LIST_COUNTS_CACHE FW_RESTORE_DIR LISTS_PENDING_DIR NET_STRATEGIES_DIR SMART_DIR SUSFS_BIN KSUD_BIN HELPER_BIN NFQWS_BACKUP_DIR MOCKBIN MOCK_DIR PROC_ROOT PROC_NET_ROOT PROC_SYS_ROOT SYS_POWER_ROOT NFQWS_IP_BIN NFQWS_SU_BIN NFQWS_CMD_BIN PROBE_NO_PQ NFQWS_IPT_CAP_CACHE NFQWS_FW_CAP_SALT", _bad, " ")
       for (_i in _bad) BAD[_bad[_i]] = 1
       SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.,:/=+@%*^~${}-"
       SQ = sprintf("%c", 39)
@@ -117,6 +117,9 @@ validate_conf() {
     {
       line = $0
       gsub(/\r/, "", line)
+      tline = line
+      gsub(/\t/, "", tline)
+      if (tline ~ /[[:cntrl:]]/) fail("control character is forbidden")
       n = length(line)
       for (i = 1; i <= n; i++) {
         c = substr(line, i, 1)
@@ -204,6 +207,20 @@ smart_conf_sync() {
   rm -f "$tmp" "$tmp.raw"
 }
 
+_conf_fast_sig() {
+  local cs="" sver=""
+  [ -f "$CONFFILE" ] || return 1
+  cs=$(cksum "$CONFFILE" 2>/dev/null)
+  if [ -z "$cs" ]; then
+    cs=$(stat -c '%Y|%s' "$CONFFILE" 2>/dev/null)
+  fi
+  [ -n "$cs" ] || return 1
+  if [ -f "$STRATEGIES_DIR/smart.conf" ]; then
+    sver=$(stat -c '%Y|%s' "$STRATEGIES_DIR/smart.conf" 2>/dev/null)
+  fi
+  printf '%s|%s\n' "$cs" "$sver"
+}
+
 load_conf() {
   sync_lists_and_blobs
   if [ ! -f "$CONFFILE" ]; then
@@ -211,6 +228,7 @@ load_conf() {
   fi
   local err
   err=$(validate_conf "$CONFFILE" 2>&1) || {
+    rm -f "$STATE_DIR/conf_ok.sig" 2>/dev/null
     log_msg "Config $CONFFILE contains errors: $err"
     . "$MODDIR/defaults/nfqws2.conf"
     set_defaults
@@ -219,7 +237,34 @@ load_conf() {
   smart_conf_sync
   . "$CONFFILE"
   set_defaults
+  if [ -d "$STATE_DIR" ]; then
+    local sig
+    sig=$(_conf_fast_sig 2>/dev/null)
+    if [ -n "$sig" ]; then
+      printf '%s\n' "$sig" > "$STATE_DIR/conf_ok.sig.tmp.$$" 2>/dev/null
+      if [ -s "$STATE_DIR/conf_ok.sig.tmp.$$" ]; then
+        mv -f "$STATE_DIR/conf_ok.sig.tmp.$$" "$STATE_DIR/conf_ok.sig" 2>/dev/null
+      else
+        rm -f "$STATE_DIR/conf_ok.sig.tmp.$$" 2>/dev/null
+      fi
+    fi
+  fi
   return 0
+}
+
+load_conf_fast() {
+  local want have=""
+  if [ -d "$LISTS_DIR" ] && [ -d "$LOG_DIR" ] && [ -d "$STATE_DIR" ] &&
+     [ -f "$CONFFILE" ] && [ -f "$STATE_DIR/conf_ok.sig" ]; then
+    want=$(_conf_fast_sig 2>/dev/null)
+    IFS= read -r have < "$STATE_DIR/conf_ok.sig" 2>/dev/null
+    if [ -n "$want" ] && [ "$have" = "$want" ]; then
+      . "$CONFFILE"
+      set_defaults
+      return 0
+    fi
+  fi
+  load_conf
 }
 
 validate_args_conf() {
@@ -330,6 +375,7 @@ rewrite_keenetic_paths() {
 }
 
 norm_args() {
+  [ -n "$1" ] || return 0
   print_safe "$1" \
     | sed -e 's/^[[:space:]]*#.*$//' -e 's/\\//g' \
     | awk '{ for (i=1; i<=NF; i++) printf "%s ", $i } END { print "" }' \
@@ -376,7 +422,65 @@ dpi_ttl_due() {
   if [ $(( now - t )) -ge "$DPI_TTL_EVERY" ]; then return 0; fi
   return 1
 }
+# Windows / hotspot clients often omit TCP Timestamps (TCP_KIND_TS), leaving
+# tcp_ts=/tcp_ts_up fakes unfooled. When ENABLE_HOTSPOT=1, inject fool-nots.lua
+# and attach :fool=fool_nots (or :fool=fool_nots_ack when :badsum is present)
+# onto compatible desync steps lacking tcp_seq= and custom :fool=.
+hotspot_fool_inject() {
+  if [ "$ENABLE_HOTSPOT" != "1" ]; then
+    cat
+    return 0
+  fi
+  awk -v lua_dir="$LUA_DIR" '
+    {
+      has_init = 0
+      lastinit = 0
+      firstdesync = 0
+      changed = 0
+      for (i = 1; i <= NF; i++) {
+        tok = $i
+        if (tok ~ /^--lua-init=/) {
+          lastinit = i
+          if (index(tok, "fool-nots.lua") > 0) has_init = 1
+        }
+        if (tok ~ /^--lua-desync=/ && firstdesync == 0) firstdesync = i
+        if (tok ~ /^--lua-desync=(fake|hostfakesplit|hostfakesplit_alt|fakedsplit|fakeddisorder):/ &&
+            tok ~ /:(tcp_ts=|tcp_ts_up(:|$))/ &&
+            tok !~ /:(tcp_seq=|fool=)/) {
+          if (tok ~ /:badsum(:|$)/) {
+            $i = tok ":fool=fool_nots_ack"
+          } else {
+            $i = tok ":fool=fool_nots"
+          }
+          changed = 1
+        }
+      }
+      if (changed == 0) {
+        print
+        next
+      }
+      ins = "--lua-init=@" lua_dir "/fool-nots.lua"
+      out_n = 0
+      for (i = 1; i <= NF; i++) {
+        if (has_init == 0 && lastinit == 0 && i == firstdesync) {
+          out[++out_n] = ins
+        }
+        out[++out_n] = $i
+        if (has_init == 0 && i == lastinit) {
+          out[++out_n] = ins
+        }
+      }
+      for (i = 1; i <= out_n; i++) {
+        printf "%s%s", out[i], (i < out_n ? " " : "\n")
+      }
+    }'
+}
+
 ttl_inject() {
+  if [ ! -s "$DPI_TTL_FILE" ]; then
+    cat
+    return
+  fi
   local t
   t=$(dpi_ttl)
   if [ -z "$t" ]; then
@@ -391,9 +495,18 @@ stat_inject() {
     cat
     return 0
   fi
-  local name
-  name="${STAT_NAME:-$(head -n 1 "$ACTIVE_FILE" 2>/dev/null | tr -d '\r\n')}"
-  name=$(printf '%s' "${name:-default}" | sed 's/[^A-Za-z0-9_.-]/_/g')
+  local name=""
+  if [ -n "${STAT_NAME:-}" ]; then
+    name="$STAT_NAME"
+  elif [ -f "$ACTIVE_FILE" ]; then
+    IFS= read -r name < "$ACTIVE_FILE" 2>/dev/null
+    name="${name%"$(printf '\r')"}"
+  fi
+  case "$name" in
+    '') name="default" ;;
+    *[!A-Za-z0-9_.-]*)
+      name=$(printf '%s' "$name" | sed 's/[^A-Za-z0-9_.-]/_/g') ;;
+  esac
   awk -v name="${name:-default}" -v home="$CONFDIR" -v lua="$LUA_DIR" '
     function flush(   i, tcp, lua_any, at, is_smart) {
       tcp = 0; lua_any = 0; at = 0; is_smart = 0
@@ -457,7 +570,7 @@ _startup_args() {
   custom=$(norm_args "$NFQWS_ARGS_CUSTOM")
   ipset=""
   if [ -n "$NFQWS_ARGS_IPSET" ]; then
-    if [ "$(list_count "$LISTS_DIR/ipset.list")" -gt 0 ]; then
+    if [ -s "$LISTS_DIR/ipset.list" ] && awk '/^[[:space:]]*(#|$)/ { next } { found = 1; exit } END { exit !found }' "$LISTS_DIR/ipset.list" 2>/dev/null; then
       ipset=$(norm_args "$NFQWS_ARGS_IPSET")
     elif [ "${NFQWS_VALIDATE_ALL:-0}" = "1" ] && [ -f "$LISTS_DIR/ipset.list" ]; then
       ipset=$(norm_args "$NFQWS_ARGS_IPSET")
@@ -466,9 +579,12 @@ _startup_args() {
 
   local args="--user=$NFQWS_USER --qnum=$NFQUEUE_NUM"
 
-  if [ -n "$ISP_INTERFACE" ] && [ "$(echo $ISP_INTERFACE | wc -w)" -gt 1 ]; then
-    args="$args --bind-fix4"
-    [ "$IPV6_ENABLED" != "0" ] && args="$args --bind-fix6"
+  if [ -n "$ISP_INTERFACE" ]; then
+    set -- $ISP_INTERFACE
+    if [ $# -gt 1 ]; then
+      args="$args --bind-fix4"
+      [ "$IPV6_ENABLED" != "0" ] && args="$args --bind-fix6"
+    fi
   fi
 
   if [ "$LOG_LEVEL" = "1" ]; then
@@ -498,7 +614,7 @@ _startup_args() {
   [ -n "$ipset" ] && args="$args $tcp $ipset $ipset_ex --ipset-ip=0.0.0.0 --new"
   args="$args $tcp $extra"
 
-  print_safe "$args" | tr -s ' ' | lists_dedup | stat_inject | ttl_inject
+  print_safe "$args" | tr -s ' ' | lists_dedup | stat_inject | hotspot_fool_inject | ttl_inject
 }
 
 dry_run_check() { # <args...>

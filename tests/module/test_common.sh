@@ -947,5 +947,276 @@ rm -f "$DPI_TTL_FILE" "$DPI_TTL_FILE.try" "$SANDBOX/dummy_helper" "$SANDBOX"/goo
 if [ -n "$_old_net_f" ]; then printf '%s\n' "$_old_net_f" > "$SMART_NET_FILE"; else rm -f "$SMART_NET_FILE"; fi
 HELPER_BIN="$_old_helper"
 
+# ── AOSP awk unary-! BusyBox fallback ────────────────────────────────────────
+section "_init_awk_fallback wraps broken AOSP awk via busybox"
+_awk_bin="$SANDBOX/awk_fallback_bin"
+_real_awk=$(command -v awk)
+mkdir -p "$_awk_bin"
+cat > "$_awk_bin/awk" <<EOF
+#!/bin/sh
+case "\$*" in *'!'*) exit 139 ;; esac
+exec "$_real_awk" "\$@"
+EOF
+cat > "$_awk_bin/busybox" <<EOF
+#!/bin/sh
+if [ "\$1" = "awk" ]; then shift; exec "$_real_awk" "\$@"; fi
+exit 1
+EOF
+chmod 0755 "$_awk_bin/awk" "$_awk_bin/busybox"
+
+_awk_out1=$(
+  PATH="$_awk_bin:$PATH"
+  NFQWS_BUSYBOX="$_awk_bin/busybox"
+  unset _AWK_FALLBACK_DONE
+  . "$MODDIR/lib/core.sh"
+  printf 'keep\ndrop\n' | awk '!/drop/'
+)
+assert_eq "keep" "$_awk_out1" "awk fallback handles unary ! via NFQWS_BUSYBOX"
+
+_awk_out2=$(
+  PATH="$_awk_bin:$PATH"
+  NFQWS_BUSYBOX=""
+  unset _AWK_FALLBACK_DONE
+  . "$MODDIR/lib/core.sh"
+  printf 'alpha\nbeta\n' | awk -v skip=beta '$0 != skip && !/^$/'
+)
+assert_eq "alpha" "$_awk_out2" "awk fallback discovers busybox from PATH when NFQWS_BUSYBOX is unset"
+
+_awk_bb_clean=$(
+  unset _AWK_FALLBACK_DONE NFQWS_BUSYBOX
+  . "$MODDIR/lib/core.sh"
+  printf '%s' "$_AWK_BB"
+)
+assert_eq "" "$_awk_bb_clean" "working awk leaves _AWK_BB empty"
+rm -rf "$_awk_bin"
+
+# ── Linux 3.18 xt_owner mangle POSTROUTING probe ─────────────────────────────
+section "owner_postrouting_ok detects broken xt_owner and disables app filter"
+rm -f "$STATE_DIR/owner_ok"
+owner_postrouting_ok iptables
+assert_rc 0 $? "owner_postrouting_ok passes cleanly by default"
+
+MOCK_OWNER_BROKEN=1 owner_postrouting_ok iptables
+assert_rc 1 $? "MOCK_OWNER_BROKEN=1 fails owner_postrouting_ok"
+MOCK_OWNER_BROKEN=1 app_features_ok iptables
+assert_rc 1 $? "app_features_ok rejects broken xt_owner"
+
+APP_MODE=exclude
+printf 'com.termux\n' > "$CONFDIR/apps.list"
+printf 'package:com.termux uid:10201\n' > "$SANDBOX/pm_owner.txt"
+MOCK_PM_FILE="$SANDBOX/pm_owner.txt" MOCK_OWNER_BROKEN=1 app_rules iptables >/dev/null 2>&1
+assert_rc 2 $? "app_rules returns 2 when xt_owner is broken in mangle POSTROUTING"
+APP_MODE=off
+rm -f "$SANDBOX/pm_owner.txt"
+
+_own_dir="$SANDBOX/owner_probe"
+mkdir -p "$_own_dir/bin" "$_own_dir/kernel/random"
+printf 'boot-test-uuid-318\n' > "$_own_dir/kernel/random/boot_id"
+cat > "$_own_dir/bin/ping" <<'X'
+#!/bin/sh
+exit 0
+X
+cat > "$_own_dir/bin/iptables" <<'X'
+#!/bin/sh
+echo "$*" >> "$OWN_IPT_CALLS"
+case "$*" in
+  *" -L POSTROUTING "*)
+    printf 'Chain POSTROUTING (policy ACCEPT 1 packets, 84 bytes)\n'
+    printf ' pkts bytes target prot opt in out source destination\n'
+    printf '    3   252 RETURN all -- * * 0.0.0.0/0 127.0.0.2 owner UID match 12345\n'
+    exit 0 ;;
+  *" -D POSTROUTING "*)
+    if [ ! -f "$OWN_IPT_DEL" ]; then
+      : > "$OWN_IPT_DEL"
+      exit 0
+    fi
+    exit 1 ;;
+esac
+exit 0
+X
+chmod 0755 "$_own_dir/bin/ping" "$_own_dir/bin/iptables"
+: > "$_own_dir/calls"
+rm -f "$STATE_DIR/owner_ok" "$_own_dir/del"
+_own_rc=0
+(
+  PATH="$_own_dir/bin:$PATH"
+  PROC_SYS_ROOT="$_own_dir"
+  NFQWS_OWNER_PROBE_TEST=1
+  OWN_IPT_CALLS="$_own_dir/calls"
+  OWN_IPT_DEL="$_own_dir/del"
+  export OWN_IPT_CALLS OWN_IPT_DEL
+  owner_postrouting_ok iptables
+) || _own_rc=$?
+assert_rc 1 "$_own_rc" "live probe catches non-zero root ping packet match on uid 12345"
+assert_eq "boot-test-uuid-318 0" "$(cat "$STATE_DIR/owner_ok" 2>/dev/null)" "failing xt_owner result is cached by boot_id"
+assert_contains "$(cat "$_own_dir/calls")" "-D POSTROUTING -d 127.0.0.2 -m owner --uid-owner 12345 -j RETURN" "probe removes temporary POSTROUTING rule"
+
+: > "$_own_dir/calls"
+_own_cached_rc=0
+(
+  PATH="$_own_dir/bin:$PATH"
+  PROC_SYS_ROOT="$_own_dir"
+  NFQWS_OWNER_PROBE_TEST=1
+  OWN_IPT_CALLS="$_own_dir/calls"
+  OWN_IPT_DEL="$_own_dir/del"
+  export OWN_IPT_CALLS OWN_IPT_DEL
+  owner_postrouting_ok iptables
+) || _own_cached_rc=$?
+assert_rc 1 "$_own_cached_rc" "subsequent call uses boot_id cache"
+assert_eq "" "$(cat "$_own_dir/calls" 2>/dev/null)" "cached xt_owner probe does not re-invoke iptables"
+rm -rf "$_own_dir" "$STATE_DIR/owner_ok"
+
+# ── hotspot_fool_inject & fool-nots.lua ──────────────────────────────────────
+section "hotspot_fool_inject adds fool-nots fallback when ENABLE_HOTSPOT=1"
+conf_reset
+reload_conf
+cat > "$CONFFILE" <<'EOF'
+ENABLE_HOTSPOT=0
+IPV6_ENABLED=0
+NFQWS_BASE_ARGS="--lua-init=@$LUA_DIR/zapret-lib.lua --lua-init=@$LUA_DIR/zapret-antidpi.lua --blob=tls_google:@$BLOBS_DIR/tls_clienthello.bin"
+NFQWS_ARGS="--filter-tcp=443 --payload=tls_client_hello --lua-desync=fake:blob=tls_google:tcp_ts=-600000"
+NFQWS_ARGS_QUIC=""
+NFQWS_ARGS_UDP=""
+NFQWS_ARGS_IPSET=""
+NFQWS_ARGS_CUSTOM=""
+NFQWS_EXTRA_ARGS=""
+EOF
+reload_conf
+_hs_off=$(_startup_args)
+assert_not_contains "$_hs_off" "fool-nots.lua" "ENABLE_HOTSPOT=0 omits fool-nots.lua"
+assert_not_contains "$_hs_off" ":fool=fool_nots" "ENABLE_HOTSPOT=0 leaves tcp_ts desync untouched"
+
+cat > "$CONFFILE" <<'EOF'
+ENABLE_HOTSPOT=1
+IPV6_ENABLED=0
+NFQWS_BASE_ARGS="--lua-init=@$LUA_DIR/zapret-lib.lua --lua-init=@$LUA_DIR/zapret-antidpi.lua --lua-init=@$LUA_DIR/custom_funcs.lua --blob=tls_google:@$BLOBS_DIR/tls_clienthello.bin"
+NFQWS_ARGS="--filter-tcp=443 --payload=tls_client_hello
+  --lua-desync=fake:blob=tls_google:tcp_ts=-600000:tcp_ts_up
+  --lua-desync=hostfakesplit:host=google.com:badsum:tcp_ts_up
+  --lua-desync=fakedsplit:pos=1:tcp_ts=-1000
+  --lua-desync=fakeddisorder:pos=2:tcp_ts_up
+  --lua-desync=hostfakesplit_alt:hosts=google.com:tcp_ts=-600000
+  --lua-desync=fake:blob=tls_google:tcp_seq=-10000:tcp_ts_up
+  --lua-desync=fake:blob=tls_google:tcp_ts_up:fool=myfool
+  --lua-desync=multisplit:pos=1:tcp_ts_up"
+NFQWS_ARGS_QUIC=""
+NFQWS_ARGS_UDP=""
+NFQWS_ARGS_IPSET=""
+NFQWS_ARGS_CUSTOM=""
+NFQWS_EXTRA_ARGS=""
+EOF
+reload_conf
+_hs_on=$(_startup_args)
+assert_contains "$_hs_on" "--lua-init=@$LUA_DIR/fool-nots.lua" "ENABLE_HOTSPOT=1 injects fool-nots.lua"
+assert_contains "$_hs_on" "--lua-desync=fake:blob=tls_google:tcp_ts=-600000:tcp_ts_up:fool=fool_nots" "fake with tcp_ts gets :fool=fool_nots"
+assert_contains "$_hs_on" "--lua-desync=hostfakesplit:host=google.com:badsum:tcp_ts_up:fool=fool_nots_ack" "desync with :badsum gets :fool=fool_nots_ack"
+assert_contains "$_hs_on" "--lua-desync=fakedsplit:pos=1:tcp_ts=-1000:fool=fool_nots" "fakedsplit with tcp_ts gets :fool=fool_nots"
+assert_contains "$_hs_on" "--lua-desync=fakeddisorder:pos=2:tcp_ts_up:fool=fool_nots" "fakeddisorder with tcp_ts_up gets :fool=fool_nots"
+assert_contains "$_hs_on" "--lua-desync=hostfakesplit_alt:hosts=google.com:tcp_ts=-600000:fool=fool_nots" "hostfakesplit_alt with tcp_ts gets :fool=fool_nots"
+assert_not_contains "$_hs_on" "tcp_seq=-10000:tcp_ts_up:fool=" "desync with explicit tcp_seq= is left unchanged"
+assert_not_contains "$_hs_on" "fool=myfool:fool=" "desync with explicit :fool= is left unchanged"
+assert_not_contains "$_hs_on" "multisplit:pos=1:tcp_ts_up:fool=" "non-fake desync like multisplit is left unchanged"
+_hs_order=$(printf '%s\n' "$_hs_on" | awk '{
+  init=0; desync=0
+  for (i=1; i<=NF; i++) {
+    if ($i ~ /fool-nots\.lua$/) init=i
+    if ($i ~ /:fool=fool_nots/ && desync==0) desync=i
+  }
+  print (init > 0 && init < desync) ? "ok" : "bad"
+}')
+assert_eq "ok" "$_hs_order" "fool-nots.lua is injected before the first rewritten --lua-desync"
+validate_conf_file "$CONFFILE" >/dev/null 2>&1
+assert_rc 0 $? "validate_conf_file passes cleanly with hotspot fool_nots injection"
+conf_reset
+reload_conf
+
+section "zombie Z filter, connbytes conntrack_acct preservation, su-2000 fallback & cntrl guard"
+# 1. Zombie state Z rejected in pid_is_ours / is_running
+_z_proc="$SANDBOX/zproc"
+mkdir -p "$_z_proc"
+sleep 15 &
+_zpid=$!
+mkdir -p "$_z_proc/$_zpid"
+printf '%s\0--qnum=300\0' "$NFQWS_BIN" > "$_z_proc/$_zpid/cmdline"
+printf 'Name:\tnfqws2\nState:\tZ (zombie)\n' > "$_z_proc/$_zpid/status"
+printf '%s\n' "$_zpid" > "$PIDFILE"
+PROC_ROOT="$_z_proc" is_running
+assert_rc 1 $? "is_running rejects PID whose /proc/<pid>/status reports Z (zombie)"
+printf 'Name:\tnfqws2\nState:\tS (sleeping)\n' > "$_z_proc/$_zpid/status"
+PROC_ROOT="$_z_proc" is_running
+assert_rc 0 $? "is_running accepts live sleeping PID with matching cmdline"
+kill "$_zpid" 2>/dev/null || true
+wait "$_zpid" 2>/dev/null || true
+rm -rf "$_z_proc" "$PIDFILE"
+
+# 2. _has_connbytes_feature restores net.netfilter.nf_conntrack_acct=0 after standalone probe
+_cb_sys="$SANDBOX/cbsys"
+mkdir -p "$_cb_sys/net/netfilter"
+printf '0\n' > "$_cb_sys/net/netfilter/nf_conntrack_acct"
+cp "$MOCKBIN/iptables" "$SANDBOX/iptables.orig"
+cat > "$MOCKBIN/iptables" <<EOF
+#!/bin/sh
+case "\$*" in
+  *-m\ connbytes*)
+    printf '1\n' > "$_cb_sys/net/netfilter/nf_conntrack_acct"
+    exit 0
+    ;;
+esac
+exec "$SANDBOX/iptables.orig" "\$@"
+EOF
+chmod 0755 "$MOCKBIN/iptables"
+rm -f "$SYSCTL_STATE" "$IPT_CAP_CACHE"
+PROC_SYS_ROOT="$_cb_sys" FW_IN_START=0 detect_limiter iptables >/dev/null
+assert_eq "0" "$(tr -d ' \t\r\n' < "$_cb_sys/net/netfilter/nf_conntrack_acct")" "detect_limiter preserves nf_conntrack_acct=0 across standalone -m connbytes probe"
+rm -f "$IPT_CAP_CACHE"
+PROC_SYS_ROOT="$_cb_sys" FW_IN_START=0 firewall_signature >/dev/null
+assert_eq "0" "$(tr -d ' \t\r\n' < "$_cb_sys/net/netfilter/nf_conntrack_acct")" "firewall_signature preserves nf_conntrack_acct=0 when stopped"
+mv -f "$SANDBOX/iptables.orig" "$MOCKBIN/iptables"
+rm -rf "$_cb_sys" "$IPT_CAP_CACHE"
+
+# 3. resolve_app_uids falls back to su -lp 2000 -c cmd package list packages -U
+cp "$MOCKBIN/pm" "$SANDBOX/pm.orig"
+printf '#!/bin/sh\nexit 0\n' > "$MOCKBIN/pm"
+chmod 0755 "$MOCKBIN/pm"
+printf '#!/bin/sh\nexit 0\n' > "$MOCKBIN/cmd"
+cat > "$MOCKBIN/su" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *-lp\ 2000\ -c*package\ list\ packages\ -U*)
+    printf 'package:com.example.fallback uid:10456\n'
+    exit 0
+    ;;
+esac
+exit 1
+EOF
+chmod 0755 "$MOCKBIN/cmd" "$MOCKBIN/su"
+printf 'com.example.fallback\n' > "$CONFDIR/apps.list"
+_fb_uids=$(NFQWS_SU_BIN="$MOCKBIN/su" NFQWS_CMD_BIN="$MOCKBIN/cmd" resolve_app_uids)
+assert_eq "10456" "$_fb_uids" "resolve_app_uids resolves UID via su -lp 2000 fallback when pm outputs nothing"
+mv -f "$SANDBOX/pm.orig" "$MOCKBIN/pm"
+rm -f "$MOCKBIN/cmd" "$MOCKBIN/su" "$CONFDIR/apps.list"
+
+# 4. validate_conf rejects embedded control characters while permitting UTF-8 + tabs
+_ctrl_f="$SANDBOX/ctrl.conf"
+printf '# комментарий UTF-8\nNFQWS_ARGS="\t--test"\n' > "$_ctrl_f"
+validate_conf "$_ctrl_f" >/dev/null 2>&1
+assert_rc 0 $? "validate_conf allows UTF-8 comments and tab indentation"
+printf 'NFQWS_ARGS="bad\007val"\n' > "$_ctrl_f"
+_ctrl_err=$(validate_conf "$_ctrl_f" 2>&1)
+assert_rc 1 $? "validate_conf rejects embedded control byte"
+assert_contains "$_ctrl_err" "control character" "validate_conf names control character offense"
+rm -f "$_ctrl_f"
+
+section "list_counts cache hit and stale invalidation"
+printf 'one.com\ntwo.com\n' > "$LISTS_DIR/cache_a.list"
+printf 'three.com\n' > "$LISTS_DIR/cache_b.list"
+rm -f "$LIST_COUNTS_CACHE"
+assert_eq "2 1 0" "$(list_counts "$LISTS_DIR/cache_a.list" "$LISTS_DIR/cache_b.list" "$LISTS_DIR/cache_miss.list")" "cold list_counts populates cache cleanly"
+assert_file "$LIST_COUNTS_CACHE" "list_counts writes list_counts.cache"
+assert_eq "2 1 0" "$(list_counts "$LISTS_DIR/cache_a.list" "$LISTS_DIR/cache_b.list" "$LISTS_DIR/cache_miss.list")" "warm list_counts returns identical cached counts"
+printf 'one.com\ntwo.com\nfour.com\nfive.com\n' > "$LISTS_DIR/cache_a.list"
+assert_eq "4 1" "$(list_counts "$LISTS_DIR/cache_a.list" "$LISTS_DIR/cache_b.list")" "modified file invalidates only its stale entry"
+rm -f "$LISTS_DIR/cache_a.list" "$LISTS_DIR/cache_b.list"
+
 harness_finish
 

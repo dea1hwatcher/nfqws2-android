@@ -86,7 +86,6 @@ cmd_log_summary() {
   fi
 }
 
-BACKUP_DIR="${NFQWS_BACKUP_DIR:-/sdcard/Download}"
 tar_cmd() {
   if command -v tar >/dev/null 2>&1; then tar "$@"; else busybox tar "$@"; fi
 }

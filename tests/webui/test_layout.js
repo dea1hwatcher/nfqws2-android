@@ -699,10 +699,12 @@ const VIEWPORTS = [
             'MODE\\tauto',
             'IP\\t198.18.0.5',
             'REAL_IP\\t104.21.5.7',
+            'DNS_POISON\\t104.21.5.7',
             'R\\t1\\tfail drop',
             'R\\t2\\tfail drop',
             'R\\t3\\tfail drop',
             'DISC\\tip_drop',
+            'ASSET\\tfreeze\\t/app.js\\t15360',
             'K\\tskip',
             'done'
           ].join('\\n');
@@ -747,6 +749,7 @@ const VIEWPORTS = [
     });
 
     truthy(domRes.resHtml.includes('104.21.5.7') && domRes.resHtml.includes('Дискриминатор маршрута'), 'domain-check renders real DoH IP and discriminator row');
+    truthy(domRes.resHtml.includes('Блокировка DNS (NXDOMAIN/отказ)') && domRes.resHtml.includes('SPA-ассет обрывается (15 КБ)'), 'domain-check renders DNS_POISON and SPA asset freeze rows');
     truthy(domRes.stabBtnOk, 'stability probe button exists and meets >= 32dp touch target');
     truthy(!domRes.stabHidden && domRes.stabHtml.includes('Адаптивный ТСПУ'), 'stability card opens with adaptive TSPU verdict');
     truthy(domRes.stabHtml.includes('1-10') && domRes.stabHtml.includes('11-20') && domRes.stabHtml.includes('21-30'), '10s window pills render inside stability card');

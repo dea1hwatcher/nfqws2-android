@@ -420,6 +420,24 @@ bench_failed() { # <idx> <strategy> <reason> [total]
   printf '%s\t%s\t0\t%s\t0\t%s\t0\t0\t99999\t99999\t0\n' "$idx" "$st" "$total" "$reason" >> "$BENCH_STATS"
 }
 
+bench_strategy_gw_ok() { # <strategy_name> -> 0 if Discord-gateway-friendly, 1 if unprimed large seqovl/offset
+  local st="$1"
+  local f="$STRATEGIES_DIR/$st.conf"
+  [ -f "$f" ] || return 0
+  awk '
+    /^[[:space:]]*#/ { next }
+    {
+      if ($0 ~ /hostfakesplit/ || $0 ~ /--lua-desync=fake:[^" ]*tcp_ts/) primed = 1
+      if ($0 ~ /--lua-desync=(multisplit|multidisorder|fakedsplit|fakeddisorder):[^" ]*seqovl=[0-9]{3,}/) big_ovl = 1
+      if ($0 ~ /--lua-desync=[^" ]*pos=([^: "]*,)?([4-9][0-9]|[1-9][0-9][0-9])([,: "]|$)/) big_pos = 1
+    }
+    END {
+      if (primed) exit 0
+      if (big_ovl || big_pos) exit 1
+      exit 0
+    }' "$f" 2>/dev/null
+}
+
 bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates stats
   local res="$1"
   local idx="$2"
@@ -433,18 +451,23 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
   local yt_avg=99999
   local dc_avg=99999
   local broken_cnt=0
+  local rank_ok=0
+  local gw_bad=0
   local base_f="$STATE_DIR/bench_baseline_res.$$.tmp"
   local write_base=0
   local has_base=0
   [ "$idx" = "0" ] && [ "${BENCH_VERIFY_PHASE:-0}" != "1" ] && { : > "$base_f"; write_base=1; }
   [ "$idx" != "0" ] && [ -s "$base_f" ] && has_base=1
+  if ! bench_strategy_gw_ok "$st"; then
+    gw_bad=1
+  fi
   if [ -s "$res" ] || [ "$has_base" = "1" ]; then
     local _res_in="$res"
     [ -f "$res" ] || _res_in=/dev/null
     local _agg_line
     _agg_line=$(awk -F'\t' -v has_base="$has_base" -v write_base="$write_base" -v base_f="$base_f" '
       BEGIN {
-        ok_cnt = 0; tot = 0; sum_ms = 0; yt_ok = 0; yt_sum = 0; dc_ok = 0; dc_sum = 0; brk = 0
+        ok_cnt = 0; tot = 0; sum_ms = 0; yt_ok = 0; yt_sum = 0; dc_ok = 0; dc_sum = 0; brk = 0; r_ok = 0
       }
       has_base == 1 && NR == FNR {
         sub(/\r$/, "")
@@ -455,6 +478,7 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
         r_val = $3
         if (r_val == "") next
         h_val = $1
+        p_val = $2 + 0
         sp = index(r_val, " ")
         if (sp > 0) {
           r_st = substr(r_val, 1, sp - 1)
@@ -468,6 +492,9 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
         is_dc = (index(h_val, "discord") > 0)
         if (r_st == "ok") {
           ok_cnt++
+          if (p_val == 1 || index(h_val, "gateway.discord.gg") > 0) r_ok += 3
+          else if (p_val == 3) r_ok += 2
+          else r_ok += 1
           ms = r_det + 0
           sum_ms += ms
           if (is_yt) { yt_ok++; yt_sum += ms }
@@ -498,17 +525,18 @@ bench_aggregate() { # <res> <idx> <strategy> — prints BENCH_RES and aggregates
             maxf = fcnt[r]; top = r
           }
         }
-        printf "%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\n", ok_cnt, tot, avg_ms, top, yt_ok, dc_ok, yt_avg, dc_avg, brk
+        printf "%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n", ok_cnt, tot, avg_ms, top, yt_ok, dc_ok, yt_avg, dc_avg, brk, r_ok
       }
     ' $([ "$has_base" = "1" ] && printf '%s ' "$base_f") "$_res_in")
-    IFS="$(printf '\t')" read -r ok_cnt total_cnt avg_ms top_fail yt_ok dc_ok yt_avg dc_avg broken_cnt <<EOF
+    IFS="$(printf '\t')" read -r ok_cnt total_cnt avg_ms top_fail yt_ok dc_ok yt_avg dc_avg broken_cnt rank_ok <<EOF
 $_agg_line
 EOF
   fi
   printf 'BENCH_RES\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$st" "$ok_cnt" "$total_cnt" "$avg_ms" "$top_fail" "$yt_ok" "$dc_ok"
   [ "$broken_cnt" -gt 0 ] && printf 'BENCH_REGRESSION\t%s\t%s\t%s\n' "$idx" "$st" "$broken_cnt"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$idx" "$st" "$ok_cnt" "$total_cnt" "$avg_ms" "$top_fail" "$yt_ok" "$dc_ok" "$yt_avg" "$dc_avg" "$broken_cnt" >> "$BENCH_STATS"
+  [ "$gw_bad" = "1" ] && [ "$dc_ok" -gt 0 ] && printf 'BENCH_GW_WARN\t%s\t%s\tgateway_unprimed\n' "$idx" "$st"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$idx" "$st" "$ok_cnt" "$total_cnt" "$avg_ms" "$top_fail" "$yt_ok" "$dc_ok" "$yt_avg" "$dc_avg" "$broken_cnt" "$rank_ok" "$gw_bad" >> "$BENCH_STATS"
 }
 
 # IPv6 disabled: probe only IPv4
@@ -524,16 +552,23 @@ bench_best_line() { # -> idx<TAB>name<TAB>ok<TAB>total<TAB>avg<TAB>yt<TAB>dc
       if (!(i in seen)) { seen[i] = 1; order[++n] = i }
       name[i] = $2; ok[i] = $3 + 0; tot[i] = $4 + 0; avg[i] = $5 + 0
       yt[i] = $7 + 0; yta[i] = $9 + 0; dc[i] = $8 + 0; dca[i] = $10 + 0
-      brk[i] = $11 + 0 }
+      brk[i] = $11 + 0
+      rank[i] = (NF >= 12 ? $12 + 0 : $3 + 0)
+      gwb[i] = (NF >= 13 ? $13 + 0 : 0) }
     END {
-      bo = -1; ba = 0; bt = 0; bi = "-"; bn = "-"; by = ""; bd = ""
-      byo = 0; bya = 0; bdo = 0; bda = 0
+      bo = -1; br = -999999; ba = 0; bt = 0; bi = "-"; bn = "-"; by = ""; bd = ""
+      byo = 0; bya = 0; bdo = 0; bdgw = 9; bda = 0
       for (j = 1; j <= n; j++) {
         i = order[j]
         eff_ok = ok[i] - (brk[i] * 3)
-        if (eff_ok > bo || (eff_ok == bo && bo > 0 && avg[i] < ba)) { bo = eff_ok; bt = tot[i]; ba = avg[i]; bi = i; bn = name[i] }
+        eff_rank = rank[i] - gwb[i]
+        if (eff_ok > bo || (eff_ok == bo && eff_rank > br) || (eff_ok == bo && eff_rank == br && bo > 0 && avg[i] < ba)) {
+          bo = eff_ok; br = eff_rank; bt = tot[i]; ba = avg[i]; bi = i; bn = name[i]
+        }
         if (yt[i] > byo || (yt[i] == byo && byo > 0 && yta[i] < bya)) { byo = yt[i]; bya = yta[i]; by = name[i] }
-        if (dc[i] > bdo || (dc[i] == bdo && bdo > 0 && dca[i] < bda)) { bdo = dc[i]; bda = dca[i]; bd = name[i] }
+        if (dc[i] > bdo || (dc[i] > 0 && dc[i] == bdo && gwb[i] < bdgw) || (dc[i] == bdo && gwb[i] == bdgw && bdo > 0 && dca[i] < bda)) {
+          bdo = dc[i]; bdgw = gwb[i]; bda = dca[i]; bd = name[i]
+        }
       }
       if (bo <= 0) { bi = "-"; bn = "-"; bo = 0; bt = 0; ba = 0 }
       if (by == "") by = "-"
@@ -849,6 +884,56 @@ bench_parallel_run() { # <slots> <strat_list> <hosts> <domain> <mode> <curl>
   return 0
 }
 
+_bench_pre_ok() { # <code_file> -> prints 1 if HTTP 2xx/3xx, 0 otherwise
+  local c
+  c=$(tr -cd '0-9' < "$1" 2>/dev/null)
+  case "$c" in
+    2??|3??) printf '1' ;;
+    *) printf '0' ;;
+  esac
+}
+
+bench_precheck() { # <kind> <bin> <force_ipv4> <target_domain>
+  local kind="$1"
+  local bin="$2"
+  local force_v4="${3:-0}"
+  local tgt="${4:-}"
+  if [ -n "$tgt" ]; then return 0; fi
+  if [ -n "${MOCK_IPT_STORE:-}" ] && [ -z "${NFQWS_BENCH_PRECHECK_TEST:-}" ]; then return 0; fi
+  if [ "$kind" != "curl" ] || [ -z "$bin" ]; then return 0; fi
+  local pre_dir="$STATE_DIR/bench_pre.$$"
+  local v4=""
+  if [ "$force_v4" = "1" ]; then v4="-4"; fi
+  rm -rf "$pre_dir" 2>/dev/null
+  if ! mkdir -p "$pre_dir" 2>/dev/null; then return 0; fi
+
+  "$bin" -s $v4 -o /dev/null -w '%{http_code}' -m 3 --connect-timeout 2 "http://ya.ru/" > "$pre_dir/ya" 2>/dev/null &
+  local p1=$!
+  "$bin" -s $v4 -o /dev/null -w '%{http_code}' -m 3 --connect-timeout 2 "http://www.google.com/generate_204" > "$pre_dir/g80" 2>/dev/null &
+  local p2=$!
+  "$bin" -s -k $v4 -o /dev/null -w '%{http_code}' -m 3 --connect-timeout 2 "https://www.google.com/generate_204" > "$pre_dir/g443" 2>/dev/null &
+  local p3=$!
+  "$bin" -s $v4 -o /dev/null -w '%{http_code}' -m 3 --connect-timeout 2 "http://cloudflare.com/" > "$pre_dir/cf80" 2>/dev/null &
+  local p4=$!
+  wait "$p1" "$p2" "$p3" "$p4" 2>/dev/null
+
+  local r_ya r_g80 r_g443 r_cf80
+  r_ya=$(_bench_pre_ok "$pre_dir/ya")
+  r_g80=$(_bench_pre_ok "$pre_dir/g80")
+  r_g443=$(_bench_pre_ok "$pre_dir/g443")
+  r_cf80=$(_bench_pre_ok "$pre_dir/cf80")
+  rm -rf "$pre_dir" 2>/dev/null
+
+  if [ "$r_ya" = "1" ]; then
+    if [ "$r_g80" = "0" ] && [ "$r_g443" = "0" ] && [ "$r_cf80" = "0" ]; then
+      printf 'BENCH_WARN\twhitelist\n'
+    elif [ "$r_g80" = "0" ] || [ "$r_cf80" = "0" ]; then
+      printf 'BENCH_WARN\twave\n'
+    fi
+  fi
+  return 0
+}
+
 cmd_bench_strategies() {
   local target_domain=""
   local strategies_csv=""
@@ -943,6 +1028,7 @@ cmd_bench_strategies() {
       kill_descendants "$cw"
     done
     BENCH_WORKERS=""
+    rm -rf "$STATE_DIR/bench_pre.$$" 2>/dev/null
     rm -f "$STATE_DIR/probe.pid" "$STATE_DIR/probe_bench_default.$$.list" "$STATE_DIR/probe_bench_custom.$$.list" \
           "$STATE_DIR/probe_bench_resolved.$$.list" "$BENCH_SCREEN_FILE" "$BENCH_SCREEN_FILE.tmp."* \
           "$STATE_DIR/bench_res."*".$$.tmp" "$STATE_DIR/bench_screen."*".$$.tmp"* "$STATE_DIR/strat_bench.$$.tmp" \
@@ -1014,6 +1100,7 @@ cmd_bench_strategies() {
   rm -f "$strat_list.raw"
 
   printf 'BENCH_START\t%s\n' "$BENCH_TOTAL"
+  bench_precheck "$kind" "$bin" "$BENCH_FORCE_IPV4" "$target_domain"
 
   local nslots=0
   local p
@@ -1092,6 +1179,9 @@ cmd_bench_strategies() {
     fi
   fi
 
+  if [ "$b_idx" != "-" ] && ! bench_strategy_gw_ok "$b_name"; then
+    printf 'BENCH_WARN\tgw_unprimed\t%s\n' "$b_name"
+  fi
   bench_cleanup
   trap - EXIT INT TERM
 

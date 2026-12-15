@@ -9,6 +9,7 @@
 # Large payloads (>100 KB) exceed kernel argument length limit (E2BIG).
 # Uploaded in chunks via 'upload' command and referenced via @up:<tag>.
 UPLOAD_DIR="$STATE_DIR/upload"
+BACKUP_DIR="${NFQWS_BACKUP_DIR:-/sdcard/Download}"
 upload_file() { # <@up:tag> -> file path or exit code 1
   local tk="${1#@up:}"
   case "$1" in @up:*) ;; *) return 1 ;; esac
@@ -39,9 +40,36 @@ b64e() {
 
 # Quotes, backslashes, and control characters break JSON. Use [:cntrl:], not
 # '\000-\037', as toybox tr removes hyphens incorrectly.
-json_str() { printf '%s' "$1" | tr -d '"\\[:cntrl:]'; }
+_json_clean_var() { # <varname> <raw_value>
+  local _jv="$2"
+  case "$_jv" in
+    '') ;;
+    *[!A-Za-z0-9_.:/+@~,=-]*) _jv=$(printf '%s' "$_jv" | tr -d '"\\[:cntrl:]') ;;
+  esac
+  eval "$1=\$_jv"
+}
+json_str() {
+  case "$1" in
+    '') ;;
+    *[!A-Za-z0-9_.:/+@~,=-]*) printf '%s' "$1" | tr -d '"\\[:cntrl:]' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
-uptime_cs() { awk '{ printf "%d", $1 * 100 }' /proc/uptime 2>/dev/null; }
+uptime_cs() {
+  local u s f
+  u=$(cat /proc/uptime 2>/dev/null) || return 1
+  u="${u%% *}"
+  case "$u" in
+    ''|*[!0-9.]*) return 1 ;;
+    *.*) s="${u%%.*}"; f="${u#*.}00" ;;
+    *) s="$u"; f="00" ;;
+  esac
+  while [ ${#f} -gt 2 ]; do f="${f%?}"; done
+  while case "$s" in 0?*) s="${s#0}" ;; *) false ;; esac; do :; done
+  while case "$f" in 0?*) f="${f#0}" ;; *) false ;; esac; do :; done
+  printf '%d' "$(( ${s:-0} * 100 + ${f:-0} ))" 2>/dev/null
+}
 
 # Exit code of this function is last in save-conf-b64/set/set-mode branches;
 # use if rather than && so saving config when stopped does not exit with 1.

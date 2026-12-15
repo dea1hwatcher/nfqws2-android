@@ -5,8 +5,12 @@ async function confInit(){ await Promise.all([loadImports(), checkConfModified()
 
 /* "Reset" shows only when the running config differs from the strategy source, ignoring toggles */
 async function checkConfModified(){
-  const [r, r2] = await Promise.all([ctlx(['conf-modified']), ctlx(['get-strategy'])]);
-  if(!r2.code && r2.out.trim()) currentStrategy = r2.out.trim();
+  const needStrategy = !(S && S.strategy);
+  const calls = [ctlx(['conf-modified'])];
+  if(needStrategy) calls.push(ctlx(['get-strategy']));
+  else currentStrategy = S.strategy;
+  const [r, r2] = await Promise.all(calls);
+  if(r2 && !r2.code && r2.out.trim()) currentStrategy = r2.out.trim();
   const mod = !r.code && r.out.trim() === '1';
   const row = $('conf-reset');
   if(row.hidden === mod){

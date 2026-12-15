@@ -141,7 +141,7 @@ lint_config() { # <conffile>
           continue
         }
         if (tok ~ /^--filter-(l7|icmp|ipp)/) { pfilter = 1; continue }
-        if (tok ~ /^--(hostlist|hostlist-domains|hostlist-exclude|ipset|ipset-ip|ipset-exclude)=/) { ptarget = 1; continue }
+        if (tok ~ /^--(hostlist|hostlist-domains|hostlist-exclude|hostlist-exclude-domains|ipset|ipset-ip|ipset-exclude|ipset-exclude-ip)=/) { ptarget = 1; continue }
         if (tok ~ /^--lua-desync=/) {
           inst = substr(tok, 14)
           fn = inst; sub(/:.*/, "", fn)
@@ -215,6 +215,87 @@ cmd_lint() {
   rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
   [ "$rc" -eq 0 ]
+}
+
+# Scan mangle tables on IPv4/IPv6 for third-party NFQUEUE jumps/queues that
+# intercept traffic before nfqws2 or collide on NFQUEUE_NUM (-EBUSY).
+check_nfq_rivals() {
+  local c ours moddir found="" lines line fam ch q mod mprop mname md sfiles lvl tmp_s
+  ours=" $IPT_GROUP_POST $IPT_GROUP_PRE $IPT_GROUP_FWD $IPT_GROUP_QOUT $IPT_GROUP_QIN $BENCH_CHAIN_OUT $BENCH_CHAIN_IN "
+  moddir="${NFQWS_MODULES_DIR:-/data/adb/modules}"
+  tmp_s="${TMPDIR:-/tmp}/nfqws_rivals.$$"
+  for c in iptables ip6tables; do
+    if [ "$c" = "ip6tables" ] && ! command -v ip6tables >/dev/null 2>&1; then
+      continue
+    fi
+    fam="IPv4"
+    [ "$c" = "ip6tables" ] && fam="IPv6"
+    if ! "$c" -w -t mangle -S > "$tmp_s" 2>/dev/null; then
+      rm -f "$tmp_s"
+      continue
+    fi
+    lines=$(awk -v ours="$ours" '
+      /^-A / && /-j NFQUEUE([[:space:]]|$)/ {
+        ch = $2
+        if (index(ours, " " ch " ") > 0) next
+        q = "?"
+        if (match($0, /--queue-num [0-9]+/)) {
+          q = substr($0, RSTART + 12, RLENGTH - 12)
+        } else if (match($0, /--queue-balance [0-9]+:[0-9]+/)) {
+          q = substr($0, RSTART + 16, RLENGTH - 16)
+        }
+        key = ch "|" q
+        if (!seen[key]++) print key
+      }' "$tmp_s" 2>/dev/null)
+    rm -f "$tmp_s"
+    [ -n "$lines" ] || continue
+    while IFS='|' read -r ch q; do
+      [ -n "$ch" ] || continue
+      mod=""
+      if [ -d "$moddir" ]; then
+        for md in "$moddir"/*; do
+          [ -d "$md" ] || continue
+          if [ "$md" = "$MODDIR" ]; then continue; fi
+          case "${md##*/}" in nfqws2-android|"${MODDIR##*/}") continue ;; esac
+          for sfiles in "$md"/*.sh "$md"/lib/*.sh "$md"/bin/*; do
+            [ -f "$sfiles" ] || continue
+            if [ "$q" != "?" ] && grep -qlE -- "queue-(num|balance)(=|[[:space:]]+)$q([^0-9:]|$)" "$sfiles" 2>/dev/null; then
+              mprop="$md/module.prop"
+              mname=""
+              [ -f "$mprop" ] && mname=$(sed -n 's/^name=//p' "$mprop" | head -n 1 | tr -d '\r')
+              mod="${mname:-${md##*/}}"
+              break 2
+            fi
+            case "$ch" in
+              PREROUTING|POSTROUTING|INPUT|OUTPUT|FORWARD) ;;
+              *)
+                if grep -qlF -- "$ch" "$sfiles" 2>/dev/null; then
+                  mprop="$md/module.prop"
+                  mname=""
+                  [ -f "$mprop" ] && mname=$(sed -n 's/^name=//p' "$mprop" | head -n 1 | tr -d '\r')
+                  mod="${mname:-${md##*/}}"
+                  break 2
+                fi ;;
+            esac
+          done
+        done
+      fi
+      lvl="warn"
+      [ "$q" = "$NFQUEUE_NUM" ] && lvl="fail"
+      if [ -n "$mod" ]; then
+        row "$lvl" nfq_rival "$(M "конфликт $fam NFQUEUE в mangle $ch (очередь $q, модуль «$mod») — возможен перехват пакетов" "conflicting $fam NFQUEUE in mangle $ch (queue $q, module \"$mod\") — packets may be intercepted")"
+      else
+        row "$lvl" nfq_rival "$(M "конфликт $fam NFQUEUE в mangle $ch (очередь $q) — стороннее правило перехватывает пакеты" "conflicting $fam NFQUEUE in mangle $ch (queue $q) — third-party rule may intercept packets")"
+      fi
+      found=1
+    done <<EOF
+$lines
+EOF
+  done
+  rm -f "$tmp_s"
+  if [ -z "$found" ]; then
+    row ok nfq_rival "$(M 'конфликтующих NFQUEUE-правил не обнаружено' 'no conflicting NFQUEUE rules found')"
+  fi
 }
 
 cmd_doctor() {
@@ -355,9 +436,13 @@ cmd_doctor() {
       row fail ipv6_rules "$(M 'правила IPv6 не установлены — IPv6 не перехватывается' 'IPv6 rules missing — IPv6 traffic is not intercepted')"
     fi
   fi
-  has_ipt_feature iptables -m owner --uid-owner 0 -j RETURN \
-    && row ok owner "$(M 'фильтр приложений доступен' 'app filter available')" \
-    || row warn owner "$(M 'нет xt_owner — фильтр приложений не сработает' 'no xt_owner — app filter will not work')"
+  if ! has_ipt_feature iptables -m owner --uid-owner 0 -j RETURN; then
+    row warn owner "$(M 'нет xt_owner — фильтр приложений не сработает' 'no xt_owner — app filter will not work')"
+  elif ! owner_postrouting_ok iptables; then
+    row fail owner "$(M 'баг xt_owner в mangle POSTROUTING (ядро 3.18?) — фильтр приложений опасен и отключён' 'xt_owner bug in mangle POSTROUTING (kernel 3.18?) — app filter is unsafe and disabled')"
+  else
+    row ok owner "$(M 'фильтр приложений доступен' 'app filter available')"
+  fi
   if app_mode_active; then
     local n=$(app_uid_count)
     if [ "$n" = "0" ]; then
@@ -399,6 +484,17 @@ cmd_doctor() {
   else
     row warn conntrack "$(M 'нет nf_conntrack sysctl' 'no nf_conntrack sysctl')"
   fi
+  local ts_val=""
+  local ts_node="${PROC_SYS_ROOT:-/proc/sys}/net/ipv4/tcp_timestamps"
+  if [ -r "$ts_node" ]; then
+    ts_val=$(tr -d ' \t\r\n' < "$ts_node" 2>/dev/null)
+  elif command -v sysctl >/dev/null 2>&1; then
+    ts_val=$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null | tr -d ' \t\r\n')
+  fi
+  case "$ts_val" in
+    1) row ok tcp_ts "$(M 'net.ipv4.tcp_timestamps = 1 (TCP TS активен)' 'net.ipv4.tcp_timestamps = 1 (TCP TS active)')" ;;
+    0) row warn tcp_ts "$(M 'net.ipv4.tcp_timestamps = 0 — стратегии с tcp_ts будут полагаться на фолбэк или не сработают' 'net.ipv4.tcp_timestamps = 0 — tcp_ts strategies require fallback or may fail')" ;;
+  esac
   if vpn_active; then
     row warn vpn "$(M 'активен VPN-интерфейс — трафик может уходить мимо nfqws2' 'active VPN interface — traffic may bypass nfqws2')"
   else
@@ -525,5 +621,6 @@ cmd_doctor() {
       row fail rules "$(M 'нет правил, отправляющих пакеты в очередь — nfqws2 их не увидит' 'no rules send packets to the queue — nfqws2 will see nothing')"
     fi
   fi
+  check_nfq_rivals
   if [ "$LOG_LEVEL" = "1" ]; then row warn debug "$(M 'включён подробный журнал — обработка заметно медленнее' 'verbose log is on — processing is noticeably slower')"; fi
 }

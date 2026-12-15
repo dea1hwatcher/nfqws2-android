@@ -132,9 +132,21 @@ SYSCTL_STATE="$STATE_DIR/sysctls"
 # the tests point this at a fixture tree; on the device it is the real one
 PROC_SYS_ROOT="${PROC_SYS_ROOT:-/proc/sys}"
 
+_sysctl_node_var() { # <dot.key> -> sets _SYSCTL_NODE
+  local k="$1" p=""
+  while :; do
+    case "$k" in
+      *.*) p="$p${k%%.*}/"; k="${k#*.}" ;;
+      *) p="$p$k"; break ;;
+    esac
+  done
+  _SYSCTL_NODE="$PROC_SYS_ROOT/$p"
+}
+
 _sysctl_write_raw() { # <key> <value> (without updating $SYSCTL_STATE)
-  local key="$1" want="$2" node
-  node="$PROC_SYS_ROOT/$(printf '%s' "$key" | tr '.' '/')"
+  local key="$1" want="$2" node _SYSCTL_NODE
+  _sysctl_node_var "$key"
+  node="$_SYSCTL_NODE"
   if [ -w "$node" ]; then
     if printf '%s\n' "$want" > "$node" 2>/dev/null; then
       return 0
@@ -148,8 +160,9 @@ _sysctl_write_raw() { # <key> <value> (without updating $SYSCTL_STATE)
 # netfilter and socket buffers retuned. The node is read and written directly —
 # no `sysctl -n`/`-w` processes on every start.
 sysctl_apply() { # <key> <value>
-  local key="$1" want="$2" node cur
-  node="$PROC_SYS_ROOT/$(printf '%s' "$key" | tr '.' '/')"
+  local key="$1" want="$2" node cur _SYSCTL_NODE
+  _sysctl_node_var "$key"
+  node="$_SYSCTL_NODE"
   [ -e "$node" ] || return 0
   cur=$(tr -d ' \t\r\n' < "$node" 2>/dev/null)
   case "$cur" in ''|*[!0-9]*) cur="" ;; esac
@@ -165,11 +178,12 @@ sysctl_apply() { # <key> <value>
 # Only a value we set ourselves is put back: anything changed meanwhile (by the
 # system or another tool) is left alone.
 sysctl_restore() {
-  local key old node now
+  local key old node now _SYSCTL_NODE
   [ -f "$SYSCTL_STATE" ] || return 0
   while read -r key old; do
     if [ -z "$key" ] || [ -z "$old" ]; then continue; fi
-    node="$PROC_SYS_ROOT/$(printf '%s' "$key" | tr '.' '/')"
+    _sysctl_node_var "$key"
+    node="$_SYSCTL_NODE"
     now=$(tr -d ' \t\r\n' < "$node" 2>/dev/null)
     if [ -z "$now" ] || [ "$now" = "$old" ]; then continue; fi
     if [ -w "$node" ]; then

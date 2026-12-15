@@ -16,17 +16,36 @@ resolve_app_uids() {
   [ -f "$f" ] || return 0
   # WebUI/root shell may lack /system/bin in PATH
   command -v pm >/dev/null 2>&1 || PM=/system/bin/pm
-  command -v "$PM" >/dev/null 2>&1 || return 0
+  local has_pm=0
+  if command -v "$PM" >/dev/null 2>&1; then has_pm=1; fi
+  local SU_BIN="${NFQWS_SU_BIN:-su}"
+  local CMD_BIN="${NFQWS_CMD_BIN:-cmd}"
+  local has_su=0
+  if ! command -v "$CMD_BIN" >/dev/null 2>&1 && [ -x /system/bin/cmd ]; then CMD_BIN=/system/bin/cmd; fi
+  if command -v "$SU_BIN" >/dev/null 2>&1 && command -v "$CMD_BIN" >/dev/null 2>&1; then has_su=1; fi
+  if [ "$has_pm" -eq 0 ] && [ "$has_su" -eq 0 ]; then return 0; fi
   [ -s "$f" ] || return 0
 
-  local users u out
-  users=$("$PM" list users 2>/dev/null | awk -F'[{:]' '/UserInfo/ { print $2 }')
+  local users="" u out
+  if [ "$has_pm" -eq 1 ]; then
+    users=$("$PM" list users 2>/dev/null | awk -F'[{:]' '/UserInfo/ { print $2 }')
+  fi
   [ -n "$users" ] || users=0
 
   for u in $users; do
-    out=$("$PM" list packages -U --user "$u" 2>/dev/null)
-    if [ -z "$out" ] && [ "$u" = "0" ]; then
-      out=$("$PM" list packages -U 2>/dev/null)
+    case "$u" in ''|*[!0-9]*) continue ;; esac
+    out=""
+    if [ "$has_pm" -eq 1 ]; then
+      out=$("$PM" list packages -U --user "$u" 2>/dev/null)
+      if [ -z "$out" ] && [ "$u" = "0" ]; then
+        out=$("$PM" list packages -U 2>/dev/null)
+      fi
+    fi
+    if [ -z "$out" ] && [ "$has_su" -eq 1 ]; then
+      out=$("$SU_BIN" -lp 2000 -c "$CMD_BIN package list packages -U --user $u" 2>/dev/null)
+      if [ -z "$out" ] && [ "$u" = "0" ]; then
+        out=$("$SU_BIN" -lp 2000 -c "$CMD_BIN package list packages -U" 2>/dev/null)
+      fi
     fi
     printf '%s\n' "$out" | awk -v u="$u" '
       $1 ~ /^package:/ {
@@ -51,17 +70,62 @@ resolve_app_uids() {
     }' "$f" - | sort -n -u | awk '{ printf "%s%s", (NR > 1 ? "," : ""), $0 }'
 }
 
+# Linux 3.18 / older MTK kernels accept `-m owner` syntax yet match every UID
+# (including root=0) in mangle POSTROUTING, which bypasses everything in
+# APP_MODE=exclude. Probe with an unused UID and loopback ping once per boot.
+owner_postrouting_ok() {
+  local CMD="${1:-iptables}"
+  local cache_f="$STATE_DIR/owner_ok"
+  local bid=""
+  local cached=""
+  local probe_uid="12345"
+  local pkts=""
+  local res="1"
+  [ "${MOCK_OWNER_BROKEN:-0}" = "1" ] && return 1
+  # Under test harness mock iptables, skip live loopback ping probe unless requested
+  if [ -n "${MOCK_IPT_STORE:-}" ] && [ -z "${NFQWS_OWNER_PROBE_TEST:-}" ]; then
+    return 0
+  fi
+  if [ -r "${PROC_SYS_ROOT:-/proc/sys}/kernel/random/boot_id" ]; then
+    bid=$(cat "${PROC_SYS_ROOT:-/proc/sys}/kernel/random/boot_id" 2>/dev/null)
+  fi
+  [ -n "$bid" ] || bid=$(uname -r 2>/dev/null)
+  [ -n "$bid" ] || bid="boot"
+  if [ -f "$cache_f" ]; then
+    cached=$(cat "$cache_f" 2>/dev/null)
+    case "$cached" in
+      "$bid 1") return 0 ;;
+      "$bid 0") return 1 ;;
+    esac
+  fi
+  command -v ping >/dev/null 2>&1 || return 0
+  if [ "$(id -u 2>/dev/null)" = "$probe_uid" ]; then
+    probe_uid="12346"
+  fi
+  if iptables -w -t mangle -I POSTROUTING 1 -d 127.0.0.2 -m owner --uid-owner "$probe_uid" -j RETURN 2>/dev/null; then
+    ping -c 1 -W 1 127.0.0.2 >/dev/null 2>&1 || true
+    pkts=$(iptables -w -t mangle -L POSTROUTING -v -n -x 2>/dev/null | \
+      awk -v uid="$probe_uid" '$1 ~ /^[0-9]+$/ && index($0, "127.0.0.2") > 0 && $0 ~ ("(^|[^0-9])" uid "([^0-9]|$)") { print $1; exit }')
+    while iptables -w -t mangle -D POSTROUTING -d 127.0.0.2 -m owner --uid-owner "$probe_uid" -j RETURN 2>/dev/null; do :; done
+    case "$pkts" in
+      ''|*[!0-9]*) res="1" ;;
+      0) res="1" ;;
+      *)
+        res="0"
+        log_msg "xt_owner bug detected in mangle POSTROUTING ($pkts pkts matched root probe) — app filter disabled"
+        ;;
+    esac
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    printf '%s %s\n' "$bid" "$res" > "$cache_f" 2>/dev/null || true
+  fi
+  [ "$res" = "1" ]
+}
+
 app_features_ok() {
   has_ipt_feature "$1" -m owner --uid-owner 0 -j RETURN &&
   has_ipt_feature "$1" -m connmark --mark 0x1/0x1 -j RETURN &&
-  has_ipt_feature "$1" -j CONNMARK --set-xmark 0x1/0x1
-}
-
-app_uid_count() {
-  local n
-  [ -f "$APP_UIDS_FILE" ] || { printf 0; return; }
-  n=$(tr ',' '\n' < "$APP_UIDS_FILE" 2>/dev/null | grep -cE '^[0-9]+$')
-  printf '%s' "${n:-0}"
+  has_ipt_feature "$1" -j CONNMARK --set-xmark 0x1/0x1 &&
+  owner_postrouting_ok "$1"
 }
 
 # 0 = app filter applied, 1 = off/not applicable, 2 = error
@@ -95,7 +159,6 @@ app_rules() {
       FW_APP_UIDS_SET=1
     fi
   fi
-  n=$(printf '%s\n' "$uids" | tr ',' '\n' | grep -cE '^[0-9]+$')
   if [ "$REAL_CMD" = "iptables" ]; then
     if [ -n "$uids" ]; then
       printf '%s\n' "$uids" > "$APP_UIDS_FILE"
@@ -103,6 +166,8 @@ app_rules() {
       : > "$APP_UIDS_FILE"
     fi
     n=$(app_uid_count)
+  else
+    n=$(printf '%s\n' "$uids" | tr ',' '\n' | grep -cE '^[0-9]+$')
   fi
   if [ "$n" = "0" ]; then
     log_msg "apps.list: no packages mapped to UIDs — app filter ($APP_MODE) is inactive"
@@ -399,9 +464,44 @@ ipt_restore_exec() { # <cmd: iptables|ip6tables> <rules_file>
   fi
 }
 
+# Probe -m connbytes without leaving nf_conntrack_acct enabled when stopped
+_has_connbytes_feature() { # <ipt_cmd>
+  local C="${1:-iptables}"
+  local acct_file="${PROC_SYS_ROOT:-/proc/sys}/net/netfilter/nf_conntrack_acct"
+  local pre_acct="" post_acct="" managed=0 rc=0
+  if [ -n "${SYSCTL_STATE:-}" ] && [ -f "$SYSCTL_STATE" ] &&
+     grep -q '^net\.netfilter\.nf_conntrack_acct ' "$SYSCTL_STATE" 2>/dev/null; then
+    managed=1
+  fi
+  if [ "$managed" -eq 0 ] && [ "${FW_IN_START:-0}" != "1" ]; then
+    if [ -r "$acct_file" ]; then
+      pre_acct=$(tr -d ' \t\r\n' < "$acct_file" 2>/dev/null)
+    elif command -v sysctl >/dev/null 2>&1; then
+      pre_acct=$(sysctl -n net.netfilter.nf_conntrack_acct 2>/dev/null | tr -d ' \t\r\n')
+    fi
+  fi
+  has_ipt_feature "$C" -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:15 -j RETURN
+  rc=$?
+  if [ "$pre_acct" = "0" ]; then
+    if [ -r "$acct_file" ]; then
+      post_acct=$(tr -d ' \t\r\n' < "$acct_file" 2>/dev/null)
+    elif command -v sysctl >/dev/null 2>&1; then
+      post_acct=$(sysctl -n net.netfilter.nf_conntrack_acct 2>/dev/null | tr -d ' \t\r\n')
+    fi
+    if [ "$post_acct" != "0" ]; then
+      if [ -w "$acct_file" ]; then
+        printf '0\n' > "$acct_file" 2>/dev/null
+      elif command -v sysctl >/dev/null 2>&1; then
+        sysctl -w net.netfilter.nf_conntrack_acct=0 >/dev/null 2>&1
+      fi
+    fi
+  fi
+  return "$rc"
+}
+
 detect_limiter() {
   local C="${1:-iptables}"
-  if has_ipt_feature "$C" -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:15 -j RETURN; then
+  if _has_connbytes_feature "$C"; then
     printf 'connbytes\n'
   else
     printf 'connmark_out\n'
@@ -1077,40 +1177,82 @@ _meta_quic_reject() { # <cmd> <rule args...> -> 1 if REJECT is unsupported
   return 1
 }
 
-_meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
-  local C="$1" n ex uids chunk
-  command -v "$C" >/dev/null 2>&1 || return 0
+_meta_quic_chain_seq() { # <cmd> <nets_csv> <reject-with> <uids> <app_ok>
+  local C="$1" n="$2" rej="$3" uids="$4" app_ok="$5" ex chunk
   $C -w -t filter -N $IPT_GROUP_MQ 2>/dev/null || return 0
   for ex in $IFACE_EXCLUDE; do
     $C -w -t filter -A $IPT_GROUP_MQ -o "$ex" -j RETURN 2>/dev/null || true
   done
-  n=$(printf '%s' "$2" | tr -s ' ' ',')
-  if app_mode_active && [ -s "$APP_UIDS_FILE" ] && has_ipt_feature "$C" -m owner --uid-owner 0 -j RETURN; then
-    uids=$(cat "$APP_UIDS_FILE" 2>/dev/null | tr ',' '\n' | grep -E '^[0-9]+$' | sort -n -u)
+  if [ "$app_ok" = "1" ]; then
     if [ "$APP_MODE" = "exclude" ]; then
-      # listed apps stay untouched, everything else is rejected
       for chunk in $uids; do
         $C -w -t filter -A $IPT_GROUP_MQ -m owner --uid-owner "$chunk" -j RETURN 2>/dev/null || true
       done
-      _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" || return 0
+      _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$rej" || return 0
     else
-      # only the listed apps are rejected
       for chunk in $uids; do
-        _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -m owner --uid-owner "$chunk" -j REJECT --reject-with "$3" || return 0
+        _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -m owner --uid-owner "$chunk" -j REJECT --reject-with "$rej" || return 0
       done
     fi
-  elif [ "$APP_MODE" = "include" ]; then
-    # Fail closed: never block Meta QUIC for all apps when include UIDs or xt_owner is missing
-    _fw_chain_remove "$C" filter $IPT_GROUP_MQ OUTPUT FORWARD
-    return 0
   else
-    _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$3" || return 0
+    _meta_quic_reject "$C" -p udp --dport 443 -d "$n" -j REJECT --reject-with "$rej" || return 0
   fi
   $C -w -t filter -I OUTPUT 1 -j $IPT_GROUP_MQ
   if [ "$ENABLE_HOTSPOT" = "1" ]; then
     $C -w -t filter -I FORWARD 1 -j $IPT_GROUP_MQ 2>/dev/null
   fi
   return 0
+}
+
+_meta_quic_chain() { # <iptables|ip6tables> <nets> <reject-with>
+  local C="$1" n ex uids="" chunk app_ok=0 mq_tmp=""
+  command -v "$C" >/dev/null 2>&1 || return 0
+  n=$(printf '%s' "$2" | tr -s ' ' ',')
+  if app_mode_active && [ -s "$APP_UIDS_FILE" ] && has_ipt_feature "$C" -m owner --uid-owner 0 -j RETURN; then
+    uids=$(tr ',' '\n' < "$APP_UIDS_FILE" 2>/dev/null | grep -E '^[0-9]+$' | sort -n -u)
+    [ -n "$uids" ] && app_ok=1
+  fi
+  if [ "$app_ok" = "0" ] && [ "$APP_MODE" = "include" ]; then
+    # Fail closed: never block Meta QUIC for all apps when include UIDs or xt_owner is missing
+    _fw_chain_remove "$C" filter $IPT_GROUP_MQ OUTPUT FORWARD
+    return 0
+  fi
+  if command -v "${C}-restore" >/dev/null 2>&1; then
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    mq_tmp="$STATE_DIR/mq.${C##*/}.$$"
+    {
+      echo '*filter'
+      echo ":$IPT_GROUP_MQ - [0:0]"
+      for ex in $IFACE_EXCLUDE; do
+        echo "-A $IPT_GROUP_MQ -o $ex -j RETURN"
+      done
+      if [ "$app_ok" = "1" ]; then
+        if [ "$APP_MODE" = "exclude" ]; then
+          for chunk in $uids; do
+            echo "-A $IPT_GROUP_MQ -m owner --uid-owner $chunk -j RETURN"
+          done
+          echo "-A $IPT_GROUP_MQ -p udp --dport 443 -d $n -j REJECT --reject-with $3"
+        else
+          for chunk in $uids; do
+            echo "-A $IPT_GROUP_MQ -p udp --dport 443 -d $n -m owner --uid-owner $chunk -j REJECT --reject-with $3"
+          done
+        fi
+      else
+        echo "-A $IPT_GROUP_MQ -p udp --dport 443 -d $n -j REJECT --reject-with $3"
+      fi
+      echo "-I OUTPUT 1 -j $IPT_GROUP_MQ"
+      if [ "$ENABLE_HOTSPOT" = "1" ]; then
+        echo "-I FORWARD 1 -j $IPT_GROUP_MQ"
+      fi
+      echo 'COMMIT'
+    } > "$mq_tmp"
+    if ipt_restore_exec "$C" "$mq_tmp"; then
+      rm -f "$mq_tmp"
+      return 0
+    fi
+    rm -f "$mq_tmp"
+  fi
+  _meta_quic_chain_seq "$C" "$n" "$3" "$uids" "$app_ok"
 }
 meta_quic_stop() {
   local C
@@ -1325,7 +1467,7 @@ firewall_signature() {
   if app_mode_active; then
     app_sig=$(stat -c '%Y:%s' "$CONFDIR/apps.list" 2>/dev/null || wc -c < "$CONFDIR/apps.list" 2>/dev/null || echo 1)
   fi
-  if has_ipt_feature iptables -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:15 -j RETURN >/dev/null 2>&1; then
+  if _has_connbytes_feature iptables >/dev/null 2>&1; then
     cap_cb=1
   fi
   if has_ipt_feature iptables -m owner --uid-owner 0 >/dev/null 2>&1; then

@@ -335,7 +335,6 @@ _health_uid0_rule() { # <action: add|del>
 health_probe() {
   command -v curl >/dev/null 2>&1 || return 0
   local hosts h1 h2 d ticks=0 rc=1 p1="" p2=""
-  local HEALTH_UID0_V4=0 HEALTH_UID0_V6=0
   hosts=$(health_hosts)
   [ -n "$hosts" ] || return 0
   set -- $hosts

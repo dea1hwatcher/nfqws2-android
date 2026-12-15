@@ -12,6 +12,6 @@ renderParams({});
 (async () => {
   await detectSpawn();
   await stat();
-  initStrategySelector();
+  initStrategySelector(true);
   checkWhatsNew();
 })();

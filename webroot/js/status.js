@@ -60,9 +60,13 @@ async function loadStrategies(){
   strategies = [{name: 'default', kind: 'builtin', mod: false}].concat(list.filter(s => s.name !== 'default'));
   if(typeof renderBenchSelectSummary === 'function') renderBenchSelectSummary();
 }
-async function initStrategySelector(){
-  const r2 = await ctlx(['get-strategy']);
-  currentStrategy = (!r2.code && r2.out.trim()) || 'default';
+async function initStrategySelector(skipFetch){
+  if(skipFetch && S && S.strategy){
+    currentStrategy = S.strategy;
+  } else {
+    const r2 = await ctlx(['get-strategy']);
+    currentStrategy = (!r2.code && r2.out.trim()) || 'default';
+  }
   await loadStrategies();
   renderStrategyRow();
 }

@@ -355,6 +355,22 @@ best_col_v=$(printf '%s\n' "$ctl_out" | awk -F'\t' '$1 == "SMART_BENCH_BEST" { p
 assert_match "$best_col_v" '^[0-9]+$' "collateral gate picks a clean numeric winner"
 if [ "$best_col_v" != "1" ]; then _ok "blocks collateral-breaking variant 1 from winning SMART_BENCH_BEST (got $best_col_v)"; else _fail "collateral-breaking variant 1 won SMART_BENCH_BEST"; fi
 
+# Joint verification emits SMART_BENCH_JOINT when running full slot auto-bench (no target_domain)
+ctl smart-bench "" tls
+assert_rc 0 "$ctl_rc" "smart-bench default tls run returns partial when WS 101 not returned"
+assert_contains "$ctl_out" "$(printf 'SMART_BENCH_JOINT\tpartial\t1/2')" "joint check flags non-101 Discord Gateway"
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *gateway.discord.gg*) echo "HTTP_CODE:101"; exit 0 ;; esac
+echo "HTTP/1.1 200 OK"
+echo "HTTP_CODE:200"
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+ctl smart-bench "" tls
+assert_rc 0 "$ctl_rc" "smart-bench default tls run succeeds with WS 101"
+assert_contains "$ctl_out" "$(printf 'SMART_BENCH_JOINT\tok\t2/2')" "smart-bench runs counterpart joint verification"
+
 kill "$bench_pid" 2>/dev/null
 rm -f "$CONFDIR/state/nfqws2.pid"
 

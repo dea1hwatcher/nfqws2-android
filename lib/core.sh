@@ -91,6 +91,63 @@ TG_AFFINITY_FILE="$STATE_DIR/tg_affinity.json"
 TETHER_OFFLOAD_STATE="$STATE_DIR/tether_offload_orig"
 FW_RESTORE_DIR="$STATE_DIR/firewall-restore"
 
+# AOSP awk 20121220 (Android 9) segfaults on unary '!' (e.g. !/re/, !seen[$0]++),
+# and Android 8 may omit /system/bin/awk altogether; wrap with BusyBox when needed.
+_AWK_BB=""
+_init_awk_fallback() {
+  local b _awk_key _awk_cf="$STATE_DIR/awk_bin" _ck _cb
+  _AWK_FALLBACK_DONE=1
+  _awk_key="${PATH:-}:${NFQWS_BUSYBOX:-}"
+  if [ -f "$_awk_cf" ]; then
+    IFS='|' read -r _ck _cb < "$_awk_cf" 2>/dev/null
+    if [ "$_ck" = "$_awk_key" ]; then
+      if [ -z "$_cb" ]; then
+        return 0
+      elif [ -x "$_cb" ]; then
+        _AWK_BB="$_cb"
+        awk() { "$_AWK_BB" awk "$@"; }
+        return 0
+      fi
+    fi
+  fi
+  if (command awk '!/y/' <<'EOF'
+x
+EOF
+  ) >/dev/null 2>&1; then
+    if [ -d "$STATE_DIR" ]; then
+      printf '%s|\n' "$_awk_key" > "$_awk_cf.tmp.$$" 2>/dev/null
+      if [ -s "$_awk_cf.tmp.$$" ]; then
+        mv -f "$_awk_cf.tmp.$$" "$_awk_cf" 2>/dev/null
+      else
+        rm -f "$_awk_cf.tmp.$$" 2>/dev/null
+      fi
+    fi
+    return 0
+  fi
+  for b in "${NFQWS_BUSYBOX:-}" /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox "$(command -v busybox 2>/dev/null)"; do
+    if [ -z "$b" ] || [ ! -x "$b" ]; then continue; fi
+    if ("$b" awk '!/y/' <<'EOF'
+x
+EOF
+    ) >/dev/null 2>&1; then
+      _AWK_BB="$b"
+      awk() { "$_AWK_BB" awk "$@"; }
+      if [ -d "$STATE_DIR" ]; then
+        printf '%s|%s\n' "$_awk_key" "$b" > "$_awk_cf.tmp.$$" 2>/dev/null
+        if [ -s "$_awk_cf.tmp.$$" ]; then
+          mv -f "$_awk_cf.tmp.$$" "$_awk_cf" 2>/dev/null
+        else
+          rm -f "$_awk_cf.tmp.$$" 2>/dev/null
+        fi
+      fi
+      return 0
+    fi
+  done
+  return 0
+}
+if [ -z "${_AWK_FALLBACK_DONE:-}" ]; then
+  _init_awk_fallback
+fi
 
 CNT_OUT_MASK=0x0f000000
 CNT_OUT_STEP=16777216
@@ -153,14 +210,23 @@ is_running() {
 # block a start forever. The process must point at our binary — as its own
 # executable for a real daemon, or as the script argument (the test stub runs
 # under sh). When /proc cannot be read the old check stands.
+_pid_is_zombie() { # <pid> -> 0 when /proc/<pid>/status reports State: Z
+  local stf="${PROC_ROOT:-/proc}/$1/status"
+  [ -r "$stf" ] || return 1
+  awk '/^State:/ { found = ($2 ~ /^Z/) ? 1 : 0; exit } END { exit !found }' "$stf" 2>/dev/null
+}
+
 pid_is_ours() { # <pid>
-  local pid="$1" bin exe argv
-  [ -r "/proc/$pid/cmdline" ] || return 0
+  local pid="$1"
+  local pr="${PROC_ROOT:-/proc}"
+  local bin exe argv
+  if _pid_is_zombie "$pid"; then return 1; fi
+  [ -r "$pr/$pid/cmdline" ] || return 0
   bin=$(readlink -f "$NFQWS_BIN" 2>/dev/null)
   [ -n "$bin" ] || return 0
-  exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
+  exe=$(readlink "$pr/$pid/exe" 2>/dev/null)
   case "$exe" in *" (deleted)") exe="${exe% (deleted)}" ;; esac
-  argv=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+  argv=$(tr '\0' ' ' < "$pr/$pid/cmdline" 2>/dev/null)
   case "$exe" in "$bin") return 0 ;; esac
   case " $argv " in *" $bin "*) return 0 ;; esac
   return 1
@@ -169,16 +235,18 @@ pid_is_ours() { # <pid>
 # PIDs of our main nfqws2 daemon (excludes foreign daemons and parallel bench slots)
 our_pids() {
   command -v pidof >/dev/null 2>&1 || return 0
+  local pr="${PROC_ROOT:-/proc}"
   local p bin argv exe
   bin=$(readlink -f "$NFQWS_BIN" 2>/dev/null)
   [ -n "$bin" ] || return 0
   for p in $(pidof nfqws2 2>/dev/null); do
-    [ -r "/proc/$p/cmdline" ] || continue
-    argv=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+    if _pid_is_zombie "$p"; then continue; fi
+    [ -r "$pr/$p/cmdline" ] || continue
+    argv=$(tr '\0' ' ' < "$pr/$p/cmdline" 2>/dev/null)
     case "$argv" in
       *bench_slot.*) continue ;;
     esac
-    exe=$(readlink "/proc/$p/exe" 2>/dev/null)
+    exe=$(readlink "$pr/$p/exe" 2>/dev/null)
     case "$exe" in *" (deleted)") exe="${exe% (deleted)}" ;; esac
     case "$exe" in
       "$bin") printf '%s\n' "$p" ;;
@@ -198,6 +266,10 @@ ensure_eol() {
   return 0
 }
 
+rand_hex() {
+  od -An -N2 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || echo "$$"
+}
+
 list_line_count() {
   [ -f "$1" ] || { printf 0; return; }
   local n
@@ -215,53 +287,122 @@ list_count() {
 # list_count for many files in one grep; counts space-separated, 0 if missing.
 # Uses mtime+size signature cache to avoid redundant grep on 100k+ line lists.
 list_counts() {
-  local f out="" c r="" have="" sig cached_val cache_file="$LIST_COUNTS_CACHE"
+  [ $# -eq 0 ] && return 0
+  local f sigs="" sigs_nl="" grep_out="" res="" cache_file="$LIST_COUNTS_CACHE"
+  local nl="
+"
+  local uniq_files="" seen="|"
   for f; do
     if [ -f "$f" ]; then
-      sig=$(stat -c '%Y|%s' "$f" 2>/dev/null)
-      cached_val=""
-      if [ -n "$sig" ] && [ -f "$cache_file" ]; then
-        cached_val=$(awk -F'|' -v f="$f" -v s="$sig" '$1 == f && ($2 "|" $3) == s { print $4; exit }' "$cache_file" 2>/dev/null)
-      fi
-      if [ -z "$cached_val" ]; then
-        have="$have${have:+
-}$f"
-      fi
+      case "$seen" in
+        *"|$f|"*) ;;
+        *) seen="$seen$f|"
+           uniq_files="$uniq_files${uniq_files:+$nl}$f" ;;
+      esac
     fi
   done
-  # trailing /dev/null makes grep print "name:count" even for a single file
-  if [ -n "$have" ]; then
-    out=$(IFS='
-'; set -f; grep -cv -e '^[[:space:]]*$' -e '^[[:space:]]*#' $have /dev/null 2>/dev/null)
-    out="
-$out"
+  local miss_files="" hit_lines="" new_entries=""
+  if [ -n "$uniq_files" ]; then
+    sigs=$(IFS="$nl"; set -f; stat -c '%n|%Y|%s' $uniq_files 2>/dev/null)
+    if [ -n "$sigs" ]; then
+      sigs_nl="$nl$sigs"
+      local awk_res kind fn fv _unused
+      awk_res=$(printf '%s\n' "$sigs" | awk -F'|' -v cf="$cache_file" '
+        BEGIN {
+          if (cf != "") {
+            while ((getline line < cf) > 0) {
+              n = split(line, a, "|")
+              if (n >= 4) cache[a[1]] = a[2] "|" a[3] "|" a[4]
+            }
+            close(cf)
+          }
+        }
+        NF >= 3 {
+          f = $1; s = $2 "|" $3
+          if ((f in cache) && split(cache[f], c, "|") == 3 && (c[1] "|" c[2]) == s) {
+            print "H|" f "|" c[3]
+          } else {
+            print "M|" f "|" s
+          }
+        }
+      ' 2>/dev/null)
+      while IFS='|' read -r kind fn fv _unused; do
+        if [ "$kind" = "H" ]; then
+          hit_lines="$hit_lines$fn=$fv$nl"
+        elif [ "$kind" = "M" ]; then
+          miss_files="$miss_files${miss_files:+$nl}$fn"
+        fi
+      done <<EOF
+$awk_res
+EOF
+    else
+      miss_files="$uniq_files"
+    fi
   fi
+  if [ -n "$miss_files" ]; then
+    grep_out=$(IFS="$nl"; set -f; grep -cv -e '^[[:space:]]*$' -e '^[[:space:]]*#' $miss_files /dev/null 2>/dev/null)
+    grep_out="$nl$grep_out"
+    local mf mc msig
+    while IFS= read -r mf; do
+      [ -n "$mf" ] || continue
+      mc=0
+      case "$grep_out" in *"$nl$mf:"*) mc="${grep_out#*"$nl$mf:"}"; mc="${mc%%[!0-9]*}" ;; esac
+      mc="${mc:-0}"
+      hit_lines="$hit_lines$mf=$mc$nl"
+      if [ -n "$sigs_nl" ]; then
+        case "$sigs_nl" in *"$nl$mf|"*) msig="${sigs_nl#*"$nl$mf|"}"; msig="${msig%%"$nl"*}" ;; *) msig="" ;; esac
+        if [ -n "$msig" ]; then
+          new_entries="$new_entries$mf|$msig|$mc$nl"
+        fi
+      fi
+    done <<EOF
+$miss_files
+EOF
+    if [ -n "$new_entries" ]; then
+      mkdir -p "$STATE_DIR" 2>/dev/null
+      if [ -f "$cache_file" ]; then
+        awk -F'|' -v upd="$new_entries" '
+          BEGIN {
+            n = split(upd, lines, "\n")
+            for (i = 1; i <= n; i++) {
+              if (lines[i] == "") continue
+              split(lines[i], a, "|")
+              seen[a[1]] = lines[i]
+            }
+          }
+          ($1 in seen) { next }
+          $0 != "" { print }
+          END { for (k in seen) print seen[k] }
+        ' "$cache_file" > "$cache_file.tmp.$$" 2>/dev/null
+      else
+        printf '%s' "$new_entries" > "$cache_file.tmp.$$" 2>/dev/null
+      fi
+      if [ -s "$cache_file.tmp.$$" ] && mv -f "$cache_file.tmp.$$" "$cache_file" 2>/dev/null; then
+        :
+      else
+        rm -f "$cache_file.tmp.$$" 2>/dev/null
+      fi
+    fi
+  fi
+  local hit_nl="$nl$hit_lines" c
   for f; do
     c=0
     if [ -f "$f" ]; then
-      sig=$(stat -c '%Y|%s' "$f" 2>/dev/null)
-      cached_val=""
-      if [ -n "$sig" ] && [ -f "$cache_file" ]; then
-        cached_val=$(awk -F'|' -v f="$f" -v s="$sig" '$1 == f && ($2 "|" $3) == s { print $4; exit }' "$cache_file" 2>/dev/null)
-      fi
-      if [ -n "$cached_val" ]; then
-        c="$cached_val"
-      else
-        case "$out" in *"
-$f:"*) c="${out#*"
-$f:"}"; c="${c%%[!0-9]*}" ;; esac
-        c="${c:-0}"
-        if [ -n "$sig" ]; then
-          mkdir -p "$STATE_DIR" 2>/dev/null
-          grep -v -F "$f|" "$cache_file" > "$cache_file.tmp.$$" 2>/dev/null || true
-          printf '%s|%s|%s\n' "$f" "$sig" "$c" >> "$cache_file.tmp.$$"
-          mv -f "$cache_file.tmp.$$" "$cache_file" 2>/dev/null || rm -f "$cache_file.tmp.$$"
-        fi
-      fi
+      case "$hit_nl" in
+        *"$nl$f="*) c="${hit_nl#*"$nl$f="}"; c="${c%%"$nl"*}" ;;
+      esac
+      case "$c" in ''|*[!0-9]*) c=0 ;; esac
     fi
-    r="$r${r:+ }${c:-0}"
+    res="$res${res:+ }$c"
   done
-  printf '%s' "$r"
+  printf '%s' "$res"
+}
+
+app_uid_count() {
+  local n
+  [ -f "$APP_UIDS_FILE" ] || { printf 0; return; }
+  n=$(awk -F',' '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) c++ } END { printf "%d", c }' "$APP_UIDS_FILE" 2>/dev/null)
+  printf '%s' "${n:-0}"
 }
 
 dev_idle() { [ -f "$IDLE_FILE" ]; }

@@ -452,6 +452,11 @@ async function toggleSmartBench(){
         if(rowEl) rowEl.outerHTML = html;
         else listEl.insertAdjacentHTML('beforeend', html);
       }
+    } else if(p[0] === 'SMART_BENCH_JOINT'){
+      const jSt = p[1] || 'ok', jScore = p[2] || '';
+      if(jSt === 'partial' && jScore){
+        toast(t('Совместная проверка слотов: {0} — возможна взаимная помеха', jScore));
+      }
     } else if(p[0] === 'SMART_BENCH_BEST'){
       sawBest = true;
       const slot = p[1], v = +p[2] || 0, name = p[3] || ('#' + v), ok = +p[4] || 0, total = +p[5] || 0, avg_ms = +p[6] || 0;

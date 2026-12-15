@@ -547,6 +547,38 @@ cmd_smart_bench() {
     v_idx=$((v_idx + 1))
   done
 
+  if [ -n "$best_v" ] && [ "$best_ok" -gt 0 ] && [ -z "$target_domain" ]; then
+    local j_targets=""
+    local j_ok=0
+    local j_tot=0
+    local j_ts
+    j_ts=$(date +%s)
+    case "$slot" in
+      tls) j_targets="gateway.discord.gg www.youtube.com" ;;
+      google) j_targets="discord.com x.com" ;;
+      quic) j_targets="www.youtube.com" ;;
+    esac
+    if [ -n "$j_targets" ]; then
+      for jh in $j_targets; do
+        j_tot=$((j_tot + 1))
+        if [ "$jh" = "gateway.discord.gg" ] && [ "$slot" = "tls" ]; then
+          printf '%s %s %s\n' "$jh" "$best_v" "$j_ts" > "$STATE_DIR/smart_bench.0"
+        else
+          rm -f "$STATE_DIR/smart_bench.0"
+        fi
+        local j_res
+        j_res=$(probe_attempt "$kind" "$bin" "$jh" 3)
+        if [ "${j_res%% *}" = "ok" ]; then
+          j_ok=$((j_ok + 1))
+        fi
+      done
+      rm -f "$STATE_DIR/smart_bench.0"
+      local j_st="partial"
+      [ "$j_ok" -eq "$j_tot" ] && j_st="ok"
+      printf 'SMART_BENCH_JOINT\t%s\t%s/%s\n' "$j_st" "$j_ok" "$j_tot"
+    fi
+  fi
+
   smart_bench_cleanup
   trap - EXIT INT TERM
 

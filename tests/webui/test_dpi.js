@@ -417,6 +417,9 @@ sandbox.ctlx = async (args, ms, onLine, opts) => {
   benchCalls.push({ args, ms, opts });
   if (args[0] === 'bench-strategies' && typeof onLine === 'function') {
     onLine('BENCH_START\t2');
+    onLine('BENCH_WARN\twhitelist');
+    onLine('BENCH_WARN\twave');
+    onLine('BENCH_WARN\twave');
     onLine('BENCH_RUN\t0\talt\t2');
     onLine('BENCH_BEST\talt\t2\t2\t50\t-\t-');
   }
@@ -437,6 +440,13 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
     'runBench sends --fast and --strategies=<csv> by default');
   truthy(subCall && subCall.opts && subCall.opts.idleMs > 0 && subCall.opts.maxMs >= 1800000,
     'runBench passes idle-activity watchdog timeout rather than a 10-minute cliff');
+  const bwEl = sandbox.$('bench-warn');
+  const bwHtml = bwEl.innerHTML || '';
+  eq(false, bwEl.hidden, 'BENCH_WARN reveals bench-warn banner container');
+  truthy(bwHtml.includes('белым списком') && bwHtml.includes('волна блокировок'), 'BENCH_WARN renders whitelist and wave messages');
+  eq(1, (bwHtml.match(/волна блокировок/g) || []).length, 'duplicate BENCH_WARN warnings are deduplicated');
+  sandbox.resetBenchResults();
+  eq(true, sandbox.$('bench-warn').hidden && sandbox.$('bench-warn').innerHTML === '', 'resetBenchResults clears and hides bench-warn');
 
   // Selecting all normalizes to null and omits filter arg; toggling fast mode off sends --full
   sandbox.saveBenchSelection(['default', 'alt', 'exp']);
@@ -536,6 +546,49 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
   sandbox.startBenchFromRec();
   sandbox.dcOpenAdaptiveBench();
   eq('bench,bench', navTargets.join(','), 'startBenchFromRec and dcOpenAdaptiveBench both navigate to bench tab');
+
+  truthy(probeReason && probeReason.http_451, 'PROBE_REASON exposes http_451 classification');
+  truthy(probeReason && probeReason.bad_body, 'PROBE_REASON exposes bad_body classification');
+
+  vm.runInContext("discoveredGoogleVideoCdn = 'rr5---sn-cache.googlevideo.com'; discoveredGoogleVideoDelivery = 'degraded'; renderQuicIndicator();", sandbox);
+  truthy((sandbox.$('test-quic-status').innerHTML || '').includes('degraded'), 'renderQuicIndicator surfaces degraded YouTube video delivery');
+  copiedText = '';
+  sandbox.copyTestReport();
+  truthy(copiedText.includes('YouTube Video Delivery: degraded'), 'copyTestReport records YouTube Video Delivery state');
+
+  vm.runInContext("quicStatusResult = { 'www.youtube.com': { verdict: 'blocked', desc: 'blocked' } }; discoveredGoogleVideoCdn = 'rr1---sn-sabr.googlevideo.com'; discoveredGoogleVideoDelivery = 'sabr_quic'; discoveredGoogleVideoPool = { tlsSummary: '4/4', httpSummary: '4/4', rows: [] }; renderQuicIndicator();", sandbox);
+  const sabrHtml = sandbox.$('test-quic-status').innerHTML || '';
+  truthy(sabrHtml.includes('YouTube SABR переведён на QUIC'), 'renderQuicIndicator shows SABR QUIC delivery status');
+  truthy(sabrHtml.includes('TLS 4/4') && sabrHtml.includes('HTTP/80 4/4'), 'renderQuicIndicator renders GGC pool summary');
+  truthy(!sabrHtml.includes('Блокировать QUIC'), 'renderQuicIndicator avoids advising Block QUIC when YouTube SABR relies on QUIC');
+
+  vm.runInContext("discoveredGoogleVideoDelivery = 'sni_blackhole'; renderQuicIndicator();", sandbox);
+  truthy((sandbox.$('test-quic-status').innerHTML || '').includes('GGC TLS-CH blackhole'), 'renderQuicIndicator flags GGC TLS-CH blackhole route class');
+
+  const quirkRecOk = sandbox.analyzeProbeResults({
+    0: { host: 'www.youtube.com', list: [{ ok: false, proto: 2, reason: 'tls_rst' }, { ok: false, proto: 3, reason: 'drop' }, { ok: true, proto: 4, ms: 42 }] }
+  }, {}, {});
+  truthy(quirkRecOk && quirkRecOk.stats && quirkRecOk.stats.okWeb === 1, 'analyzeProbeResults treats QUIC-quirk host with passing proto=4 as working');
+
+  const quirkRecHttpOnly = sandbox.analyzeProbeResults({
+    0: { host: 'www.youtube.com', list: [{ ok: true, proto: 1, ms: 20 }, { ok: false, proto: 2, reason: 'tls_rst' }, { ok: false, proto: 3, reason: 'drop' }, { ok: false, proto: 4, reason: 'drop' }] }
+  }, {}, {});
+  truthy(quirkRecHttpOnly && quirkRecHttpOnly.stats && quirkRecHttpOnly.stats.okWeb === 0, 'analyzeProbeResults does NOT treat HTTP/80-only without QUIC as working YouTube');
+
+  const fakeIpHtml = sandbox.dcRender('blocked.example', { mode: 'list', lists: [], ip: '198.18.0.5', fakeIp: '198.18.0.5', realIp: '93.184.216.34', disc: '', tries: [], keep: '' }, true);
+  truthy(fakeIpHtml.includes('Fake-IP DNS') && fakeIpHtml.includes('198.18.0.5'), 'dcRender highlights Fake-IP VPN DNS interception');
+
+  truthy(probeReason && probeReason.mtls_required, 'PROBE_REASON exposes mtls_required classification');
+  const mtlsRec = sandbox.analyzeProbeResults({
+    0: { host: 'push.example', list: [{ ok: false, proto: 2, reason: 'mtls_required' }, { ok: false, proto: 3, reason: 'mtls_required' }] }
+  }, {}, {});
+  truthy(mtlsRec && mtlsRec.stats && mtlsRec.stats.okWeb === 1, 'analyzeProbeResults treats mTLS-only hosts as reachable rather than DPI blocked');
+
+  const spaAssetHtml = sandbox.dcRender('spa.example', { mode: 'list', lists: [], ip: '93.184.216.34', fakeIp: '', realIp: '', dnsPoison: '', disc: '', asset: { status: 'freeze', path: '/assets/app.js', bytes: 15360 }, tries: [{ ok: true, v: '20' }], keep: 'ok' }, true);
+  truthy(spaAssetHtml.includes('SPA-ассет обрывается (15 КБ)') && spaAssetHtml.includes('/assets/app.js'), 'dcRender surfaces same-origin SPA asset cutoff');
+
+  const dnsPoisonHtml = sandbox.dcRender('poison.example', { mode: 'list', lists: [], ip: '', fakeIp: '', realIp: '93.184.216.34', dnsPoison: '93.184.216.34', disc: '', asset: null, tries: [{ ok: false, v: 'dns_fail' }], keep: '' }, true);
+  truthy(dnsPoisonHtml.includes('Блокировка DNS (NXDOMAIN/отказ)') && dnsPoisonHtml.includes('93.184.216.34'), 'dcRender surfaces NXDOMAIN DNS_POISON alongside DoH IP');
 
   finish();
 })().catch(e => {

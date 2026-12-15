@@ -20,10 +20,16 @@ const PROBE_REASON = {
   refused: 'Соединение отклонено',
   tls: 'Ошибка TLS',
   quic_unsupported: 'QUIC не поддерживается',
+  http_451: 'Ограничение CDN / Geo-блок (HTTP 451)',
+  bad_body: 'Ответ не соответствует сайту (скрытая заглушка)',
+  mtls_required: 'Требуется сертификат клиента (mTLS — не блок DPI)',
   freeze: 'TCP Freeze (16-20KB)',
   late_freeze: 'Late Freeze (26KB Cloudflare)',
   other: 'Ошибка'
 };
+
+const QUIC_QUIRK_HOSTS = ['youtube.com', 'googlevideo.com', 'ytimg.com', 'google.com', 'gstatic.com'];
+const isQuicQuirkHost = h => !!(h && QUIC_QUIRK_HOSTS.some(q => h.includes(q)));
 
 const PROTO_NAMES = {
   1: 'HTTP',
@@ -75,6 +81,8 @@ let quicStatusResult = null;
 let tlsDiffResult = null;
 let discoveredGoogleVideoCdn = null;
 let discoveredGoogleVideoOrigin = null;
+let discoveredGoogleVideoDelivery = null;
+let discoveredGoogleVideoPool = null;
 let testDomainTimer = null;
 
 function cleanDomainInput(val){
@@ -323,6 +331,11 @@ function testRow(i, h){
 function finishTestRow(i, res){
   const active = res.filter(x => !x.skip);
   const ok = active.filter(x => x.ok), n = active.length;
+  const h = webResults[i] && webResults[i].host;
+  const quicOk = res.some(x => x.ok && x.proto === 4);
+  const tlsBlocked = res.some(x => !x.ok && !x.skip && (x.proto === 2 || x.proto === 3));
+  const isQuirkWarn = !!(isQuicQuirkHost(h) && ok.length > 0 && ok.length < n && quicOk && tlsBlocked);
+
   const badge = $('ti' + i);
   if(!badge) return;
   badge.className = 'status ' + (ok.length === n && n > 0 ? 'ok' : (ok.length ? 'warn' : 'bad'));
@@ -341,7 +354,9 @@ function finishTestRow(i, res){
   if(ts) {
     const avg = ok.length ? t('{0} мс в среднем', Math.round(ok.reduce((a, x) => a + x.ms, 0) / ok.length)) : '';
     let details = avg + (avg && reasons.length ? ' · ' : '') + reasons.join(', ');
-    const h = webResults[i] && webResults[i].host;
+    if(isQuirkWarn){
+      details += (details ? ' · ' : '') + t('QUIC/HTTP работает (внешний TLS curl может рваться под обходом)');
+    }
     if(h && (h.includes('googlevideo') || h.includes('youtube')) && discoveredGoogleVideoCdn){
       details += (details ? ' · ' : '') + 'CDN: ' + discoveredGoogleVideoCdn;
     }
@@ -507,7 +522,7 @@ function resetTestResults(){
      clearing its markup is not enough — a stale total would outlive the rows. */
   if($('test-wl-sum')){ $('test-wl-sum').innerHTML = ''; $('test-wl-sum').hidden = true; }
   webResults = {}; tcp16Results = {}; wlResults = {}; wlSum = null; dnsResults = {}; tgResults = {}; lastRecommendation = null; dnsTruth = null; probeTool = '';
-  quicStatusResult = null; tlsDiffResult = null; discoveredGoogleVideoCdn = null; discoveredGoogleVideoOrigin = null;
+  quicStatusResult = null; tlsDiffResult = null; discoveredGoogleVideoCdn = null; discoveredGoogleVideoOrigin = null; discoveredGoogleVideoDelivery = null; discoveredGoogleVideoPool = null;
   const recEl = $('test-recommendation');
   if(recEl){ recEl.hidden = true; recEl.innerHTML = ''; }
   const quicEl = $('test-quic-status');
@@ -537,6 +552,21 @@ async function loadGoogleVideoCdn(runToken){
     const r = await ctlx(['googlevideo-discovery']);
     if(testCancelled || (runToken != null && runToken !== testRunToken)) return;
     if(r.code === 0 && r.out){
+      const mVid = r.out.match(/GOOGLEVIDEO_VIDEO\t([^\r\n]+)/);
+      if(mVid && mVid[1]) discoveredGoogleVideoDelivery = mVid[1].trim();
+      const mPoolSum = r.out.match(/GOOGLEVIDEO_POOL_SUM\t([^\t\r\n]+)\t([^\r\n]+)/);
+      if(mPoolSum){
+        discoveredGoogleVideoPool = {
+          tlsSummary: mPoolSum[1].trim(),
+          httpSummary: mPoolSum[2].trim(),
+          rows: r.out.split(/\r?\n/)
+            .filter(ln => ln.startsWith('GOOGLEVIDEO_POOL\t'))
+            .map(ln => {
+              const p = ln.split('\t');
+              return { idx: p[1], host: p[2], ip: p[3], tlsOk: p[4] === '1', httpOk: p[5] === '1' };
+            })
+        };
+      }
       const mOrig = r.out.match(/GOOGLEVIDEO_ORIGIN\t([^\t\r\n]+)\t([^\r\n]+)/);
       if(mOrig){
         discoveredGoogleVideoOrigin = {
@@ -633,6 +663,13 @@ async function runTest(){
       if(webResults[p[1]].list.length === 4) finishTestRow(p[1], webResults[p[1]].list);
     } else if(p[0] === 'T16') {
       const idx = p[1], provider = p[2], ip = p[3], port = p[4], st = p[5], detail = p[6];
+      tcp16Results[idx] = {provider, ip, port, status: st, detail};
+      const existing = $('tcprow' + idx);
+      const rowHtml = renderTcp16Row(idx, provider, ip, port, st, detail);
+      if(existing) existing.outerHTML = rowHtml;
+      else if($('test-tcp16-list')) $('test-tcp16-list').insertAdjacentHTML('beforeend', rowHtml);
+    } else if(p[0] === 'T16_DL') {
+      const idx = 'dl', provider = 'Download_Stream_(CF)', ip = 'speed.cloudflare.com', port = '443', st = p[1], detail = p[2];
       tcp16Results[idx] = {provider, ip, port, status: st, detail};
       const existing = $('tcprow' + idx);
       const rowHtml = renderTcp16Row(idx, provider, ip, port, st, detail);
@@ -812,10 +849,12 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
   webKeys.forEach(k => {
     const list = (webRes[k].list || []).filter(x => !x.skip);
     const oks = list.filter(x => x.ok);
-    if(oks.length >= 2 || (list.length > 0 && oks.length === list.length)) {
+    const quicQuirkOk = isQuicQuirkHost(webRes[k].host) && oks.some(x => x.proto === 4);
+    const reasons = list.filter(x => !x.ok).map(x => x.reason);
+    const mtlsOnly = reasons.length > 0 && reasons.every(r => r === 'mtls_required');
+    if(oks.length >= 2 || (list.length > 0 && oks.length === list.length) || quicQuirkOk || mtlsOnly) {
       okWeb++;
     } else {
-      const reasons = list.filter(x => !x.ok).map(x => x.reason);
       if(reasons.some(r => r === 'freeze' || r === 'late_freeze')) freezeCount++;
       else if(reasons.some(r => r === 'tls_alert')) alertCount++;
       else if(reasons.some(r => r === 'tls_rst' || r === 'reset')) rstCount++;
@@ -1170,8 +1209,13 @@ function renderQuicIndicator(){
     : (hasOkQuic ? t('QUIC доступен') : t('QUIC проверяется'));
 
   let descText = '';
+  const avoidBlockQuic = discoveredGoogleVideoDelivery === 'sabr_quic' ||
+    discoveredGoogleVideoDelivery === 'ok_h3' ||
+    discoveredGoogleVideoDelivery === 'sni_blackhole';
   if(hasBlockedQuic){
-    descText = t('DPI отбрасывает UDP/QUIC (HTTP/3) пакеты. Рекомендуется активировать «Блокировать QUIC» в настройках модуля для принудительного отката браузера на TCP TLS.');
+    descText = avoidBlockQuic
+      ? t('DPI глушит UDP/QUIC на части хостов, но видео доставки YouTube требует QUIC — не отключайте QUIC вслепую.')
+      : t('DPI отбрасывает UDP/QUIC (HTTP/3) пакеты. Рекомендуется активировать «Блокировать QUIC» в настройках модуля для принудительного отката браузера на TCP TLS.');
   } else if(hasOkQuic){
     descText = t('Протокол QUIC (HTTP/3) работает без искажений со стороны ТСПУ.');
   }
@@ -1197,6 +1241,32 @@ function renderQuicIndicator(){
     } else if(discoveredGoogleVideoOrigin && discoveredGoogleVideoOrigin.kind === 'google' && discoveredGoogleVideoOrigin.ip){
       html += '<div class="helper info mt-xs">' + icon('info', 's16') + ' ' +
         esc(t('Собственный узел Google CDN ({0})', discoveredGoogleVideoOrigin.ip)) + '</div>';
+    }
+    if(discoveredGoogleVideoDelivery === 'ok'){
+      html += '<div class="helper info mt-xs">' + icon('check', 's16') + ' ' +
+        esc(t('Доставка видеопотока YouTube (Range GET): ОК')) + '</div>';
+    } else if(discoveredGoogleVideoDelivery === 'sabr_quic'){
+      html += '<div class="helper info mt-xs">' + icon('check', 's16') + ' ' +
+        esc(t('YouTube SABR переведён на QUIC (HTTP/3): ОК')) + '</div>';
+    } else if(discoveredGoogleVideoDelivery === 'ok_h3'){
+      html += '<div class="helper info mt-xs">' + icon('check', 's16') + ' ' +
+        esc(t('Доставка GoogleVideo по QUIC (HTTP/3): ОК')) + '</div>';
+    } else if(discoveredGoogleVideoDelivery === 'sabr_no_h3'){
+      html += '<div class="helper info mt-xs">' + icon('info', 's16') + ' ' +
+        esc(t('Видеопоток SABR-only (HTTP/3 не проверен: curl без --http3)')) + '</div>';
+    } else if(discoveredGoogleVideoDelivery === 'sni_blackhole'){
+      html += '<div class="helper warn mt-xs">' + icon('warn', 's16') + ' ' +
+        esc(t('GGC TLS-CH blackhole: TCP TLS видео режется по SNI — оставьте QUIC включённым')) + '</div>';
+    } else if(discoveredGoogleVideoDelivery === 'degraded'){
+      html += '<div class="helper warn mt-xs">' + icon('warn', 's16') + ' ' +
+        esc(t('Транспорт GoogleVideo доступен, но медиапоток YouTube не отдан (degraded)')) + '</div>';
+    } else if(discoveredGoogleVideoDelivery === 'fail'){
+      html += '<div class="helper err mt-xs">' + icon('warn', 's16') + ' ' +
+        esc(t('Медиапоток и транспорт GoogleVideo недоступны')) + '</div>';
+    }
+    if(discoveredGoogleVideoPool && discoveredGoogleVideoPool.tlsSummary){
+      html += '<div class="helper mt-xs">' + icon('globe', 's16') + ' ' +
+        esc(t('Пул узлов GGC: TLS {0} · HTTP/80 {1}', discoveredGoogleVideoPool.tlsSummary, discoveredGoogleVideoPool.httpSummary)) + '</div>';
     }
   }
 
@@ -1267,6 +1337,8 @@ function copyTestReport(){
         ? ` (${discoveredGoogleVideoOrigin.kind}${discoveredGoogleVideoOrigin.ip ? ' · ' + discoveredGoogleVideoOrigin.ip : ''})`
         : '';
       rep += `- YouTube / GoogleVideo CDN: ${discoveredGoogleVideoCdn}${origTxt}\n`;
+      if(discoveredGoogleVideoDelivery) rep += `- YouTube Video Delivery: ${discoveredGoogleVideoDelivery}\n`;
+      if(discoveredGoogleVideoPool && discoveredGoogleVideoPool.tlsSummary) rep += `- GoogleVideo Pool: TLS ${discoveredGoogleVideoPool.tlsSummary}, HTTP ${discoveredGoogleVideoPool.httpSummary}\n`;
     }
     if(quicStatusResult){
       for(const h of Object.keys(quicStatusResult)){
@@ -1309,16 +1381,29 @@ async function runDomainCheck(){
   dcStabState = null;
   if($('dc-stab-box')){ $('dc-stab-box').hidden = true; $('dc-stab-box').innerHTML = ''; }
   if($('dc-hosts-box')){ $('dc-hosts-box').hidden = true; $('dc-hosts-box').innerHTML = ''; }
-  const st = {mode: '', lists: [], ip: '', realIp: '', disc: '', tries: [], keep: ''};
-  const paint = done => setHTML('dc-res', dcRender(q, st, done), false);
-  paint(false);
+  const st = {mode: '', lists: [], ip: '', fakeIp: '', realIp: '', dnsPoison: '', disc: '', asset: null, tries: [], keep: ''};
+  let paintRaf = 0;
+  const paint = done => {
+    if(done){
+      if(paintRaf){ _dcCaf(paintRaf); paintRaf = 0; }
+      setHTML('dc-res', dcRender(q, st, true), false);
+      return;
+    }
+    if(!paintRaf){
+      paintRaf = _dcRaf(() => { paintRaf = 0; setHTML('dc-res', dcRender(q, st, false), false); });
+    }
+  };
+  setHTML('dc-res', dcRender(q, st, false), false);
   const r = await ctlx(['domain-check', q], 60000, line => {
     const p = line.split('\t');
     if(p[0] === 'MODE') st.mode = p[1];
     else if(p[0] === 'LIST') st.lists.push({file: p[1], role: p[2], entry: p[3]});
     else if(p[0] === 'IP') st.ip = p[1];
+    else if(p[0] === 'FAKE_IP') st.fakeIp = p[1];
     else if(p[0] === 'REAL_IP') st.realIp = p[1];
+    else if(p[0] === 'DNS_POISON') st.dnsPoison = p[1];
     else if(p[0] === 'DISC') st.disc = p[1];
+    else if(p[0] === 'ASSET') st.asset = { status: p[1], path: p[2] || '', bytes: +(p[3] || 0) };
     else if(p[0] === 'R'){ const [ok, v] = (p[2] || '').split(' '); st.tries.push({ok: ok === 'ok', v}); }
     else if(p[0] === 'K') st.keep = p[1];
     else return;
@@ -1326,6 +1411,7 @@ async function runDomainCheck(){
   });
   dcRunning = false;
   $('dc-go').disabled = false;
+  if(paintRaf){ _dcCaf(paintRaf); paintRaf = 0; }
   if(r.code){ setHTML('dc-res', banner('danger', 'error', errText(r, 'Не удалось проверить домен')), false); return; }
   paint(true);
 }
@@ -1348,6 +1434,8 @@ function dcRender(q, st, done){
     ? st.lists.map(l => l.file + ' — ' + l.entry + ' (' + t(DC_ROLE[l.role] || l.role) + ')').join('\n')
     : t('Ни в одном списке')));
   if(st.ip) rows.push(dcRow('globe', t('IP-адрес'), st.ip));
+  if(st.fakeIp) rows.push(dcRow('warn', t('Fake-IP DNS (VPN/Clash)'), t('Системный DNS вернул синтетический адрес {0} (198.18.0.0/15) — диагностика DPI может быть искажена перехватом VPN', st.fakeIp), 'warn'));
+  if(st.dnsPoison) rows.push(dcRow('warn', t('Блокировка DNS (NXDOMAIN/отказ)'), t('Системный DNS не разрешил домен, но через DoH получен IP {0} — вероятна блокировка или подмена у провайдера', st.dnsPoison), 'bad'));
   if(st.realIp) rows.push(dcRow('globe', t('Реальный IP (DoH)'), t('{0} (системный DNS вернул {1})', st.realIp, st.ip || '—')));
   const n = st.tries.length, ok = st.tries.filter(x => x.ok);
   if(n || !done){
@@ -1361,6 +1449,15 @@ function dcRender(q, st, done){
     rows.push(dcRow('warn', t('Дискриминатор маршрута'), t('IP-блокировка: сервер не отвечает даже с нейтральным SNI — стратегии nfqws2 здесь бессильны, нужен VPN/туннель'), 'bad'));
   } else if(st.disc === 'sni_filter'){
     rows.push(dcRow('shield', t('Дискриминатор маршрута'), t('SNI-фильтр: канал к IP открыт, обход стратегиями nfqws2 применим'), 'ok'));
+  }
+  if(st.asset){
+    const kb = Math.max(1, Math.round((st.asset.bytes || 0) / 1024));
+    if(st.asset.status === 'freeze' || st.asset.status === 'late_freeze' || st.asset.status === 'cutoff'){
+      rows.push(dcRow('warn', t('SPA-ассет обрывается ({0} КБ)', kb),
+        t('Главная страница открывается, но загрузка {0} оборвалась после {1} КБ (ТСПУ-фильтр по объёму)', st.asset.path || '/', kb), 'bad'));
+    } else if(st.asset.status === 'ok'){
+      rows.push(dcRow('check', t('SPA-ассет догружен'), t('{0} ({1} КБ)', st.asset.path || '/', kb), 'ok'));
+    }
   }
   // Second request over same keep-alive connection (browser/app behavior)
   if(st.keep === 'ok') rows.push(dcRow('refresh', t('Повторный запрос'), t('Проходит по тому же соединению'), 'ok'));
@@ -1385,6 +1482,20 @@ function dcRender(q, st, done){
 let dcStabRunning = false;
 let dcStabToken = 0;
 let dcStabState = null;
+let dcStabRaf = 0;
+const _dcRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 0);
+const _dcCaf = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+
+function dcScheduleStabilityRender(immediate){
+  if(immediate){
+    if(dcStabRaf){ _dcCaf(dcStabRaf); dcStabRaf = 0; }
+    dcRenderStability();
+    return;
+  }
+  if(!dcStabRaf){
+    dcStabRaf = _dcRaf(() => { dcStabRaf = 0; dcRenderStability(); });
+  }
+}
 
 function parseStabilityLine(st, line){
   if(!st || !line) return;
@@ -1421,7 +1532,7 @@ async function dcStopStability(){
   if(dcStabState){
     dcStabState.stopped = true;
     dcStabState.done = true;
-    dcRenderStability();
+    dcScheduleStabilityRender(true);
   }
   const btn = $('dc-stab-btn');
   if(btn){
@@ -1453,7 +1564,7 @@ async function dcToggleStability(q){
     await ctlx(['probe-stability', dom, '30'], 180000, line => {
       if(tok !== dcStabToken || !dcStabState) return;
       parseStabilityLine(dcStabState, line);
-      dcRenderStability();
+      dcScheduleStabilityRender(dcStabState.done);
     });
   } finally {
     if(tok === dcStabToken){
@@ -1468,7 +1579,7 @@ async function dcToggleStability(q){
         b2.classList.add('tonal');
         b2.innerHTML = icon('test', 's18') + '<span>' + esc(t('Проба стабильности (30 с)')) + '</span>';
       }
-      dcRenderStability();
+      dcScheduleStabilityRender(true);
     }
   }
 }
@@ -1590,14 +1701,25 @@ async function dcDiscoverPageHosts(domain){
     '<span class="li-text"><span class="li-primary">' + esc(t('Поиск внешних ресурсов…')) + '</span>' +
     '<span class="li-secondary">' + esc(domain) + '</span></span></div>';
 
+  let hostsRaf = 0;
+  const paintHosts = done => {
+    if(done){
+      if(hostsRaf){ _dcCaf(hostsRaf); hostsRaf = 0; }
+      renderPageHostsList(domain, true);
+      return;
+    }
+    if(!hostsRaf){
+      hostsRaf = _dcRaf(() => { hostsRaf = 0; renderPageHostsList(domain, false); });
+    }
+  };
   const onLine = l => {
     const p = l.split('\t');
     if(p[0] === 'PAGE_HOST'){
       const host = p[1], st = p[2], ms = p[3];
       dcPageHosts.push({ host, st, ms, checked: (st === 'blocked') });
-      renderPageHostsList(domain, false);
+      paintHosts(false);
     } else if(p[0] === 'PAGE_HOSTS_DONE'){
-      renderPageHostsList(domain, true);
+      paintHosts(true);
     }
   };
 
@@ -1605,7 +1727,7 @@ async function dcDiscoverPageHosts(domain){
     await ctlx(['page-hosts', domain], 60000, onLine);
   } finally {
     dcPageHostsRunning = false;
-    renderPageHostsList(domain, true);
+    paintHosts(true);
   }
 }
 

@@ -122,9 +122,14 @@ const HL = (() => {
   }
   const conf = {start: () => { const s = {tokenize: tokenBase}; resetDq(s); return s; }, token: (st, s) => s.tokenize(st, s)};
 
-  /* *.list: comments only */
+  /* *.list: comments and !domain exclusions */
   const list = {start: () => ({}), token: st => {
-    if(st.sol()){ st.eatSpace(); if(st.peek() === '#'){ st.skipToEnd(); return 'comment'; } }
+    if(st.sol()){
+      st.eatSpace();
+      const pk = st.peek();
+      if(pk === '#'){ st.skipToEnd(); return 'comment'; }
+      if(pk === '!'){ st.skipToEnd(); return 'operator'; }
+    }
     st.skipToEnd(); return null;
   }};
 
@@ -426,7 +431,9 @@ function openSlideEditor(type, key){
     hint: t('Конфиг проверяется на устройстве: при ошибке сохранение отклоняется. Изменения вступят в силу после перезапуска службы.'),
     load: ['get-conf']});
   else if(type === 'list') openEditorWith({target: 'list', key, title: key + '.list', lang: 'list',
-    hint: t('По одной записи на строку. Строки с # игнорируются.'), load: ['get-list', key]});
+    hint: key === 'user'
+      ? t('По одной записи на строку. Строки с # игнорируются; !домен исключает сайт из списка.')
+      : t('По одной записи на строку. Строки с # игнорируются.'), load: ['get-list', key]});
   else if(type === 'apps') openEditorWith({target: 'list', key: 'apps', title: 'apps.list', lang: 'list',
     hint: t('Имена пакетов по одному на строку, например com.example.app.'), load: ['get-list', 'apps']});
 }

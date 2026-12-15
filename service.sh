@@ -642,16 +642,10 @@ smartkill() {
   rm -f "$SMART_KILL_FILE"
   smartkill_chain add
   while :; do
-    sleep 3
-    # спячка: обрывать почти нечего и учиться незачем — реже, без обучения
-    if dev_idle; then
-      local _si=0
-      while dev_idle && [ "$_si" -lt 4 ]; do
-        sleep 3
-        conf_refresh
-        if ! is_running || ! smart_active; then break 2; fi
-        _si=$((_si + 1))
-      done
+    if dev_idle && [ ! -f "$NIGHT_FILE" ]; then
+      sleep 10
+    else
+      sleep 3
     fi
     conf_refresh
     if ! is_running || ! smart_active; then break; fi
@@ -794,6 +788,10 @@ net_signature() {
 
 # Network change handling: DNS, smart mode, firewall rules, home/carrier check.
 netwatch_apply() { # <reason for log>
+  local _n_ssid=0 _n_vpn=0
+  if [ "$HOME_WIFI" = "1" ] || [ "$NET_STRATEGY" = "1" ] || smart_active; then _n_ssid=1; fi
+  [ "$VPN_PAUSE" = "1" ] && _n_vpn=1
+  net_tick_begin "$_n_ssid" "$_n_vpn"
   local sig
   sig=$(net_signature)
   # connection returned (no route before -> route present): phone is not idle
@@ -822,6 +820,7 @@ netwatch_apply() { # <reason for log>
   esac
   ( home_check )
   ( network_strategy_check )
+  net_tick_end
 }
 
 netwatch() {
@@ -924,11 +923,12 @@ watchdog_fail_set() {
 
 watchdog() {
   echo $$ > "$WD_PIDFILE"
-  trap 'rm -f "$WD_PIDFILE" "$IDLE_FILE"; exit 0' INT TERM EXIT
+  trap 'rm -f "$WD_PIDFILE" "$IDLE_FILE" "$STATE_DIR/conf_seen.$$"; exit 0' INT TERM EXIT
   protect_process
   local fails=0
   local tick=0
   local dpid
+  local last_dpid=""
   local per=20
   local kb
   local lkb=""
@@ -936,13 +936,14 @@ watchdog() {
   local up
   local slept=0
   local sm=0
+  local _run=0 _wn_alive=0
   rm -f "$IDLE_FILE" "$NIGHT_FILE"
   while :; do
     sleep "$per"
-    load_conf >/dev/null 2>&1
+    conf_refresh
     watchers_wanted || break
     tick=$((tick + 1))
-    # roughly once a minute (every 5 minutes while idle): is netwatch alive?
+    # roughly once a minute (every 3 minutes while idle): is netwatch alive?
     [ $((tick % 3)) -eq 0 ] && watcher_revive netwatch
 
     # спячка: если трафик за тик меньше IDLE_KBPS КБ/с — телефон в простое
@@ -977,19 +978,33 @@ watchdog() {
       fi
     fi
 
-    if { [ "$HOME_WIFI" = "1" ] || [ "$VPN_PAUSE" = "1" ]; } && [ $((tick % 3)) -eq 0 ]; then
-      ( home_check )
-    fi
-    if [ "$NET_STRATEGY" = "1" ] && [ $((tick % 3)) -eq 0 ]; then
-      ( network_strategy_check )
-    fi
-    if [ $((tick % 3)) -eq 0 ] && is_running; then
-      smart_net_update
+    if [ $((tick % 3)) -eq 0 ]; then
+      local _w_ssid=0 _w_vpn=0
+      if [ "$HOME_WIFI" = "1" ] || [ "$NET_STRATEGY" = "1" ] || smart_active; then _w_ssid=1; fi
+      [ "$VPN_PAUSE" = "1" ] && _w_vpn=1
+      if [ "$_w_ssid" = "1" ] || [ "$_w_vpn" = "1" ]; then
+        net_tick_begin "$_w_ssid" "$_w_vpn"
+      fi
+      if [ "$HOME_WIFI" = "1" ] || [ "$VPN_PAUSE" = "1" ]; then
+        ( home_check )
+      fi
+      if [ "$NET_STRATEGY" = "1" ]; then
+        ( network_strategy_check )
+      fi
+      _run=0
+      is_running && _run=1
+      if [ "$_run" -eq 1 ] && smart_active; then
+        smart_net_update
+      fi
+      net_tick_end
+    else
+      _run=0
+      is_running && _run=1
     fi
     [ "$WATCHDOG" = "1" ] || continue
     [ -f "$DESIRED_FILE" ] || continue
 
-    if ! is_running; then
+    if [ "$_run" -eq 0 ]; then
       # Another start/replace actively holds service.lock: never tear down its
       # firewall rules mid-setup or race with it; retry next tick only if stale.
       if [ -d "$(svc_lock_dir)" ] && [ -z "$(find "$(svc_lock_dir)" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
@@ -1042,20 +1057,25 @@ watchdog() {
       rm -f "$STATE_DIR/watchdog_fails" 2>/dev/null
     fi
 
-    # keep the daemon and watchdog protected from lmk
+    # keep the daemon and watchdog protected from lmk (re-pin on PID change or every 5 min)
     dpid=$(cat "$PIDFILE" 2>/dev/null)
-    [ -n "$dpid" ] && protect_process "$dpid"
-    protect_process
+    if [ -n "$dpid" ] && { [ "$dpid" != "$last_dpid" ] || [ $((tick % 15)) -eq 0 ]; }; then
+      protect_process "$dpid"
+      last_dpid="$dpid"
+    fi
+    [ $((tick % 15)) -eq 0 ] && protect_process
 
-    # fast iptables recovery after a network switch; skip while stopped or start/stop lock held
-    if [ -f "$DESIRED_FILE" ] && is_running && [ ! -d "$(svc_lock_dir)" ] && ! firewall_ok; then
+    # fast iptables recovery after a network switch; check less frequently while netwatch monitors live events
+    _wn_alive=0
+    [ -f "$WN_PIDFILE" ] && kill -0 "$(cat "$WN_PIDFILE" 2>/dev/null)" 2>/dev/null && _wn_alive=1
+    if { [ "$_wn_alive" = "0" ] || [ $((tick % 3)) -eq 0 ]; } && [ -f "$DESIRED_FILE" ] && [ ! -d "$(svc_lock_dir)" ] && ! firewall_ok; then
       log_msg "watchdog: iptables rules flushed by system — restoring"
       ( firewall_apply_locked )
     fi
     [ $((tick % 25)) -eq 0 ] && rotate_logs
 
     # periodic background updates for smart mode (every ~5 min when active)
-    if [ "$per" = 20 ] && [ $((tick % 15)) -eq 0 ] && is_running && smart_active; then
+    if [ "$per" = 20 ] && [ $((tick % 15)) -eq 0 ] && smart_active; then
       if dpi_ttl_due; then
         ( sh "$MODDIR/bin/nfqws2-ctl" dpi-distance </dev/null >/dev/null 2>&1 & )
       fi
@@ -1067,7 +1087,7 @@ watchdog() {
       fi
     fi
   done
-  rm -f "$WD_PIDFILE" "$IDLE_FILE"
+  rm -f "$WD_PIDFILE" "$IDLE_FILE" "$STATE_DIR/conf_seen.$$"
 }
 
 # home Wi-Fi, VPN, and whitelist pause: home Wi-Fi, active VPN, or carrier whitelisting pause the service.

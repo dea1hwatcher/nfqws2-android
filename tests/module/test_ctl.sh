@@ -1395,6 +1395,24 @@ case "${MOCK_PA:-}" in
   peer_incompat)
     printf 'curl: (35) error:14094410:SSL routines:ssl3_read_bytes:no shared cipher\n'
     exit 35 ;;
+  mtls_cert)
+    printf 'curl: (35) error:1409445C:SSL routines:ssl3_read_bytes:tlsv13 alert certificate required\n'
+    exit 35 ;;
+  sni_alert)
+    printf 'curl: (35) error:14094458:SSL routines:ssl3_read_bytes:tlsv1 alert unrecognized_name\n'
+    exit 35 ;;
+  spoof_decode)
+    printf 'curl: (35) error:1408F10B:SSL routines:ssl3_get_record:oversized record\n'
+    exit 35 ;;
+  nav_flags)
+    case "$*" in
+      *-sS*Sec-Fetch-Dest:\ document*)
+        printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://www.example.com/\nHTTP_CODE:200\n'
+        exit 0 ;;
+      *)
+        printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://www.example.com/\nHTTP_CODE:403\n'
+        exit 22 ;;
+    esac ;;
   *)
     printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://www.example.com/\nHTTP_CODE:200\n'
     exit 0 ;;
@@ -1425,6 +1443,14 @@ MOCK_PA=tls_block
 assert_eq "fail tls_block" "$(pa_run example.com 3)" "protocol version rejection maps to tls_block"
 MOCK_PA=peer_incompat
 assert_eq "fail peer_incompat" "$(pa_run example.com 3)" "no shared cipher maps to peer_incompat"
+MOCK_PA=mtls_cert
+assert_eq "fail mtls_required" "$(pa_run push.example 3)" "alert certificate required maps to mtls_required"
+MOCK_PA=sni_alert
+assert_eq "fail tls_alert" "$(pa_run sni.example 3)" "unrecognized_name stays classified as tls_alert"
+MOCK_PA=spoof_decode
+assert_eq "fail tls_spoof" "$(pa_run spoof.example 3)" "oversized record framing error maps to tls_spoof"
+MOCK_PA=nav_flags
+assert_match "$(pa_run example.com 3)" "^ok " "probe_attempt passes -sS and browser navigation headers"
 unset MOCK_PA
 
 # 3. domain-check integrates REAL_IP + DISC on all-drop failure
@@ -1994,5 +2020,361 @@ PROBE_STAB_SLEEP=0 ctl probe-stability stab.example 10
 assert_contains "$ctl_out" "$(printf '\tfail\t')" "probe-stability marks curl exit 18 as fail despite HTTP 200"
 assert_not_contains "$ctl_out" "$(printf '\tok\t')" "probe-stability does not mark partial transfer rc=18 as ok"
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
+
+# 10. doctor checks xt_owner 3.18 bug & conflicting third-party NFQUEUE rules
+MOCK_OWNER_BROKEN=0 ctl doctor
+assert_contains "$ctl_out" "$(printf 'ok\tnfq_rival\t')" "doctor reports no conflicting NFQUEUE rules on clean table"
+assert_contains "$ctl_out" "$(printf 'ok\towner\t')" "doctor reports xt_owner available when healthy"
+
+MOCK_OWNER_BROKEN=1 ctl doctor
+assert_contains "$ctl_out" "$(printf 'fail\towner\t')" "doctor flags broken xt_owner in mangle POSTROUTING"
+
+_riv_dir="$SANDBOX/rivals"
+mkdir -p "$_riv_dir/nfqttl"
+printf 'id=nfqttl\nname=NFQ TTL Module\n' > "$_riv_dir/nfqttl/module.prop"
+printf 'iptables -t mangle -A nfqttl_out -j NFQUEUE --queue-num 1\n' > "$_riv_dir/nfqttl/service.sh"
+iptables -w -t mangle -N nfqttl_out
+iptables -w -t mangle -A nfqttl_out -j NFQUEUE --queue-num 1 --queue-bypass
+NFQWS_MODULES_DIR="$_riv_dir" ctl doctor
+assert_contains "$ctl_out" "$(printf 'warn\tnfq_rival\t')" "doctor warns about conflicting third-party NFQUEUE rule"
+assert_contains "$ctl_out" "NFQ TTL Module" "doctor attributes conflicting NFQUEUE rule to rival Magisk/KSU module"
+iptables -w -t mangle -F nfqttl_out
+iptables -w -t mangle -X nfqttl_out
+
+iptables -w -t mangle -A POSTROUTING -j NFQUEUE --queue-num "$NFQUEUE_NUM" --queue-bypass
+NFQWS_MODULES_DIR="$_riv_dir" ctl doctor
+assert_contains "$ctl_out" "$(printf 'fail\tnfq_rival\t')" "doctor marks third-party collision on NFQUEUE_NUM as fail"
+while iptables -w -t mangle -D POSTROUTING -j NFQUEUE --queue-num "$NFQUEUE_NUM" --queue-bypass 2>/dev/null; do :; done
+rm -rf "$_riv_dir"
+
+section "13-repo audit: doctor tcp_ts, http_451, domain-check Fake-IP, YT Range-GET"
+# 1. doctor reports net.ipv4.tcp_timestamps state
+_ts_sys="$SANDBOX/tssys"
+mkdir -p "$_ts_sys/net/ipv4"
+printf '1\n' > "$_ts_sys/net/ipv4/tcp_timestamps"
+PROC_SYS_ROOT="$_ts_sys" ctl doctor
+assert_contains "$ctl_out" "$(printf 'ok\ttcp_ts\t')" "doctor emits ok tcp_ts when net.ipv4.tcp_timestamps=1"
+printf '0\n' > "$_ts_sys/net/ipv4/tcp_timestamps"
+PROC_SYS_ROOT="$_ts_sys" ctl doctor
+assert_contains "$ctl_out" "$(printf 'warn\ttcp_ts\t')" "doctor emits warn tcp_ts when net.ipv4.tcp_timestamps=0"
+rm -rf "$_ts_sys"
+
+# 2. probe_attempt classifies HTTP 451 distinctly from rc=22/429
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+if [ "${MOCK_HTTP_STATUS:-200}" = "429" ]; then
+  printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://example.com/\nHTTP_CODE:429\n'
+  exit 22
+fi
+printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://example.com/\nHTTP_CODE:%s\n' "${MOCK_HTTP_STATUS:-451}"
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+MOCK_HTTP_STATUS=451
+export MOCK_HTTP_STATUS
+_r451=$(. "$MODDIR/lib/ctl/core.sh"; . "$MODDIR/lib/ctl/probe.sh"; probe_attempt curl "$MOCKBIN/curl" example.com 3)
+assert_eq "fail http_451" "$_r451" "probe_attempt marks HTTP 451 as fail http_451"
+MOCK_HTTP_STATUS=429
+_r429=$(. "$MODDIR/lib/ctl/core.sh"; . "$MODDIR/lib/ctl/probe.sh"; probe_attempt curl "$MOCKBIN/curl" example.com 3)
+assert_match "$_r429" "^ok " "probe_attempt still treats HTTP 429 (curl rc 22) as reachable ok"
+unset MOCK_HTTP_STATUS
+
+# 3. domain-check flags Fake-IP 198.18.0.0/15 and resolves DoH real IP
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+echo "PING blocked.example (198.18.0.5) 56(84) bytes of data."
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+case "$*" in
+  *dns-query*) printf '{"Answer":[{"type":1,"data":"93.184.216.34"}]}\n'; exit 0 ;;
+esac
+printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://blocked.example/\nHTTP_CODE:200\n'
+exit 0
+X
+chmod 0755 "$MOCKBIN/ping" "$MOCKBIN/curl"
+ctl domain-check blocked.example
+assert_contains "$ctl_out" "$(printf 'FAKE_IP\t198.18.0.5')" "domain-check emits FAKE_IP on 198.18.0.0/15 DNS response"
+assert_contains "$ctl_out" "$(printf 'REAL_IP\t93.184.216.34')" "domain-check resolves true DoH IP alongside Fake-IP"
+
+# 4. googlevideo-discovery video Range-GET probe (ok vs degraded vs fail)
+printf 'rr1---sn-test.googlevideo.com\n' > "$GOOGLEVIDEO_CACHE_FILE"
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+echo "PING rr1 (142.250.74.14) 56(84) bytes of data."
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+case "$*" in
+  *watch*)
+    if [ "${MOCK_GV_MODE:-ok}" = "ok" ]; then
+      # Write watch HTML containing an escaped videoplayback URL to -o file
+      outf=""
+      prev=""
+      for a in "$@"; do
+        if [ "$prev" = "-o" ]; then outf="$a"; break; fi
+        prev="$a"
+      done
+      if [ -n "$outf" ]; then
+        printf '{"url":"https:\\/\\/rr1---sn-test.googlevideo.com\\/videoplayback?id=1\\u0026itag=18"}\n' > "$outf"
+      fi
+    fi
+    exit 0
+    ;;
+  *videoplayback*)
+    printf '206\t1024\n'; exit 0 ;;
+  *report_error*)
+    if [ "${MOCK_GV_MODE:-ok}" = "fail" ]; then printf '000'; exit 28; fi
+    printf '404'; exit 0 ;;
+esac
+exit 0
+X
+chmod 0755 "$MOCKBIN/ping" "$MOCKBIN/curl"
+export NFQWS_GV_MEDIA_TEST=1
+MOCK_GV_MODE=ok ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_VIDEO\tok')" "googlevideo-discovery emits GOOGLEVIDEO_VIDEO ok on 206 Range-GET"
+MOCK_GV_MODE=degraded ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_VIDEO\tdegraded')" "googlevideo-discovery emits degraded when report_error answers without video chunk"
+MOCK_GV_MODE=fail ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_VIDEO\tfail')" "googlevideo-discovery emits fail when both media and transport fail"
+unset NFQWS_GV_MEDIA_TEST MOCK_GV_MODE
+rm -f "$GOOGLEVIDEO_CACHE_FILE"
+
+# 5. SABR-only YouTube + HTTP/3 GGC + TLS-CH blackhole + rr1..rr4 pool scan
+section "4-target audit: SABR/H3 GGC probe, adaptive TCP16 download, body markers & !domain"
+printf 'rr1---sn-sabrtest.googlevideo.com\n' > "$GOOGLEVIDEO_CACHE_FILE"
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+echo "PING rr1 (142.250.74.14) 56(84) bytes of data."
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*) exit 0 ;; esac
+case "$*" in *--help*) echo "  --http3  HTTP/3"; exit 0 ;; esac
+case "$*" in
+  *dns.google/resolve*)
+    echo '{"Answer":[{"type":1,"data":"142.250.74.14"}]}'
+    exit 0 ;;
+  *watch*)
+    outf=""; prev=""
+    for a in "$@"; do if [ "$prev" = "-o" ]; then outf="$a"; break; fi; prev="$a"; done
+    [ -n "$outf" ] && printf '{"streamingData":{"serverAbrStreamingUrl":"https:\\/\\/rr1---sn-sabrtest.googlevideo.com\\/videoplayback?sabr=1"}}\n' > "$outf"
+    exit 0 ;;
+  *--http3-only*)
+    if [ "${MOCK_GV_MODE:-sabr_quic}" = "sabr_quic" ]; then printf '204'; exit 0; fi
+    printf '000'; exit 28 ;;
+  *https://rr*generate_204*)
+    if [ "${MOCK_GV_MODE:-}" = "sni_blackhole" ]; then printf '000'; exit 35; fi
+    printf '204'; exit 0 ;;
+  *http://rr*generate_204*)
+    printf '204'; exit 0 ;;
+  *report_error*)
+    printf '404'; exit 0 ;;
+esac
+exit 0
+X
+chmod 0755 "$MOCKBIN/ping" "$MOCKBIN/curl"
+export NFQWS_GV_MEDIA_TEST=1 NFQWS_GV_POOL_TEST=1
+MOCK_GV_MODE=sabr_quic ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_VIDEO\tsabr_quic')" "SABR-only watch HTML with live H3 emits sabr_quic"
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_POOL_SUM\t4/4\t4/4')" "GGC pool scan checks rr1..rr4 TLS and HTTP/80"
+MOCK_GV_MODE=sni_blackhole ctl googlevideo-discovery
+assert_contains "$ctl_out" "$(printf 'GOOGLEVIDEO_VIDEO\tsni_blackhole')" "dropped video-SNI TLS with live HTTP/80 emits sni_blackhole"
+unset NFQWS_GV_MEDIA_TEST NFQWS_GV_POOL_TEST MOCK_GV_MODE
+rm -f "$GOOGLEVIDEO_CACHE_FILE" "$MOCKBIN/ping"
+
+# 6. Adaptive TCP16 uplink timeout + inbound download stream probe (T16_DL)
+: > "$SANDBOX/t16dl_helpers.sh"
+for tf in _tcp16_measure_uplink _tcp16_download_probe cmd_probe_tcp16; do
+  awk -v f="$tf" 'index($0, f "()") == 1 { p = 1 } p { print } p && /^}$/ { p = 0 }' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/t16dl_helpers.sh"
+done
+awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/t16dl_helpers.sh"
+printf 'record_tcp16_detection() { :; }\n' >> "$SANDBOX/t16dl_helpers.sh"
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in
+  --help) printf '  --next\n  --http1.1\n'; exit 0 ;;
+  *speed.cloudflare.com/__up*)
+    printf '16384\t4096.0\n'; exit 0 ;;
+  *speed.cloudflare.com/__down*)
+    if [ "${MOCK_T16_DL:-clean}" = "detected" ]; then
+      printf '206\t24576\t1000.0\n'; exit 28
+    fi
+    printf '206\t262144\t800000.0\n'; exit 0 ;;
+  *--next*)
+    # Assert adaptive budget scaled up above default 6s for slow 4 KB/s uplink
+    case "$*" in *"-m 25 "*|*"-m 25"*) ;; *) echo "BAD_ADAPTIVE_M:$*" >&2; exit 95 ;; esac
+    i=0; while [ "$i" -lt 10 ]; do printf '200\n'; i=$((i + 1)); done; exit 0 ;;
+esac
+printf '0.025'; exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+t16dl_out=$(MOCK_T16_DL=detected LISTS_DIR="$SANDBOX/t16_lists" STATE_DIR="$SANDBOX" sh -c '. "$1"; cmd_probe_tcp16' _ "$SANDBOX/t16dl_helpers.sh" 2>/dev/null)
+assert_contains "$t16dl_out" "$(printf 'T16_DL\tdetected\t24KB')" "inbound download TCP16 stall emits T16_DL detected"
+t16dl_clean=$(MOCK_T16_DL=clean LISTS_DIR="$SANDBOX/t16_lists" STATE_DIR="$SANDBOX" sh -c '. "$1"; cmd_probe_tcp16' _ "$SANDBOX/t16dl_helpers.sh" 2>/dev/null)
+assert_contains "$t16dl_clean" "$(printf 'T16_DL\tclean\t6400kbps')" "clean download emits T16_DL clean with kbps speed"
+
+# 7. HTTPS positive body markers in probe_attempt (discord / youtube)
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+body=""; prev=""
+for a in "$@"; do if [ "$prev" = "-o" ]; then body="$a"; break; fi; prev="$a"; done
+if [ -n "$body" ]; then
+  case "${MOCK_BODY_MODE:-bad}" in
+    bad) printf '%0150d' 0 | sed 's/0/X/g' > "$body" ;;
+    dc_ok) printf '<html><title>Discord Login</title>%0140d</html>' 0 > "$body" ;;
+  esac
+fi
+printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://discord.com/login\nHTTP_CODE:200\n'
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+assert_eq "fail bad_body" "$(MOCK_BODY_MODE=bad pa_run discord.com/login 3)" "200 OK body >=128B on discord.com without 'discord' marker fails as bad_body"
+assert_eq "ok 0" "$(MOCK_BODY_MODE=dc_ok pa_run discord.com/login 3)" "200 OK body on discord.com containing 'discord' passes"
+
+# 8. Inline !domain exclusions in add-domain & lint-lists
+printf 'example.net\n!sub.example.net\n' > "$LISTS_DIR/user.list"
+printf 'other.org\n' > "$LISTS_DIR/exclude.list"
+ctl lint-lists
+assert_rc 0 "$ctl_rc" "lint-lists allows valid !domain exclusions in user.list"
+ctl add-domain "!sub2.example.net"
+assert_rc 0 "$ctl_rc" "add-domain accepts !domain prefix"
+assert_contains "$(cat "$LISTS_DIR/user.list")" "!sub2.example.net" "add-domain writes !sub2.example.net"
+printf 'dup.example\n!dup.example\n' > "$LISTS_DIR/user.list"
+ctl lint-lists
+assert_contains "$ctl_out" "!dup.example" "lint-lists warns on self-conflicting domain and !domain"
+printf '!bad.exclude\n' > "$LISTS_DIR/exclude.list"
+ctl lint-lists
+assert_rc 1 "$ctl_rc" "lint-lists rejects !domain outside user.list"
+
+section "ladon audit: same-origin SPA cutoff & NXDOMAIN DNS_POISON"
+# 1. SPA landing <18 KB with freezing same-origin script bundle (/assets/main-AbC.js)
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+echo "PING spa.example (93.184.216.34) 56(84) bytes of data."
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+body=""; prev=""
+for a in "$@"; do if [ "$prev" = "-o" ]; then body="$a"; break; fi; prev="$a"; done
+case "$*" in
+  */assets/main-AbC.js*)
+    [ -n "$body" ] && dd if=/dev/zero bs=1024 count=14 of="$body" 2>/dev/null
+    printf '\nHTTP_CODE:000\nRecv failure: connection reset\n'
+    exit 28 ;;
+  *https://spa.example/*)
+    if [ -n "$body" ]; then
+      printf '<!doctype html><html><head><script src="/assets/main-AbC.js" type="module"></script></head><body><div id="app"></div></body></html>\n' > "$body"
+    fi
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://spa.example/\nHTTP_CODE:200\n'
+    exit 0 ;;
+esac
+printf '\nHTTP_CODE:200\n'
+exit 0
+X
+chmod 0755 "$MOCKBIN/ping" "$MOCKBIN/curl"
+ctl domain-check spa.example
+assert_rc 0 "$ctl_rc" "domain-check succeeds on SPA shell + freezing script bundle"
+assert_contains "$ctl_out" "$(printf 'ASSET\tfreeze\t/assets/main-AbC.js\t14336')" "same-origin <script> cut after 14 KB emits ASSET freeze"
+
+# 2. Redirected HTML / -> /en/app with relative static/bundle.js stalled at 24 KB
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+body=""; prev=""
+for a in "$@"; do if [ "$prev" = "-o" ]; then body="$a"; break; fi; prev="$a"; done
+case "$*" in
+  */en/static/bundle.js*)
+    [ -n "$body" ] && dd if=/dev/zero bs=1024 count=24 of="$body" 2>/dev/null
+    printf '\nHTTP_CODE:000\n'
+    exit 18 ;;
+  *https://spa-redir.example/*)
+    if [ -n "$body" ]; then
+      printf '<html><head><link rel="stylesheet" href="static/css.css"><script src="static/bundle.js"></script></head></html>\n' > "$body"
+    fi
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://spa-redir.example/en/app\nHTTP_CODE:200\n'
+    exit 0 ;;
+esac
+printf '\nHTTP_CODE:200\n'
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+ctl domain-check spa-redir.example
+assert_contains "$ctl_out" "$(printf 'ASSET\tlate_freeze\t/en/static/bundle.js\t24576')" "redirected SPA relative bundle stalled at 24 KB emits ASSET late_freeze"
+
+# 3. 404 or 0-byte stylesheet failure must NOT false-positive as ASSET freeze
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+body=""; prev=""
+for a in "$@"; do if [ "$prev" = "-o" ]; then body="$a"; break; fi; prev="$a"; done
+case "$*" in
+  */assets/missing.css*)
+    : > "$body"
+    printf '\nHTTP_CODE:000\n'
+    exit 28 ;;
+  *https://spa-clean.example/*)
+    if [ -n "$body" ]; then
+      printf '<html><head><link rel="stylesheet" href="/assets/missing.css"></head></html>\n' > "$body"
+    fi
+    printf '\nREDIRECT_URL:\nEFFECTIVE_URL:https://spa-clean.example/\nHTTP_CODE:200\n'
+    exit 0 ;;
+esac
+printf '\nHTTP_CODE:200\n'
+exit 0
+X
+chmod 0755 "$MOCKBIN/curl"
+ctl domain-check spa-clean.example
+if printf '%s\n' "$ctl_out" | grep -q '^ASSET	\(freeze\|late_freeze\|cutoff\)'; then
+  _fail "0-byte asset timeout must not emit ASSET freeze/cutoff"
+else
+  _ok "0-byte asset timeout stays clean without false cutoff"
+fi
+
+# 4. NXDOMAIN / dns_fail + valid DoH emits DNS_POISON; offline DoH stays silent
+cat > "$MOCKBIN/ping" <<'X'
+#!/bin/sh
+exit 1
+X
+cat > "$MOCKBIN/curl" <<'X'
+#!/bin/sh
+case "$*" in *--version*|*--help*) exit 0 ;; esac
+case "$*" in
+  *dns-query*|*dns.google/resolve*)
+    if [ "${MOCK_DOH_ONLINE:-1}" = "1" ]; then
+      printf '{"Answer":[{"type":1,"data":"93.184.216.34"}]}\n'
+      exit 0
+    fi
+    exit 6 ;;
+esac
+printf '\nREDIRECT_URL:\nEFFECTIVE_URL:\nHTTP_CODE:000\nCould not resolve host\n'
+exit 6
+X
+chmod 0755 "$MOCKBIN/ping" "$MOCKBIN/curl"
+MOCK_DOH_ONLINE=1 ctl domain-check poisoned.example
+assert_contains "$ctl_out" "$(printf 'DNS_POISON\t93.184.216.34')" "NXDOMAIN + live DoH A record emits DNS_POISON"
+assert_contains "$ctl_out" "$(printf 'REAL_IP\t93.184.216.34')" "NXDOMAIN + live DoH A record emits REAL_IP"
+MOCK_DOH_ONLINE=0 ctl domain-check offline.example
+if printf '%s\n' "$ctl_out" | grep -q '^DNS_POISON'; then
+  _fail "offline DoH failure must not emit DNS_POISON"
+else
+  _ok "offline DoH failure stays silent on DNS_POISON"
+fi
+
+section "Optimization parity: list-apps check and lazy ctl paths"
+rm -f "$STATE_DIR/apps_cache.json" "$STATE_DIR/apps_cache.json.version"
+ctl list-apps check
+assert_rc 0 "$ctl_rc" "list-apps check exits 0 when cache is absent"
+assert_eq "stale" "$(printf '%s' "$ctl_out" | tr -d '\r\n')" "list-apps check reports stale without valid cache"
+printf '[{"pkg":"org.test","name":"Test"}]\n' > "$STATE_DIR/apps_cache.json"
+printf '2\n' > "$STATE_DIR/apps_cache.json.version"
+ctl list-apps check
+assert_rc 0 "$ctl_rc" "list-apps check exits 0 with warm valid cache"
+assert_match "$ctl_out" '^valid:[0-9]+' "list-apps check returns valid:<sig> when cache is fresh"
+rm -f "$STATE_DIR/apps_cache.json" "$STATE_DIR/apps_cache.json.version"
 
 harness_finish

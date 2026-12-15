@@ -1173,4 +1173,20 @@ unset MOCK_NFQWS_FAIL
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
 svc stop >/dev/null 2>&1
 
+section "Batched meta_quic_start uses iptables-restore with clean fallback"
+conf_reset
+printf 'WATCHDOG=0\nIPV6_ENABLED=0\nENABLE_HOTSPOT=1\nMETA_QUIC_REJECT=1\nAPP_MODE=off\n' >> "$CONFFILE"
+load_conf >/dev/null 2>&1
+ipt_reset
+rm -f "$MOCK_DIR/restore.log"
+meta_quic_start >/dev/null 2>&1
+assert_contains "$(cat "$MOCK_DIR/restore.log" 2>/dev/null)" "iptables success" "meta_quic_start uses atomic iptables-restore when available"
+assert_eq "1" "$(grep -c nfqws_mquic "$MOCK_IPT_STORE/iptables/filter/OUTPUT" 2>/dev/null)" "batched meta_quic_start installs OUTPUT jump"
+assert_eq "1" "$(grep -c nfqws_mquic "$MOCK_IPT_STORE/iptables/filter/FORWARD" 2>/dev/null)" "batched meta_quic_start installs FORWARD jump"
+meta_quic_stop >/dev/null 2>&1
+MOCK_IPT_RESTORE_FAIL=1 meta_quic_start >/dev/null 2>&1
+assert_eq "1" "$(grep -c nfqws_mquic "$MOCK_IPT_STORE/iptables/filter/OUTPUT" 2>/dev/null)" "meta_quic_start falls back to sequential iptables when iptables-restore fails"
+meta_quic_stop >/dev/null 2>&1
+conf_reset
+
 harness_finish

@@ -835,6 +835,8 @@ function resetBenchResults(){
   if(badge){ badge.hidden = true; badge.textContent = ''; }
   const best = $('bench-best');
   if(best){ best.hidden = true; best.innerHTML = ''; }
+  const warnEl = $('bench-warn');
+  if(warnEl){ warnEl.hidden = true; warnEl.innerHTML = ''; }
 }
 
 let benchRunToken = 0;
@@ -886,6 +888,27 @@ async function runBench(){
     if(p[0] === 'BENCH_MODE') {
       // Bench reports concurrent slot count to display in badge
       benchSlotsLabel = (p[1] === 'parallel' && (+p[2] || 0) > 1) ? ' · ' + t('Параллельно: {0}', +p[2]) : '';
+    } else if(p[0] === 'BENCH_WARN') {
+      const code = p[1] || '';
+      const msg = code === 'whitelist'
+        ? t('Канал ограничен белым списком оператора: зарубежные узлы недоступны даже по HTTP')
+        : code === 'wave'
+          ? t('Возможна волна блокировок или деградация зарубежного канала на стороне провайдера')
+          : code === 'round_contaminated'
+            ? t('Стороннее изменение правил брандмауэра исказило раунд тестирования')
+            : code === 'gw_unprimed'
+              ? t('Лидер «{0}» использует большой seqovl без прайма tcp_ts и может рвать Discord Gateway', p[2] || '')
+              : '';
+      if(msg){
+        const bw = $('bench-warn');
+        if(bw){
+          if(!String(bw.innerHTML || '').includes(esc(msg))){
+            bw.innerHTML += banner('', 'warn', msg);
+          }
+          bw.hidden = false;
+        }
+        toast(msg);
+      }
     } else if(p[0] === 'BENCH_START') {
       benchTotalStrats = +p[1] || 0;
       if(typeof setProgress === 'function') setProgress(2);

@@ -205,10 +205,6 @@ is_block_notice() { # <body_file> -> return 0 if block page/stub, 1 otherwise
   return 1
 }
 
-rand_hex() {
-  od -An -N2 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || echo "$$"
-}
-
 PROBE_PQ_CURVE=""
 PROBE_PQ_CHECKED=0
 detect_pq_curve() {
@@ -307,11 +303,19 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
   trap 'rm -f "$tmp_body" "$jar"' EXIT
   trap 'trap - EXIT; rm -f "$tmp_body" "$jar"; exit 130' INT TERM
 
+  local pq=""
+  local chrome_ua="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+  # Navigate headers prevent CDN bot-filters (e.g. Akamai) from answering with a
+  # tiny 403 below the ~16 KB cutoff window; Accept-Encoding stays omitted so
+  # responses stay uncompressed on the wire.
   case "$proto" in
     1) # Plain HTTP (port 80)
       local url="http://${host}:80${path:-/}"
       if [ "$kind" = "curl" ]; then
-        out=$($to "$bin" $lp -s -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A 'Mozilla/5.0' \
+        out=$($to "$bin" $lp -sS -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A "$chrome_ua" \
+          -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' \
+          -H 'Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7' \
+          -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-User: ?1' -H 'Sec-Fetch-Dest: document' \
           -b "$jar" -c "$jar" -w "\nREDIRECT_URL:%{redirect_url}\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "$url" 2>&1); rc=$?
       else
         out=$($to "$bin" wget -q -T "$max_t" -O "$tmp_body" -U 'Mozilla/5.0' "$url" 2>&1); rc=$?
@@ -321,13 +325,16 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       local url="https://${target}"
       if [ "$kind" = "curl" ]; then
         if [ "$host" = "gateway.discord.gg" ]; then
-          out=$($to "$bin" $lp -s -k --tlsv1.2 --tls-max 1.2 \
+          out=$($to "$bin" $lp -sS -k --tlsv1.2 --tls-max 1.2 \
             -H "Upgrade: websocket" -H "Connection: Upgrade" \
             -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" \
             -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A 'Mozilla/5.0' \
             -b "$jar" -c "$jar" -w "\nREDIRECT_URL:%{redirect_url}\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "https://gateway.discord.gg/?v=10&encoding=json" 2>&1); rc=$?
         else
-          out=$($to "$bin" $lp -s -k --tlsv1.2 --tls-max 1.2 -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A 'Mozilla/5.0' \
+          out=$($to "$bin" $lp -sS -k --tlsv1.2 --tls-max 1.2 -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A "$chrome_ua" \
+            -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' \
+            -H 'Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7' \
+            -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-User: ?1' -H 'Sec-Fetch-Dest: document' \
             -b "$jar" -c "$jar" -w "\nREDIRECT_URL:%{redirect_url}\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "$url" 2>&1); rc=$?
         fi
       else
@@ -337,19 +344,21 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
     3) # TLS 1.3 (port 443)
       local url="https://${target}"
       if [ "$kind" = "curl" ]; then
-        local pq=""
         if [ "${PROBE_PQ_CHECKED:-0}" -eq 0 ]; then
           detect_pq_curve "$bin"
         fi
         [ -n "$PROBE_PQ_CURVE" ] && pq="--curves $PROBE_PQ_CURVE"
         if [ "$host" = "gateway.discord.gg" ]; then
-          out=$($to "$bin" $lp $pq -s -k --tlsv1.3 \
+          out=$($to "$bin" $lp $pq -sS -k --tlsv1.3 \
             -H "Upgrade: websocket" -H "Connection: Upgrade" \
             -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" \
             -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A 'Mozilla/5.0' \
             -b "$jar" -c "$jar" -w "\nREDIRECT_URL:%{redirect_url}\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "https://gateway.discord.gg/?v=10&encoding=json" 2>&1); rc=$?
         else
-          out=$($to "$bin" $lp $pq -s -k --tlsv1.3 -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A 'Mozilla/5.0' \
+          out=$($to "$bin" $lp $pq -sS -k --tlsv1.3 -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A "$chrome_ua" \
+            -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' \
+            -H 'Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7' \
+            -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-User: ?1' -H 'Sec-Fetch-Dest: document' \
             -b "$jar" -c "$jar" -w "\nREDIRECT_URL:%{redirect_url}\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "$url" 2>&1); rc=$?
         fi
       else
@@ -365,8 +374,8 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
         return
       fi
       if [ "$kind" = "curl" ] && "$bin" --help 2>&1 | grep -q '\-\-http3'; then
-        out=$($to "$bin" $lp -s -k --http3-only -m 6 --connect-timeout 4 -o /dev/null \
-          -A 'Mozilla/5.0' "https://${target}" 2>&1); rc=$?
+        out=$($to "$bin" $lp -sS -k --http3-only -m 6 --connect-timeout 4 -o /dev/null \
+          -A "$chrome_ua" "https://${target}" 2>&1); rc=$?
       else
         echo "skip quic_unsupported"
         return
@@ -435,7 +444,29 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       ''|*[!0-9]*) body_sz=0 ;;
     esac
   fi
+  if [ "$rc" = 0 ] && [ "$http_code" = "200" ] && [ "$body_sz" -ge 128 ]; then
+    case "$host" in
+      discord.com|*.discord.com)
+        if ! grep -qi 'discord' "$tmp_body" 2>/dev/null; then
+          rm -f "$tmp_body" "$jar"
+          echo "fail bad_body"
+          return
+        fi
+        ;;
+      www.youtube.com|youtube.com|m.youtube.com)
+        if ! grep -Eqi '(ytcfg|youtube)' "$tmp_body" 2>/dev/null; then
+          rm -f "$tmp_body" "$jar"
+          echo "fail bad_body"
+          return
+        fi
+        ;;
+    esac
+  fi
   rm -f "$tmp_body" "$jar"
+  if [ "$http_code" = "451" ]; then
+    echo "fail http_451"
+    return
+  fi
   if [ "$rc" = 0 ]; then echo "ok $(uptime_diff_ms "$t0" "$t1")"; return; fi
   # Followed maximum redirects (bot cookie protection loop, e.g. Cloudflare / mi.com)
   # Server answered repeatedly over HTTP/TLS, so DPI did not block it: site is reachable
@@ -470,8 +501,9 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       case "$out" in
         *unsupported\ protocol*|*protocol\ version*|*no\ protocols\ available*) echo "fail tls_block" ;;
         *no\ cipher*|*no\ shared\ cipher*|*inappropriate\ fallback*) echo "fail peer_incompat" ;;
+        *certificate\ required*|*certificate_required*|*alert\ 116*) echo "fail mtls_required" ;;
         *alert*|*Alert*|*unrecognized_name*|*handshake_failure*) echo "fail tls_alert" ;;
-        *wrong\ version*|*record\ overflow*|*illegal\ parameter*) echo "fail tls_spoof" ;;
+        *wrong\ version*|*record\ overflow*|*illegal\ parameter*|*oversized\ record*|*decode\ error*|*first\ record\ does\ not\ look*|*packet\ length\ too\ long*) echo "fail tls_spoof" ;;
         *Russian\ Trusted*|*Ministry\ of\ Digital*) echo "fail ru_ca" ;;
         *certificate*|*self-signed*|*expired*) echo "fail tls_mitm" ;;
         *) echo "fail tls" ;;
@@ -680,6 +712,80 @@ cmd_tcp16_status() {
   printf '{"asns":"%s","nets":%d,"snis":%d}\n' "$(json_str "$asns")" "$nets" "$snis"
 }
 
+_tcp16_measure_uplink() { # <curl_bin> <pads_file> -> prints per-step budget in sec (6..25)
+  local bin="$1"
+  local pads_file="$2"
+  local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
+  local rate_f="$work_dir/t16.rate.$$"
+  local to_r=""
+  local out=""
+  local budget=6
+  command -v timeout >/dev/null 2>&1 && to_r="timeout 8"
+  head -n 4 "$pads_file" 2>/dev/null | tr -d '\n' > "$rate_f"
+  if [ -s "$rate_f" ]; then
+    local url="${NFQWS_T16_RATE_URL:-https://speed.cloudflare.com/__up}"
+    out=$($to_r "$bin" -sS -k -m 6 --connect-timeout 4 -H "Expect:" -o /dev/null \
+      --data-binary "@$rate_f" -w '%{size_upload}\t%{speed_upload}' "$url" 2>/dev/null || :)
+    budget=$(printf '%s\n' "$out" | awk -F'\t' '
+      NF >= 2 && $1 ~ /^[0-9]+$/ {
+        up = $1 + 0; spd = $2; gsub(/,/, ".", spd); spd = spd + 0
+        if (up >= 12288 && spd > 0) {
+          b = int((65536 / spd) * 1.5 + 2)
+          if (b < 6) b = 6
+          if (b > 25) b = 25
+          print b
+          exit
+        }
+      }
+      END { print 6 }' 2>/dev/null | head -n1)
+  fi
+  rm -f "$rate_f" 2>/dev/null
+  case "$budget" in ''|*[!0-9]*) budget=6 ;; esac
+  [ "$budget" -lt 6 ] && budget=6
+  [ "$budget" -gt 25 ] && budget=25
+  printf '%s' "$budget"
+}
+
+_tcp16_download_probe() { # <curl_bin> -> emits T16_DL\t<status>\t<detail>
+  local bin="$1"
+  local url="${NFQWS_T16_DOWN_URL:-https://speed.cloudflare.com/__down?bytes=1500000}"
+  local to_d=""
+  local out=""
+  local rc=0
+  command -v timeout >/dev/null 2>&1 && to_d="timeout 12"
+  out=$($to_d "$bin" -sS -k -r 0-262143 -o /dev/null -m 10 --connect-timeout 4 \
+    -w '%{http_code}\t%{size_download}\t%{speed_download}' "$url" 2>/dev/null)
+  rc=$?
+  local parsed
+  parsed=$(printf '%s\n' "$out" | awk -F'\t' -v rc="$rc" '
+    NF >= 2 && $2 ~ /^[0-9]+$/ {
+      code = $1 + 0; sz = $2 + 0; spd = $3; gsub(/,/, ".", spd); spd = spd + 0
+      if (rc == 0 && (code == 200 || code == 206) && sz >= 200000) {
+        kbps = (spd > 0) ? int(spd * 8 / 1000) : 0
+        printf "clean\t%dkbps", kbps
+        exit
+      }
+      if (sz >= 12288 && sz < 81920 && rc != 0) {
+        printf "detected\t%dKB", int(sz / 1024)
+        exit
+      }
+      if (sz >= 81920 && rc == 0) {
+        kbps = (spd > 0) ? int(spd * 8 / 1000) : 0
+        printf "clean\t%dkbps", kbps
+        exit
+      }
+      if (code == 0 || rc == 7 || rc == 28) {
+        printf "unreachable\t0KB"
+        exit
+      }
+      printf "early\t%dKB", int(sz / 1024)
+      exit
+    }' 2>/dev/null)
+  if [ -n "$parsed" ]; then
+    printf 'T16_DL\t%s\n' "$parsed"
+  fi
+}
+
 cmd_probe_tcp16() {
   local tool
   local kind
@@ -718,8 +824,6 @@ OVH_OVH-01|5.196.63.68|443|"
   help_out=$("$bin" --help 2>&1 || :)
   printf '%s\n' "$help_out" | grep -q -- '--next' && has_next=1
   printf '%s\n' "$help_out" | grep -q -- '--http1\.1' && h1_arg="--http1.1"
-  local to_many=""
-  command -v timeout >/dev/null 2>&1 && to_many="timeout 65"
 
   # Generate 10 distinct pseudo-random 4096-char ASCII headers once per sweep
   local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
@@ -733,6 +837,14 @@ OVH_OVH-01|5.196.63.68|443|"
     for (i = 1; i <= plen; i++) pool = pool substr(c, int(rand() * 62) + 1, 1)
     for (k = 0; k < n; k++) print substr(pool, 1 + k * 79, len)
   }' > "$pads_file"
+
+  local t16_budget=6
+  if command -v _tcp16_measure_uplink >/dev/null 2>&1; then
+    t16_budget=$(_tcp16_measure_uplink "$bin" "$pads_file")
+  fi
+  local to_many=""
+  command -v timeout >/dev/null 2>&1 && to_many="timeout $((steps * t16_budget + 5))"
+
   # Fallback fixed-size random buffers for curls without --next
   local pad16 pad24 pad32
   if [ "$has_next" = 0 ]; then
@@ -779,7 +891,7 @@ OVH_OVH-01|5.196.63.68|443|"
       while IFS= read -r pad_line; do
         [ -n "$pad_line" ] || continue
         [ "$step" -gt 1 ] && set -- "$@" --next
-        set -- "$@" -sS -k -I $h1_arg -o /dev/null -m 6 --connect-timeout 4 $rargs \
+        set -- "$@" -sS -k -I $h1_arg -o /dev/null -m "$t16_budget" --connect-timeout 4 $rargs \
           -H "X-Pad: $pad_line" -w '%{http_code}\n' "$url"
         step=$((step + 1))
       done < "$pads_file"
@@ -799,7 +911,7 @@ OVH_OVH-01|5.196.63.68|443|"
       local rcp
       for sz in 16KB 24KB 32KB; do
         case "$sz" in 16KB) pad="$pad16" ;; 24KB) pad="$pad24" ;; 32KB) pad="$pad32" ;; esac
-        outp=$($to "$bin" -sS -k -I $h1_arg -o /dev/null $rargs -m 6 --connect-timeout 4 -H "X-Pad: $pad" "$url" 2>&1); rcp=$?
+        outp=$($to "$bin" -sS -k -I $h1_arg -o /dev/null $rargs -m "$t16_budget" --connect-timeout 4 -H "X-Pad: $pad" "$url" 2>&1); rcp=$?
         if [ "$rcp" != 0 ] && [ "$rcp" != 22 ]; then
           case "$rcp:$outp" in
             52:*|56:*|28:*|*:*reset*|*:*timed\ out*|*:*EOF*)
@@ -828,6 +940,9 @@ OVH_OVH-01|5.196.63.68|443|"
     idx=$((idx + 1))
   done
   rm -f "$pads_file"
+  if command -v _tcp16_download_probe >/dev/null 2>&1; then
+    _tcp16_download_probe "$bin"
+  fi
 }
 
 # ------------------------------------------------- white SNI per operator (test 4)
@@ -1827,6 +1942,185 @@ ip_in_ipsets() { # <ip> <file>... -> files containing subnet matching IP (IPv4)
       if (x >= lo && x < lo + size) { found = 1; print FILENAME "\t" $0 }
     }' "$@" 2>/dev/null
 }
+# Probe first same-origin <script>/<link> asset when landing HTML is <18 KB (SPA shell check).
+# Cutoff is reported only if transfer started (>0 B) and died mid-stream before completion.
+_probe_same_origin_asset() { # <domain> <curl_bin> -> emits ASSET\t<status>\t<path>\t<bytes>
+  local domain="$1"
+  local bin="$2"
+  local to=""
+  local chrome_ua="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+  local spa_html="$STATE_DIR/spa_html.$$"
+  local spa_asset="$STATE_DIR/spa_asset.$$"
+  local out=""
+  local rc=0
+  local html_sz=0
+  local eff_url=""
+  local asset_line=""
+  local kind_tag="script"
+  local asset_path=""
+  local asset_sz=0
+  local acode=""
+  local pq=""
+  local sec_dest="script"
+  local accept_hdr="*/*"
+
+  command -v timeout >/dev/null 2>&1 && to="timeout 7"
+  if [ "${PROBE_PQ_CHECKED:-0}" -eq 0 ]; then
+    detect_pq_curve "$bin"
+  fi
+  [ -n "$PROBE_PQ_CURVE" ] && pq="--curves $PROBE_PQ_CURVE"
+  rm -f "$spa_html" "$spa_asset"
+
+  out=$($to "$bin" $pq -sS -k -L --max-redirs 3 -m 5 --connect-timeout 3 -o "$spa_html" -A "$chrome_ua" \
+    -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' \
+    -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' \
+    -w "\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "https://${domain}/" 2>&1); rc=$?
+
+  if [ "$rc" != "0" ] || [ ! -s "$spa_html" ]; then
+    rm -f "$spa_html" "$spa_asset"
+    return 0
+  fi
+
+  html_sz=$(wc -c < "$spa_html" 2>/dev/null | tr -d ' ')
+  case "$html_sz" in ''|*[!0-9]*) html_sz=0 ;; esac
+  # Page >= 18 KB already survived past the ~16 KB TCP cutoff window on landing HTML
+  if [ "$html_sz" -eq 0 ] || [ "$html_sz" -ge 18432 ]; then
+    rm -f "$spa_html" "$spa_asset"
+    return 0
+  fi
+  if ! grep -Eiq '(<html|<head|<script|<link|<!doctype)' "$spa_html" 2>/dev/null; then
+    rm -f "$spa_html" "$spa_asset"
+    return 0
+  fi
+
+  eff_url=$(printf '%s\n' "$out" | sed -n 's/^EFFECTIVE_URL://p')
+  asset_line=$(LC_ALL=C awk -v dom="$domain" -v eff="$eff_url" -v sq="'" '
+    BEGIN {
+      dom = tolower(dom)
+      bare = dom; sub(/^www\./, "", bare)
+      base_dir = "/"
+      if (eff != "") {
+        u = eff; sub(/^https?:\/\/[^\/]*/, "", u)
+        sub(/[?#].*$/, "", u)
+        if (u != "" && match(u, /^.*\//)) base_dir = substr(u, RSTART, RLENGTH)
+      }
+      if (substr(base_dir, 1, 1) != "/") base_dir = "/" base_dir
+    }
+    function norm_ref(ref,   h, h_bare, path, tmp) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", ref)
+      if (ref == "" || tolower(ref) ~ /^(data|javascript|mailto|blob|about):/ || tolower(ref) ~ /^http:\/\//) return ""
+      if (tolower(ref) ~ /^https:\/\//) {
+        tmp = substr(ref, 9)
+        h = tmp; sub(/\/.*$/, "", h); sub(/:[0-9]+$/, "", h); h = tolower(h)
+        h_bare = h; sub(/^www\./, "", h_bare)
+        if (h != dom && h_bare != bare) return ""
+        if (index(tmp, "/") > 0) path = substr(tmp, index(tmp, "/"))
+        else path = "/"
+      } else if (substr(ref, 1, 2) == "//") {
+        tmp = substr(ref, 3)
+        h = tmp; sub(/\/.*$/, "", h); sub(/:[0-9]+$/, "", h); h = tolower(h)
+        h_bare = h; sub(/^www\./, "", h_bare)
+        if (h != dom && h_bare != bare) return ""
+        if (index(tmp, "/") > 0) path = substr(tmp, index(tmp, "/"))
+        else path = "/"
+      } else if (substr(ref, 1, 1) == "/") {
+        path = ref
+      } else {
+        path = base_dir ref
+      }
+      if (path == "" || path == "/" || index(path, " ") > 0 || index(path, "\t") > 0 || index(path, sq) > 0 || index(path, "\"") > 0 || index(path, "<") > 0 || index(path, ">") > 0) return ""
+      return path
+    }
+    function attr_val(chunk, name,   s, rest) {
+      s = tolower(chunk)
+      if (match(s, "(^|[[:space:]])" name "[[:space:]]*=[[:space:]]*\"[^\"]*\"")) {
+        rest = substr(chunk, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", rest); sub(/".*$/, "", rest)
+        return rest
+      }
+      if (match(s, "(^|[[:space:]])" name "[[:space:]]*=[[:space:]]*" sq "[^" sq "]*" sq)) {
+        rest = substr(chunk, RSTART, RLENGTH)
+        sub("^[^" sq "]*" sq, "", rest); sub(sq ".*$", "", rest)
+        return rest
+      }
+      return ""
+    }
+    {
+      buf = buf " " $0
+      if (length(buf) > 32768) buf = substr(buf, 1, 32768)
+    }
+    END {
+      rest = buf
+      while (match(tolower(rest), /<(script|link)[[:space:]][^>]*>/)) {
+        tag_full = substr(rest, RSTART, RLENGTH)
+        tag_low = tolower(tag_full)
+        rest = substr(rest, RSTART + RLENGTH)
+        if (substr(tag_low, 1, 7) == "<script") {
+          p = norm_ref(attr_val(tag_full, "src"))
+          if (p != "" && first_script == "") {
+            first_script = "script\t" p
+            break
+          }
+        } else {
+          rel = tolower(attr_val(tag_full, "rel"))
+          if ((rel ~ /(^|[[:space:]])stylesheet([[:space:]]|$)/ || rel ~ /(^|[[:space:]])modulepreload([[:space:]]|$)/) && first_style == "") {
+            p = norm_ref(attr_val(tag_full, "href"))
+            if (p != "") {
+              first_style = (rel ~ /modulepreload/ ? "script" : "style") "\t" p
+            }
+          }
+        }
+      }
+      if (first_script != "") print first_script
+      else if (first_style != "") print first_style
+    }
+  ' "$spa_html" 2>/dev/null)
+
+  rm -f "$spa_html"
+  [ -n "$asset_line" ] || { rm -f "$spa_asset"; return 0; }
+
+  kind_tag="${asset_line%%	*}"
+  asset_path="${asset_line#*	}"
+  [ -n "$asset_path" ] || { rm -f "$spa_asset"; return 0; }
+
+  if [ "$kind_tag" = "style" ]; then
+    sec_dest="style"
+    accept_hdr="text/css,*/*;q=0.1"
+  fi
+
+  out=$($to "$bin" $pq -sS -k -r 0-36863 -m 5 --connect-timeout 3 -o "$spa_asset" -A "$chrome_ua" \
+    -H "Referer: https://${domain}/" \
+    -H "Accept: $accept_hdr" \
+    -H 'Sec-Fetch-Site: same-origin' -H 'Sec-Fetch-Mode: no-cors' -H "Sec-Fetch-Dest: $sec_dest" \
+    -w "\nHTTP_CODE:%{http_code}\n" "https://${domain}${asset_path}" 2>&1); rc=$?
+
+  if [ -f "$spa_asset" ]; then
+    asset_sz=$(wc -c < "$spa_asset" 2>/dev/null | tr -d ' ')
+    case "$asset_sz" in ''|*[!0-9]*) asset_sz=0 ;; esac
+  fi
+  rm -f "$spa_asset"
+  acode=$(printf '%s\n' "$out" | sed -n 's/^HTTP_CODE://p')
+
+  case "$rc" in
+    18|28|52|56|124|143)
+      if [ "$asset_sz" -gt 0 ]; then
+        if [ "$asset_sz" -ge 12288 ] && [ "$asset_sz" -le 18432 ]; then
+          printf 'ASSET\tfreeze\t%s\t%s\n' "$asset_path" "$asset_sz"
+        elif [ "$asset_sz" -gt 18432 ] && [ "$asset_sz" -le 36864 ]; then
+          printf 'ASSET\tlate_freeze\t%s\t%s\n' "$asset_path" "$asset_sz"
+        else
+          printf 'ASSET\tcutoff\t%s\t%s\n' "$asset_path" "$asset_sz"
+        fi
+      fi
+      ;;
+    0)
+      case "$acode" in
+        200|206) printf 'ASSET\tok\t%s\t%s\n' "$asset_path" "$asset_sz" ;;
+      esac
+      ;;
+  esac
+}
+
 cmd_domain_check() {
   local d
   local cand
@@ -1877,6 +2171,18 @@ cmd_domain_check() {
   ip=$(ping -c 1 -W 2 "$d" 2>/dev/null | sed -n '1s/^PING [^(]*(\([0-9.]*\)).*/\1/p')
   if [ -n "$ip" ]; then
     printf 'IP\t%s\n' "$ip"
+    case "$ip" in
+      198.18.*|198.19.*)
+        printf 'FAKE_IP\t%s\n' "$ip"
+        if [ "$kind" = "curl" ]; then
+          local doh_ip=""
+          doh_ip=$(resolve_real_ipv4 "$d" "$bin" 2>/dev/null) || doh_ip=""
+          if [ -n "$doh_ip" ] && [ "$doh_ip" != "$ip" ]; then
+            printf 'REAL_IP\t%s\n' "$doh_ip"
+          fi
+        fi
+        ;;
+    esac
     ip_in_ipsets "$ip" "$LISTS_DIR"/ipset*.list | while IFS='	' read -r f entry; do
       role=$(printf '%s\n' "$used" | awk -v f="$f" -v x="$LISTS_DIR/ipset_exclude.list" '$2 == f { r = (f == x && $1 == "ipset") ? "ipset-exclude" : (r == "ipset-exclude" ? r : $1) } END {
         if (r == "ipset") print "ipset"; else if (r == "ipset-exclude") print "ipset-exclude"; else print "idle" }')
@@ -1887,10 +2193,10 @@ cmd_domain_check() {
   [ "$kind" = none ] && { echo done; return 0; }
   [ "$kind" = "curl" ] && detect_pq_curve "$bin"
   local dc_tmp="$STATE_DIR/dc_probe.$$"
-  rm -f "$dc_tmp".* 2>/dev/null
+  rm -f "$dc_tmp".* "$STATE_DIR/spa_html.$$" "$STATE_DIR/spa_asset.$$" 2>/dev/null
   setup_probe_app_rule
-  trap '_probe_reap_workers; rm -f "$dc_tmp".* 2>/dev/null; cleanup_probe_app_rule' EXIT
-  trap 'trap - EXIT; _probe_reap_workers; rm -f "$dc_tmp".* 2>/dev/null; cleanup_probe_app_rule; exit 143' INT TERM
+  trap '_probe_reap_workers; rm -f "$dc_tmp".* "$STATE_DIR/spa_html.$$" "$STATE_DIR/spa_asset.$$" 2>/dev/null; cleanup_probe_app_rule' EXIT
+  trap 'trap - EXIT; _probe_reap_workers; rm -f "$dc_tmp".* "$STATE_DIR/spa_html.$$" "$STATE_DIR/spa_asset.$$" 2>/dev/null; cleanup_probe_app_rule; exit 143' INT TERM
   for k in 1 2 3; do (
     res=$(probe_attempt "$kind" "$bin" "$d")
     printf '%s\n' "$res" > "$dc_tmp.$k"
@@ -1902,11 +2208,17 @@ cmd_domain_check() {
   PROBE_WORKERS=""
   local all_drop=1
   local seen_res=0
+  local any_ok=0
+  local has_dns_fail=0
+  local has_freeze=0
   local rline
   for k in 1 2 3; do
     rline=$(cat "$dc_tmp.$k" 2>/dev/null)
     [ -n "$rline" ] && seen_res=1
     case "$rline" in
+      ok\ *) any_ok=1; all_drop=0 ;;
+      fail\ dns_fail) has_dns_fail=1; all_drop=0 ;;
+      fail\ freeze|fail\ late_freeze) has_freeze=1; all_drop=0 ;;
       fail\ drop|fail\ timeout) ;;
       *) all_drop=0 ;;
     esac
@@ -1921,6 +2233,16 @@ cmd_domain_check() {
     local disc=""
     disc=$(probe_ip_vs_sni "$d" "$kind" "$bin")
     [ -n "$disc" ] && printf 'DISC\t%s\n' "$disc"
+  elif [ -z "$ip" ] && [ "$has_dns_fail" = "1" ] && [ "$kind" = "curl" ]; then
+    local dns_ip=""
+    dns_ip=$(resolve_real_ipv4 "$d" "$bin" 2>/dev/null) || dns_ip=""
+    if [ -n "$dns_ip" ]; then
+      printf 'DNS_POISON\t%s\n' "$dns_ip"
+      printf 'REAL_IP\t%s\n' "$dns_ip"
+    fi
+  fi
+  if [ "$any_ok" = "1" ] && [ "$has_freeze" = "0" ] && [ "$kind" = "curl" ] && [ "$d" != "gateway.discord.gg" ]; then
+    _probe_same_origin_asset "$d" "$bin"
   fi
 # Discord WebSocket is stream-based, skip retry
   [ "$kind" = curl ] && [ "$d" != "gateway.discord.gg" ] && printf 'K\t%s\n' "$(probe_keepalive "$bin" "$d")"
@@ -2097,7 +2419,7 @@ cmd_probe_stability() { # [domain] [duration_sec] -> live windowed stability pro
       ms="0"
     fi
 
-    if [ "$code" != "000" ] && { [ "$rc" = "0" ] || [ "$rc" = "22" ]; }; then
+    if [ "$code" != "000" ] && [ "$code" != "451" ] && { [ "$rc" = "0" ] || [ "$rc" = "22" ]; }; then
       ok_tot=$((ok_tot + 1))
       win_ok=$((win_ok + 1))
       printf 'STAB_TICK\t%s\tok\t%s\t%s\t%s\n' "$sec" "$code" "$bytes" "$ms"
@@ -2209,6 +2531,182 @@ cmd_dpi_distance() {
   echo "$r"
 }
 
+_gv_pool_scan() { # <curl_bin> <cdn_host> [gv_ip]
+  local bin="$1"
+  local cdn="$2"
+  local known_ip="${3:-}"
+  local pool=""
+  case "$cdn" in
+    rr*---sn-*.googlevideo.com)
+      pool="${cdn#*---}"
+      pool="${pool%.googlevideo.com}"
+      ;;
+    *) return 0 ;;
+  esac
+  [ -n "$pool" ] || return 0
+  local to=""
+  if command -v timeout >/dev/null 2>&1; then to="timeout 4"; fi
+  local tmp_pool="${STATE_DIR:-/tmp}/gv_pool.$$.tmp"
+  rm -f "$tmp_pool" 2>/dev/null
+  local n=1
+  while [ "$n" -le 4 ]; do
+    (
+      local h="rr${n}---${pool}.googlevideo.com"
+      local ip=""
+      local resp=""
+      local tls_ok=0
+      local http_ok=0
+      local code=""
+      local rargs=""
+      resp=$($to "$bin" -s -m 3 --connect-timeout 2 "https://dns.google/resolve?name=${h}&type=A" 2>/dev/null)
+      if [ -n "$resp" ]; then
+        ip=$(printf '%s\n' "$resp" | extract_doh_ipv4 2>/dev/null || :)
+      fi
+      if [ -z "$ip" ] && [ "$h" = "$cdn" ] && [ -n "$known_ip" ]; then
+        ip="$known_ip"
+      fi
+      if [ -n "$ip" ]; then
+        rargs="--resolve ${h}:443:${ip}"
+      fi
+      code=$($to "$bin" -s -k -I $rargs -o /dev/null -m 3 --connect-timeout 2 -w '%{http_code}' "https://${h}/generate_204" 2>/dev/null | tr -cd '0-9')
+      case "$code" in
+        200|204|301|302|400|403|404) tls_ok=1 ;;
+      esac
+      if [ -n "$ip" ]; then
+        rargs="--resolve ${h}:80:${ip}"
+      else
+        rargs=""
+      fi
+      code=$($to "$bin" -s -I $rargs -o /dev/null -m 3 --connect-timeout 2 -w '%{http_code}' "http://${h}/generate_204" 2>/dev/null | tr -cd '0-9')
+      case "$code" in
+        200|204|301|302|400|403|404) http_ok=1 ;;
+      esac
+      printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$h" "${ip:-—}" "$tls_ok" "$http_ok" >> "$tmp_pool"
+    ) &
+    n=$((n + 1))
+  done
+  wait
+  if [ -s "$tmp_pool" ]; then
+    sort -n "$tmp_pool" | while IFS="$(printf '\t')" read -r idx ph pip ptls phttp; do
+      printf 'GOOGLEVIDEO_POOL\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$ph" "$pip" "$ptls" "$phttp"
+    done
+    local sum_line
+    sum_line=$(awk -F'\t' '{ tot++; if ($4 == 1) tok++; if ($5 == 1) hok++ } END { printf "%d/%d\t%d/%d", tok + 0, tot + 0, hok + 0, tot + 0 }' "$tmp_pool")
+    printf 'GOOGLEVIDEO_POOL_SUM\t%s\n' "$sum_line"
+  fi
+  rm -f "$tmp_pool" 2>/dev/null
+  return 0
+}
+
+_gv_media_probe() { # <curl_bin> [cdn_host] [gv_ip]
+  local bin="$1"
+  local cdn="${2:-}"
+  local gv_ip="${3:-}"
+  local to=""
+  if command -v timeout >/dev/null 2>&1; then to="timeout 5"; fi
+  local tmp_w="${STATE_DIR:-/tmp}/gv_watch.$$.tmp"
+  local tmp_u="${STATE_DIR:-/tmp}/gv_urls.$$.tmp"
+  local watch_url="${NFQWS_GV_WATCH_URL:-https://www.youtube.com/watch?v=aqz-KE-bpKQ}"
+  local fb_url="${NFQWS_GV_REPORT_URL:-https://redirector.googlevideo.com/report_error}"
+  local media_url=""
+  local has_sabr=0
+  local has_h3=0
+  local rng=""
+  local code=""
+  local sz=""
+  rm -f "$tmp_w" "$tmp_u" 2>/dev/null
+  if $to "$bin" -s -k -m 4 --connect-timeout 3 -A 'Mozilla/5.0' -o "$tmp_w" "$watch_url" >/dev/null 2>&1; then
+    if grep -Eq '("serverAbrStreamingUrl"|[?&]sabr=1)' "$tmp_w" 2>/dev/null; then
+      has_sabr=1
+    fi
+    grep -Eo 'https:(\\/|/)[^"'\''<> ]*googlevideo\.com(\\/|/)videoplayback[^"'\''<> ]*' "$tmp_w" > "$tmp_u" 2>/dev/null || true
+    media_url=$(grep -v 'sabr=1' "$tmp_u" 2>/dev/null | head -n1 | sed 's/\\u0026/\&/g; s#\\/#/#g')
+    if [ -z "$media_url" ]; then
+      media_url=$(head -n1 "$tmp_u" 2>/dev/null | sed 's/\\u0026/\&/g; s#\\/#/#g')
+    fi
+  fi
+  rm -f "$tmp_w" "$tmp_u" 2>/dev/null
+
+  # Classic non-SABR Range GET check
+  if [ -n "$media_url" ]; then
+    case "$media_url" in
+      *sabr=1*) ;;
+      *)
+        rng=$($to "$bin" -s -k -r 0-1023 -o /dev/null -m 4 --connect-timeout 3 -w '%{http_code}\t%{size_download}' "$media_url" 2>/dev/null)
+        code=$(printf '%s' "$rng" | cut -f1 | tr -cd '0-9')
+        sz=$(printf '%s' "$rng" | cut -f2 | tr -cd '0-9')
+        case "$code" in
+          200|206)
+            if [ "${sz:-0}" -gt 0 ] 2>/dev/null; then
+              printf 'GOOGLEVIDEO_VIDEO\tok\n'
+              return 0
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
+
+  # SABR / QUIC-primary delivery check: probe HTTP/3 directly against the discovered GGC node
+  if "$bin" --help 2>&1 | grep -q -- '--http3'; then
+    has_h3=1
+  fi
+  if [ "$has_h3" = "1" ] && [ -n "$cdn" ] && [ "$cdn" != "—" ]; then
+    code=$($to "$bin" -s -k --http3-only -o /dev/null -m 4 --connect-timeout 3 -w '%{http_code}' "https://${cdn}/generate_204" 2>/dev/null | tr -cd '0-9')
+    case "$code" in
+      200|204|301|302|400|403|404)
+        if [ "$has_sabr" = "1" ]; then
+          printf 'GOOGLEVIDEO_VIDEO\tsabr_quic\n'
+        else
+          printf 'GOOGLEVIDEO_VIDEO\tok_h3\n'
+        fi
+        return 0
+        ;;
+    esac
+  fi
+
+  # Distinguish GGC TLS-CH blackhole (HTTP/80 or neutral-SNI TLS ok, video-SNI TLS blocked)
+  if [ -n "$cdn" ] && [ "$cdn" != "—" ]; then
+    local tls_code=""
+    local http_code=""
+    tls_code=$($to "$bin" -s -k -I -o /dev/null -m 3 --connect-timeout 2 -w '%{http_code}' "https://${cdn}/generate_204" 2>/dev/null | tr -cd '0-9')
+    case "$tls_code" in
+      ''|000)
+        http_code=$($to "$bin" -s -I -o /dev/null -m 3 --connect-timeout 2 -w '%{http_code}' "http://${cdn}/generate_204" 2>/dev/null | tr -cd '0-9')
+        case "$http_code" in
+          200|204|301|302|400|403|404)
+            printf 'GOOGLEVIDEO_VIDEO\tsni_blackhole\n'
+            return 0
+            ;;
+        esac
+        if [ -n "$gv_ip" ]; then
+          local white_code=""
+          white_code=$($to "$bin" -s -k -I -o /dev/null --resolve "ya.ru:443:${gv_ip}" -m 3 --connect-timeout 2 -w '%{http_code}' "https://ya.ru/" 2>/dev/null | tr -cd '0-9')
+          case "$white_code" in
+            200|204|301|302|400|403|404)
+              printf 'GOOGLEVIDEO_VIDEO\tsni_blackhole\n'
+              return 0
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+
+  code=$($to "$bin" -s -k -o /dev/null -m 3 --connect-timeout 2 -w '%{http_code}' "$fb_url" 2>/dev/null | tr -cd '0-9')
+  case "$code" in
+    ''|000) printf 'GOOGLEVIDEO_VIDEO\tfail\n' ;;
+    *)
+      if [ "$has_sabr" = "1" ] && [ "$has_h3" = "0" ]; then
+        printf 'GOOGLEVIDEO_VIDEO\tsabr_no_h3\n'
+      else
+        printf 'GOOGLEVIDEO_VIDEO\tdegraded\n'
+      fi
+      ;;
+  esac
+  return 0
+}
+
 cmd_googlevideo_discovery() {
   local force="${1:-}"
   local cdn
@@ -2227,6 +2725,12 @@ cmd_googlevideo_discovery() {
     fi
   fi
   printf 'GOOGLEVIDEO_ORIGIN\t%s\t%s\n' "${gv_ip:-—}" "${gv_kind:-unknown}"
+  if [ "$kind" = "curl" ] && { [ -z "${MOCK_IPT_STORE:-}" ] || [ -n "${NFQWS_GV_MEDIA_TEST:-}" ]; }; then
+    _gv_media_probe "$bin" "$cdn" "$gv_ip"
+    if [ -z "${MOCK_IPT_STORE:-}" ] || [ -n "${NFQWS_GV_POOL_TEST:-}" ]; then
+      _gv_pool_scan "$bin" "$cdn" "$gv_ip"
+    fi
+  fi
 }
 
 cmd_tg_affinity() {

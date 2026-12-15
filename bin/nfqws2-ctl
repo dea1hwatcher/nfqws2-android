@@ -4,23 +4,47 @@ SELF="${0%/*}"
 case "$SELF" in /*) ;; *) SELF="$(cd "$SELF" 2>/dev/null && pwd)" ;; esac
 MODDIR="${SELF%/bin}"
 [ -f "$MODDIR/module.prop" ] || MODDIR=/data/adb/modules/nfqws2-android
-. "$MODDIR/lib/common.sh"
-load_conf >/dev/null 2>&1
+. "$MODDIR/lib/core.sh"
+. "$MODDIR/lib/conf.sh"
+. "$MODDIR/lib/ctl/core.sh"
+
+_CTL_LOADED="|"
+ctl_need() {
+  local m
+  for m; do
+    case "$_CTL_LOADED" in
+      *"|$m|"*) continue ;;
+    esac
+    _CTL_LOADED="$_CTL_LOADED$m|"
+    case "$m" in
+      fw|bench|net|probe|system) . "$MODDIR/lib/$m.sh" ;;
+      ctl_conf) . "$MODDIR/lib/ctl/conf.sh" ;;
+      ctl_catalog) . "$MODDIR/lib/ctl/catalog.sh" ;;
+      ctl_status) . "$MODDIR/lib/ctl/status.sh" ;;
+      ctl_lint) . "$MODDIR/lib/ctl/lint.sh" ;;
+      ctl_logs) . "$MODDIR/lib/ctl/logs.sh" ;;
+      ctl_probe) . "$MODDIR/lib/ctl/probe.sh" ;;
+      ctl_smart) . "$MODDIR/lib/ctl/smart.sh" ;;
+      ctl_bench) . "$MODDIR/lib/ctl/bench.sh" ;;
+    esac
+  done
+}
+
+_ctl_load_conf() {
+  local cmd="$1"
+  case "$cmd" in
+    json-status|is-running|get-conf|get-strategy|get-list|get-list-chunk|list-line-count|get-logs|list-apps|probe-cancel|upload|changelog|clear-logs)
+      load_conf_fast >/dev/null 2>&1 ;;
+    *)
+      load_conf >/dev/null 2>&1 ;;
+  esac
+}
+_ctl_load_conf "$1"
 SERVICE="$MODDIR/service.sh"
 
-# Strategy directories created by lib/common.sh (STRATEGIES_DIR, USER_STRATEGIES_DIR),
+# Strategy directories created by lib/core.sh (STRATEGIES_DIR, USER_STRATEGIES_DIR),
 # state synced via load_conf/sync_lists_and_blobs. Keep only imports/ here.
 [ -d "$IMPORTS_DIR" ] || mkdir -p "$IMPORTS_DIR" 2>/dev/null
-
-. "$MODDIR/lib/ctl/core.sh"
-. "$MODDIR/lib/ctl/conf.sh"
-. "$MODDIR/lib/ctl/catalog.sh"
-. "$MODDIR/lib/ctl/status.sh"
-. "$MODDIR/lib/ctl/lint.sh"
-. "$MODDIR/lib/ctl/logs.sh"
-. "$MODDIR/lib/ctl/probe.sh"
-. "$MODDIR/lib/ctl/smart.sh"
-. "$MODDIR/lib/ctl/bench.sh"
 
 ua=$(user_action "$@")
 if [ -n "$ua" ]; then
@@ -29,21 +53,21 @@ if [ -n "$ua" ]; then
 fi
 
 case "$1" in
-  status) cmd_status ;;
-  json-status) cmd_json_status ;;
+  status) ctl_need net fw ctl_status; cmd_status ;;
+  json-status) ctl_need net ctl_status; cmd_json_status ;;
   is-running) is_running ;;
   start|stop|restart|reload) sh "$SERVICE" "$1" ;;
   rollback) sh "$SERVICE" rollback ;;
-  list-catalogs) cmd_list_catalogs ;;
-  get-catalog) cmd_get_catalog "$2" ;;
-  catalog-apply-module) cmd_catalog_apply_module "$2" "$3" ;;
-  list-replaced-strategies) cmd_list_replaced_strategies ;;
-  restore-replaced-strategy) cmd_restore_replaced_strategy "$2" ;;
-  tcp16-status) cmd_tcp16_status ;;
-  googlevideo-discovery) cmd_googlevideo_discovery "$2" ;;
-  tg-affinity) cmd_tg_affinity ;;
-  stealth) cmd_stealth ;;
-  doctor) cmd_doctor ;;
+  list-catalogs) ctl_need ctl_catalog; cmd_list_catalogs ;;
+  get-catalog) ctl_need ctl_catalog; cmd_get_catalog "$2" ;;
+  catalog-apply-module) ctl_need ctl_catalog; cmd_catalog_apply_module "$2" "$3" ;;
+  list-replaced-strategies) ctl_need ctl_catalog; cmd_list_replaced_strategies ;;
+  restore-replaced-strategy) ctl_need ctl_catalog; cmd_restore_replaced_strategy "$2" ;;
+  tcp16-status) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_tcp16_status ;;
+  googlevideo-discovery) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_googlevideo_discovery "$2" ;;
+  tg-affinity) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_tg_affinity ;;
+  stealth) ctl_need system; cmd_stealth ;;
+  doctor) ctl_need net fw bench system ctl_conf ctl_lint; cmd_doctor ;;
 
   check|dry-run)
     target="${2:-$CONFFILE}"
@@ -73,21 +97,24 @@ case "$1" in
     else echo "Конфиг отклонён: $err" >&2; rm -f "$t"; trap - EXIT INT TERM; exit 1; fi ;;
   # Reset to strategy template rather than default config
   reset-conf)
+    ctl_need fw net probe ctl_probe ctl_conf
     cur=$(get_current_strategy)
     if [ "$cur" != "default" ] && ! strategy_file "$cur" >/dev/null; then cur=default; fi
     set_strategy "$cur" >/dev/null && echo OK ;;
-  conf-modified) conf_modified ;;
+  conf-modified) ctl_need ctl_conf; conf_modified ;;
 
-  list-strategies) list_strategies ;;
+  list-strategies) ctl_need ctl_conf; list_strategies ;;
   get-strategy) get_current_strategy ;;
-  set-strategy) set_strategy "$2" "$3" ;;
+  set-strategy) ctl_need fw net probe ctl_probe ctl_conf; set_strategy "$2" "$3" ;;
   strategy-get-b64)
+    ctl_need ctl_conf
     case "$2" in default) f="$MODDIR/defaults/nfqws2.conf" ;; *) f=$(strategy_file "$2") ;; esac
     [ -n "$f" ] && [ -f "$f" ] || { echo "Стратегия не найдена" >&2; exit 1; }
     # Normalize legacy Keenetic import to builtin strategy format
     case "$2" in imp:*) normalize_import "$f" ;; *) cat "$f" ;; esac \
       | b64e ;;
   strategy-save-b64)
+    ctl_need ctl_conf
     n="$2"; t="$STATE_DIR/strat_save.$$.tmp"; test_conf="$STATE_DIR/strat_test.$$.tmp"
     case "$n" in default|'') echo "Стандартную стратегию редактируйте во вкладке «Конфиг»" >&2; exit 1 ;; esac
     strategy_name_ok "${n#imp:}" || { echo "Некорректное имя" >&2; exit 1; }
@@ -130,6 +157,7 @@ case "$1" in
     rm -f "$USER_STRATEGIES_DIR/$2.conf"; echo OK ;;
 
   import-add-b64)
+    ctl_need fw net probe ctl_probe ctl_conf
     t="$STATE_DIR/imp.$$.in"
     trap 'rm -f "$t" "$t.n"' EXIT
     trap 'trap - EXIT; rm -f "$t" "$t.n"; exit 130' INT TERM
@@ -146,6 +174,7 @@ case "$1" in
     [ -f "$f" ] || { echo "Импорт не найден" >&2; exit 1; }
     render_import_merged "$f" | b64e ;;
   delete-import)
+    ctl_need fw net probe ctl_probe ctl_conf
     strategy_name_ok "$2" || { echo "Некорректное имя" >&2; exit 1; }
     rm -f "$IMPORTS_DIR/$2.conf"
     # Active deleted import falls back cleanly to standard baseline
@@ -167,10 +196,10 @@ case "$1" in
     fi
     echo "$newname" ;;
 
-  get-list) f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
+  get-list) ctl_need ctl_conf; f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
     [ -f "$f" ] || cp -f "$MODDIR/defaults/lists/${f##*/}" "$f" 2>/dev/null || cp -f "$MODDIR/lists/${f##*/}" "$f" 2>/dev/null
     if [ -f "$f" ]; then cat "$f"; fi ;;
-  save-list-b64) f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
+  save-list-b64) ctl_need fw ctl_conf; f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
     # Decode base64 first so decode failure is never masked by `tr` returning 0
     trap 'rm -f "$f.raw.$$" "$f.tmp.$$"' EXIT
     trap 'trap - EXIT; rm -f "$f.raw.$$" "$f.tmp.$$"; exit 130' INT TERM
@@ -182,6 +211,7 @@ case "$1" in
     fi
     _finalize_list_save "$2" "$f"; exit $? ;;
   save-list-chunk-b64)
+    ctl_need fw ctl_conf
     f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
     chunk_idx="$3"
     total_chunks="$4"
@@ -242,6 +272,7 @@ case "$1" in
       echo "CHUNK $chunk_idx/$total_chunks OK"
     fi ;;
   get-list-chunk)
+    ctl_need ctl_conf
     f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
     [ -f "$f" ] || cp -f "$MODDIR/defaults/lists/${f##*/}" "$f" 2>/dev/null || cp -f "$MODDIR/lists/${f##*/}" "$f" 2>/dev/null
     if [ -f "$f" ]; then
@@ -254,10 +285,12 @@ case "$1" in
       tail -n "+$offset" "$f" 2>/dev/null | head -n "$limit"
     fi ;;
   list-line-count)
+    ctl_need ctl_conf
     f=$(list_file "$2") || { echo 0; exit 1; }
     list_line_count "$f" ;;
-  list-update) cmd_list_update "$2" ;;
+  list-update) ctl_need net fw probe ctl_probe ctl_conf; cmd_list_update "$2" ;;
   add-domain)
+    ctl_need ctl_conf
     shift
     [ $# -eq 0 ] && { echo "Некорректный домен" >&2; exit 1; }
     ul="$LISTS_DIR/user.list"
@@ -265,11 +298,22 @@ case "$1" in
     ensure_eol "$ul"
     added_list=""
     for raw_d; do
+      neg_p=""
+      case "$raw_d" in
+        !*) neg_p="!"; raw_d="${raw_d#!}" ;;
+      esac
       d=$(printf '%s' "$raw_d" | tr 'A-Z' 'a-z' | sed 's#^[a-z]*://##; s#/.*##; s/^www\.//')
       case "$d" in ''|*[!a-z0-9.-]*)
         if [ $# -eq 1 ]; then echo "Некорректный домен" >&2; exit 1; fi
         continue ;;
       esac
+      case "$d" in
+        *.*) ;;
+        *)
+          if [ $# -eq 1 ]; then echo "Некорректный домен" >&2; exit 1; fi
+          continue ;;
+      esac
+      d="${neg_p}${d}"
       if ! grep -Fxq "$d" "$ul" 2>/dev/null; then
         printf '%s\n' "$d" >> "$ul" || { echo "Не удалось записать ${ul##*/}" >&2; exit 1; }
       fi
@@ -282,6 +326,7 @@ case "$1" in
     reload_after_change
     echo "Добавлено: $added_list" ;;
   clear-auto)
+    ctl_need ctl_conf
     : > "$LISTS_DIR/auto.list" || { echo "Не удалось очистить auto.list" >&2; exit 1; }
     rm -f "$LIST_COUNTS_CACHE" 2>/dev/null
     reload_after_change; echo OK ;;
@@ -294,9 +339,11 @@ case "$1" in
       rm -f "$LISTS_PENDING_DIR/$f.list"
     done
     rm -f "$LIST_COUNTS_CACHE" 2>/dev/null
+    ctl_need ctl_conf
     reload_after_change; echo OK ;;
 
   set)
+    ctl_need fw net probe system ctl_probe ctl_conf
     case "$2" in
       BLOCK_QUIC|AUTOSTART|WATCHDOG|IPV6_ENABLED|NAT_FIX|LOG_LEVEL|WAKELOCK|HOME_WIFI|ENABLE_HOTSPOT|NET_STRATEGY|VPN_PAUSE|META_QUIC_REJECT|CALLS_BYPASS|TCP_MSS_CLAMP|WL_PAUSE|SMART_LEARN|CPU_AFFINITY|FILTER_TTL_ICMP) case "$3" in 0|1) ;; *) echo "Допустимо 0 или 1" >&2; exit 1 ;; esac ;;
       PKT_LIMIT_OUT|PKT_LIMIT_IN) case "$3" in [1-9]|1[0-5]) ;; *) echo "Допустимо 1..15" >&2; exit 1 ;; esac ;;
@@ -330,33 +377,34 @@ case "$1" in
     esac ;;
   set-mode)
     case "$2" in list|auto|all)
+      ctl_need net ctl_conf
       set_conf_param NFQWS_EXTRA_ARGS "\$MODE_$(printf '%s' "$2" | tr a-z A-Z)"
       echo OK
       is_running && update_description running
       need_restart_note ;;
       *) echo "list|auto|all" >&2; exit 1 ;; esac ;;
-  list-apps) cmd_list_apps "$2" ;;
-  get-logs) cmd_get_logs "$2" "$3" "$4" ;;
-  export-logs) cmd_export_logs "$2" ;;
-  wifi-ssid) current_ssid || exit 1 ;;
-  current-network) current_network_title 2>/dev/null || echo "unknown" ;;
-  list-net-strategies) list_net_strategies ;;
-  clear-net-strategies) clear_net_strategies; echo OK ;;
-  backup-create) cmd_backup_create "$2" "$3" ;;
-  backup-list) cmd_backup_list "$2" ;;
-  backup-restore) cmd_backup_restore "$2" ;;
-  backup-restore-b64) cmd_backup_restore_b64 "$2" ;;
-  net-info) cmd_net_info ;;
-  probe-dpi) cmd_probe_dpi "${2:-all}" "$3" "$4" ;;
-  probe-stability) cmd_probe_stability "$2" "$3" ;;
-  dpi-distance) cmd_dpi_distance ;;
-  tgws-update) cmd_tgws_update ;;
-  bench-strategies) shift; cmd_bench_strategies "$@" ;;
-  check-domain) cmd_check_domain "$2" ;;
-  lint) cmd_lint "$2" ;;
-  lint-lists) cmd_lint_lists ;;
-  domain-check) cmd_domain_check "$2" ;;
-  page-hosts) cmd_page_hosts "$2" ;;
+  list-apps) ctl_need ctl_conf; cmd_list_apps "$2" ;;
+  get-logs) ctl_need ctl_logs; cmd_get_logs "$2" "$3" "$4" ;;
+  export-logs) ctl_need net fw bench system ctl_conf ctl_lint ctl_logs; cmd_export_logs "$2" ;;
+  wifi-ssid) ctl_need net; current_ssid || exit 1 ;;
+  current-network) ctl_need net; current_network_title 2>/dev/null || echo "unknown" ;;
+  list-net-strategies) ctl_need net; list_net_strategies ;;
+  clear-net-strategies) ctl_need net; clear_net_strategies; echo OK ;;
+  backup-create) ctl_need net fw bench system ctl_conf ctl_lint ctl_logs; cmd_backup_create "$2" "$3" ;;
+  backup-list) ctl_need ctl_logs; cmd_backup_list "$2" ;;
+  backup-restore) ctl_need fw ctl_logs; cmd_backup_restore "$2" ;;
+  backup-restore-b64) ctl_need fw ctl_logs; cmd_backup_restore_b64 "$2" ;;
+  net-info) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_net_info ;;
+  probe-dpi) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_probe_dpi "${2:-all}" "$3" "$4" ;;
+  probe-stability) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_probe_stability "$2" "$3" ;;
+  dpi-distance) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_dpi_distance ;;
+  tgws-update) ctl_need net fw probe ctl_probe ctl_conf; cmd_tgws_update ;;
+  bench-strategies) ctl_need net fw bench probe system ctl_conf ctl_probe ctl_bench; shift; cmd_bench_strategies "$@" ;;
+  check-domain) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_check_domain "$2" ;;
+  lint) ctl_need net fw bench system ctl_conf ctl_lint; cmd_lint "$2" ;;
+  lint-lists) ctl_need ctl_conf; cmd_lint_lists ;;
+  domain-check) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_domain_check "$2" ;;
+  page-hosts) ctl_need net fw bench probe system ctl_conf ctl_bench ctl_probe; cmd_page_hosts "$2" ;;
   home-pause)
     rm -f "$HOME_OVERRIDE_FILE"
     sh "$SERVICE" home_check >/dev/null 2>&1
@@ -378,14 +426,14 @@ EOF
   share) cmd_share "$2" "$3" ;;
   share-saved) cmd_share_saved "$2" ;;
   changelog) cat "$MODDIR/changelog.md" 2>/dev/null || { echo "Нет changelog.md в модуле" >&2; exit 1; } ;;
-  smart-status) cmd_smart_status "$2" ;;
-  smart-reset) cmd_smart_reset "${2:-all}" ;;
-  smart-sites) cmd_smart_sites "$2" "$3" ;;
-  smart-export) cmd_smart_export "$2" "$3" "$4" ;;
-  smart-import-b64) cmd_smart_import_b64 "$2" ;;
-  smart-learn-once) cmd_smart_learn_once ;;
-  smart-bench) cmd_smart_bench "$2" "$3" ;;
-  smart-apply-variant) cmd_smart_apply_variant "$2" "$3" "$4" ;;
+  smart-status) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_status "$2" ;;
+  smart-reset) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_reset "${2:-all}" ;;
+  smart-sites) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_sites "$2" "$3" ;;
+  smart-export) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_export "$2" "$3" "$4" ;;
+  smart-import-b64) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_import_b64 "$2" ;;
+  smart-learn-once) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_learn_once ;;
+  smart-bench) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_bench "$2" "$3" ;;
+  smart-apply-variant) ctl_need net fw bench probe system ctl_conf ctl_lint ctl_logs ctl_probe ctl_bench ctl_smart; cmd_smart_apply_variant "$2" "$3" "$4" ;;
   smart-turbo)
     case "$2" in
       off|0) rm -f "$SMART_TURBO_FILE"; echo "Турбо-обучение выключено" ;;
@@ -399,7 +447,7 @@ EOF
         echo "Турбо-обучение включено на ${dur} сек" ;;
     esac ;;
   monet-system) cmd_monet_system ;;
-  probe-cancel) cmd_probe_cancel ;;
+  probe-cancel) ctl_need fw bench probe system ctl_probe; cmd_probe_cancel ;;
   clear-logs) : > "$SERVICE_LOG"; : > "$NFQWS_LOG"
     for f in "$LOG_DIR/nfqws2-debug.log" "$LOG_DIR/auto.log" "$LOG_DIR/smart.log"; do [ -f "$f" ] && : > "$f"; done
     log_msg "user action: $ua" >/dev/null; echo OK ;;

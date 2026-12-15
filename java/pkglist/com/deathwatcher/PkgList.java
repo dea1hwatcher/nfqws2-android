@@ -101,6 +101,13 @@ public class PkgList {
                 try {
                     getLaunchIntent = pm.getClass().getMethod("getLaunchIntentForPackage", String.class);
                 } catch (Throwable ignored) {}
+                Method getAppIcon = null;
+                if (user.id != 0) {
+                    try {
+                        getAppIcon = pm.getClass().getMethod("getApplicationIcon", String.class);
+                    } catch (Throwable ignored) {}
+                }
+                Method getActivityIcon = null;
 
                 for (Object ai : apps) {
                     if (ai == null) continue;
@@ -110,15 +117,19 @@ public class PkgList {
                         int flags = flagsField.getInt(ai);
                         boolean isSystem = (flags & 1) != 0; // FLAG_SYSTEM
                         boolean isUpdatedSystem = (flags & 128) != 0; // FLAG_UPDATED_SYSTEM_APP
-                        boolean hasLaunch = false;
-                        if (getLaunchIntent != null) {
-                            try {
-                                hasLaunch = getLaunchIntent.invoke(pm, pkg) != null;
-                            } catch (Throwable ignored) {}
-                        }
                         String lowerPkg = pkg.toLowerCase(Locale.ROOT);
                         String userPrefixedPkg = user.id + ":" + lowerPkg;
                         boolean isSelected = selectedPkgs.contains(lowerPkg) || selectedPkgs.contains(userPrefixedPkg);
+                        Object launchIntent = null;
+                        boolean launchChecked = false;
+                        boolean hasLaunch = false;
+                        if (isSystem && !isUpdatedSystem && !isSelected && getLaunchIntent != null) {
+                            launchChecked = true;
+                            try {
+                                launchIntent = getLaunchIntent.invoke(pm, pkg);
+                                hasLaunch = launchIntent != null;
+                            } catch (Throwable ignored) {}
+                        }
                         if (!isSystem || isUpdatedSystem || hasLaunch || isSelected) {
                             CharSequence cs = null;
                             try {
@@ -138,9 +149,8 @@ public class PkgList {
                                     } catch (Throwable ignored) {}
                                 }
                                 // 2. For work profile apps, try pm.getApplicationIcon(pkg) — high-level PM lookup
-                                if (drawable == null && user.id != 0) {
+                                if (drawable == null && getAppIcon != null) {
                                     try {
-                                        Method getAppIcon = pm.getClass().getMethod("getApplicationIcon", String.class);
                                         drawable = getAppIcon.invoke(pm, pkg);
                                     } catch (Throwable ignored) {}
                                 }
@@ -169,10 +179,15 @@ public class PkgList {
                                 // 5. If still null, try launcher activity icon
                                 if (drawable == null && getLaunchIntent != null) {
                                     try {
-                                        Object intent = getLaunchIntent.invoke(pm, pkg);
-                                        if (intent != null) {
-                                            Method getActivityIcon = pm.getClass().getMethod("getActivityIcon", intent.getClass());
-                                            drawable = getActivityIcon.invoke(pm, intent);
+                                        if (!launchChecked) {
+                                            launchChecked = true;
+                                            launchIntent = getLaunchIntent.invoke(pm, pkg);
+                                        }
+                                        if (launchIntent != null) {
+                                            if (getActivityIcon == null) {
+                                                getActivityIcon = pm.getClass().getMethod("getActivityIcon", launchIntent.getClass());
+                                            }
+                                            drawable = getActivityIcon.invoke(pm, launchIntent);
                                         }
                                     } catch (Throwable ignored) {}
                                 }
@@ -189,6 +204,8 @@ public class PkgList {
             }
         } catch (Throwable t) {
             System.err.println("PkgList error: " + t);
+        } finally {
+            recycleReusableGraphics();
         }
 
         Collections.sort(items);
@@ -446,8 +463,24 @@ public class PkgList {
     private static Constructor<?> gCanvasCtor = null;
     private static Method gDrawableSetBounds = null;
     private static Method gDrawableDraw = null;
+    private static Method gEraseColor = null;
     private static Method gEncodeToString = null;
     private static int gBase64NoWrap = 2;
+    private static Object gReuseBitmap = null;
+    private static Object gReuseCanvas = null;
+    private static ByteArrayOutputStream gReuseBaos = null;
+
+    private static synchronized void recycleReusableGraphics() {
+        if (gReuseBitmap != null && gRecycleBitmap != null) {
+            try { gRecycleBitmap.invoke(gReuseBitmap); } catch (Throwable ignored) {}
+        }
+        gReuseBitmap = null;
+        gReuseCanvas = null;
+        if (gReuseBaos != null) {
+            try { gReuseBaos.close(); } catch (Throwable ignored) {}
+            gReuseBaos = null;
+        }
+    }
 
     private static synchronized boolean initGraphicsReflect() {
         if (gInitDone) return gInitOk;
@@ -470,6 +503,16 @@ public class PkgList {
             gCompressBitmap = bitmapCls.getMethod("compress", compressFormatCls, int.class, OutputStream.class);
             gEncodeToString = base64Cls.getMethod("encodeToString", byte[].class, int.class);
             gBase64NoWrap = base64Cls.getField("NO_WRAP").getInt(null);
+            try {
+                gEraseColor = bitmapCls.getMethod("eraseColor", int.class);
+                Object bmp = gCreateBitmap.invoke(null, 48, 48, gArgb8888);
+                Object cvs = gCanvasCtor.newInstance(bmp);
+                gReuseBitmap = bmp;
+                gReuseCanvas = cvs;
+                gReuseBaos = new ByteArrayOutputStream(2048);
+            } catch (Throwable ignored) {
+                recycleReusableGraphics();
+            }
             gInitOk = true;
         } catch (Throwable ignored) {
             gInitOk = false;
@@ -479,25 +522,32 @@ public class PkgList {
 
     private static String drawableToBase64Png(Object drawable) {
         if (!initGraphicsReflect()) return "";
-        Object bitmap = null;
         try {
             int size = 48;
-            bitmap = gCreateBitmap.invoke(null, size, size, gArgb8888);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
             byte[] bytes;
-            try {
-                Object canvas = gCanvasCtor.newInstance(bitmap);
+            if (gReuseBitmap != null && gReuseCanvas != null && gEraseColor != null && gReuseBaos != null) {
+                gEraseColor.invoke(gReuseBitmap, 0);
                 gDrawableSetBounds.invoke(drawable, 0, 0, size, size);
-                gDrawableDraw.invoke(drawable, canvas);
-                gCompressBitmap.invoke(bitmap, gPngFormat, 100, baos);
-                bytes = baos.toByteArray();
-            } finally {
-                // the bitmap is native memory: release it even when drawing or
-                // compression throws, and never leave the stream to the GC
-                if (bitmap != null) {
-                    try { gRecycleBitmap.invoke(bitmap); } catch (Throwable ignored) {}
+                gDrawableDraw.invoke(drawable, gReuseCanvas);
+                gReuseBaos.reset();
+                gCompressBitmap.invoke(gReuseBitmap, gPngFormat, 100, gReuseBaos);
+                bytes = gReuseBaos.toByteArray();
+            } else {
+                Object bitmap = null;
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try {
+                    bitmap = gCreateBitmap.invoke(null, size, size, gArgb8888);
+                    Object canvas = gCanvasCtor.newInstance(bitmap);
+                    gDrawableSetBounds.invoke(drawable, 0, 0, size, size);
+                    gDrawableDraw.invoke(drawable, canvas);
+                    gCompressBitmap.invoke(bitmap, gPngFormat, 100, baos);
+                    bytes = baos.toByteArray();
+                } finally {
+                    if (bitmap != null) {
+                        try { gRecycleBitmap.invoke(bitmap); } catch (Throwable ignored) {}
+                    }
+                    try { baos.close(); } catch (Throwable ignored) {}
                 }
-                try { baos.close(); } catch (Throwable ignored) {}
             }
             String b64 = (String) gEncodeToString.invoke(null, bytes, gBase64NoWrap);
             return "data:image/png;base64," + b64;

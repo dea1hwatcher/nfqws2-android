@@ -93,6 +93,12 @@ _cat_resolve_blob_file() { # <token> -> prints resolved filename under $BLOBS_DI
     quic_google3) cand="quic_initial_www_google_com_3.bin" ;;
     quic_rutube) cand="quic_initial_rutube_ru.bin" ;;
     tls_max|tls_max_ru) cand="tls_clienthello_max_ru.bin" ;;
+    tls_web_max|web_max_ru) cand="tls_clienthello_web_max_ru.bin" ;;
+    tls_alfabank) cand="tls_clienthello_alfabank_ru.bin" ;;
+    tls_hcaptcha) cand="tls_clienthello_hcaptcha_com.bin" ;;
+    tls_deepseek) cand="tls_clienthello_chat_deepseek_com.bin" ;;
+    http_ovh|ovhcloud) cand="fake_http_ovhcloud.bin" ;;
+    http_iana) cand="http_iana_org.bin" ;;
     tls_sferum) cand="tls_clienthello_www_sferum_ru.bin" ;;
     tls_4pda) cand="tls_clienthello_4pda_to.bin" ;;
     tls_sochi) cand="tls_clienthello_sochi_park.bin" ;;
@@ -355,8 +361,6 @@ cmd_restore_replaced_strategy() {
     echo "Ошибка валидации архивного пресета: $err" >&2
     return 1
   fi
-  archive_replaced_preset "$CONFFILE"
-  save_working_snapshot "$CONFFILE" 2>/dev/null || true
   archive_replaced_preset "$CONFFILE"
   save_working_snapshot "$CONFFILE" 2>/dev/null || true
   cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null

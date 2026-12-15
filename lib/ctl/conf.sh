@@ -222,8 +222,8 @@ apps_json_has_items() { # <json>
 
 cmd_list_apps() {
   local cache="$STATE_DIR/apps_cache.json"
-  local refresh=0
-  case "${1:-}" in refresh|--refresh|-f) refresh=1 ;; esac
+  local refresh=0 check_only=0
+  case "${1:-}" in refresh|--refresh|-f) refresh=1 ;; check|--check) check_only=1 ;; esac
   [ -f "$cache" ] || refresh=1
   # schema version: a cache written before multi-user support has no profile
   # fields, so it must be rebuilt once after an update
@@ -238,10 +238,23 @@ cmd_list_apps() {
         break
       fi
     done
+    if [ "$check_only" = "1" ]; then
+      if [ "$refresh" = "0" ]; then
+        local sig
+        sig=$(stat -c '%Y|%s' "$cache" 2>/dev/null)
+        printf 'valid:%s\n' "${sig:-1}"
+      else
+        printf 'stale\n'
+      fi
+      return 0
+    fi
     if [ "$refresh" = "0" ]; then
       cat "$cache"
       return 0
     fi
+  elif [ "$check_only" = "1" ]; then
+    printf 'stale\n'
+    return 0
   fi
 
   local target="$MODDIR/bin/pkglist.jar"
@@ -308,26 +321,30 @@ cmd_list_apps() {
         }
       }')
     [ -n "$users_tsv" ] || users_tsv="$(printf '0\tfalse\tЛичный')"
-    printf '[\n'
-    printf '%s\n' "$users_tsv" | {
-      while IFS="$(printf '\t')" read -r u is_work u_name; do
-        [ -n "$u" ] || continue
-        pkgs=$("$PM" list packages -3 --user "$u" 2>/dev/null | sed 's/^package://' | sort)
-        if [ -z "$pkgs" ] && [ "$u" = "0" ]; then
-          pkgs=$("$PM" list packages -3 2>/dev/null | sed 's/^package://' | sort)
-        fi
-        for p in $pkgs; do
-          [ -n "$p" ] || continue
-          esc_p=$(json_str "$p")
-          esc_un=$(json_str "$u_name")
-          if [ "$n" -gt 0 ]; then printf ',\n'; fi
-          printf '  {"pkg":"%s","name":"%s","icon":"","system":false,"userId":%s,"userName":"%s","isWork":%s}' \
-            "$esc_p" "$esc_p" "$u" "$esc_un" "$is_work"
-          n=$((n + 1))
-        done
-      done
-    }
-    printf '\n]\n'
+    local raw_rows
+    raw_rows=$(printf '%s\n' "$users_tsv" | while IFS="$(printf '\t')" read -r u is_work u_name; do
+      [ -n "$u" ] || continue
+      pkgs=$("$PM" list packages -3 --user "$u" 2>/dev/null | sed 's/^package://' | sort)
+      if [ -z "$pkgs" ] && [ "$u" = "0" ]; then
+        pkgs=$("$PM" list packages -3 2>/dev/null | sed 's/^package://' | sort)
+      fi
+      [ -n "$pkgs" ] || continue
+      printf '%s\n' "$pkgs" | awk -v u="$u" -v wk="$is_work" -v un="$u_name" 'NF { print $0 "\t" u "\t" wk "\t" un }'
+    done)
+    if [ -n "$raw_rows" ]; then
+      printf '%s\n' "$raw_rows" | awk -F'\t' '
+        function jclean(s) { gsub(/["\\[:cntrl:]]/, "", s); return s }
+        BEGIN { print "[" }
+        NF >= 4 {
+          p = jclean($1); u = $2; wk = $3; un = jclean($4)
+          if (n > 0) printf ",\n"
+          printf "  {\"pkg\":\"%s\",\"name\":\"%s\",\"icon\":\"\",\"system\":false,\"userId\":%s,\"userName\":\"%s\",\"isWork\":%s}", p, p, u, un, wk
+          n++
+        }
+        END { print "\n]" }'
+    else
+      printf '[\n\n]\n'
+    fi
   else
     printf '[]\n'
   fi
@@ -454,6 +471,15 @@ lint_lists() { # prints <severity>\t<list>\t<message>; returns the error count
         sub(/\r$/, "", line)
         gsub(/^[ \t]+|[ \t]+$/, "", line)
         if (line == "" || line ~ /^#/) next
+        neg = 0
+        if (line ~ /^!/) {
+          if (list == "user") {
+            neg = 1
+            sub(/^!/, "", line)
+          } else {
+            err("«" line "»: префикс «!» поддерживается только в user.list"); next
+          }
+        }
         if (line ~ /\*/) { err("«" line "»: «*» nfqws2 не поддерживает — поддомены учитываются сами"); next }
         if (!allowpath) {
           if (line ~ /^[a-z]+:\/\// || line ~ /\//) { err("«" line "»: нужно только имя сайта, без схемы и пути"); next }
@@ -462,13 +488,18 @@ lint_lists() { # prints <severity>\t<list>\t<message>; returns the error count
           sub(/\/.*$/, "", line)
         }
         low = tolower(line)
-        if (low ~ /[^a-z0-9._-]/) { err("«" line "»: недопустимые символы в имени"); next }
-        if (!(low ~ /\./)) { err("«" line "»: нет точки — это не домен"); next }
-        if (low in seen) { warn("«" line "»: дубликат"); next }
-        # probe targets may legitimately include both a site and its subdomain,
-        # so redundancy is only judged for the bypass lists
-        if (!allowpath && covered(low)) { warn("«" line "»: уже покрыт записью родительского домена"); next }
-        seen[low] = 1
+        if (low ~ /[^a-z0-9._-]/) { err("«" (neg ? "!" : "") line "»: недопустимые символы в имени"); next }
+        if (!(low ~ /\./)) { err("«" (neg ? "!" : "") line "»: нет точки — это не домен"); next }
+        if (neg) {
+          if (low in seen_neg) { warn("«!" line "»: дубликат"); next }
+          if (low in seen) { warn("«!" line "»: есть и как «!" low "», и как «" low "» в " list ".list") }
+          seen_neg[low] = 1
+        } else {
+          if (low in seen) { warn("«" line "»: дубликат"); next }
+          if (low in seen_neg) { warn("«" line "»: есть и как «" low "», и как «!" low "» в " list ".list") }
+          if (!allowpath && covered(low)) { warn("«" line "»: уже покрыт записью родительского домена"); next }
+          seen[low] = 1
+        }
       }' "$f")
     if [ -n "$payload" ]; then out="$out$payload
 "; fi
