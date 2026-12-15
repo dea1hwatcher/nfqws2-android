@@ -436,6 +436,22 @@ bad_pfilter=$(grep -hnE -- '--filter-(tcp|udp)=([^ "\t]*,,|,|[^ "\t]*,(["'\'' \t
   "$REPO_DIR"/defaults/*.conf "$REPO_DIR"/strategies/*.conf "$REPO_DIR"/strategy-catalogs/*.list 2>/dev/null || true)
 assert_eq "" "$bad_pfilter" "configs and catalogs contain no malformed empty or trailing-comma port filters"
 
+bad_synack_wsize=$(awk '
+  FNR == 1 || /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/ { pl = "all" }
+  /^[[:space:]]*#/ { next }
+  {
+    for (i = 1; i <= NF; i++) {
+      t = $i; gsub(/["\\'\'']/, "", t)
+      if (i == 1) sub(/^[A-Za-z_][A-Za-z0-9_]*=/, "", t)
+      if (t == "--new") { pl = "all" }
+      else if (t ~ /^--payload=/) { pl = substr(t, 11) }
+      else if (t ~ /^--lua-desync=(synack|wsize)(:|$)/) {
+        if (pl !~ /(^|,)(all|empty)(,|$)/) print FILENAME ":" FNR ":" t " under --payload=" pl
+      }
+    }
+  }' "$REPO_DIR"/defaults/*.conf "$REPO_DIR"/strategies/*.conf 2>/dev/null || true)
+assert_eq "" "$bad_synack_wsize" "synack and wsize only appear under empty or all payload filters"
+
 # ── installer ─────────────────────────────────────────────────────────────────
 section "installer covers the shipped binaries"
 
@@ -550,17 +566,17 @@ for proj in zapret2 ext nfqws-menu flowseal zapret2-next zapret-manager tachyon 
   assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
 done
 for sha in \
-  ffb3054f194e5d903df4e8e0ff9decc52272fb82 \
-  dbb5c3cc20456dd6a7027ee3f3fa16861332729f \
+  dc74b77202299d650faa49aeb01d49e475b4b9d1 \
+  893d36c00f52454c5081ec28edee83ea2467963d \
   71c60a9db0858e2f37f1667f08b2bbac9ed7e752 \
   08d415d4ba1aaa57d139b20f0977a2f452ef706d \
-  4c6cbb11f42c7fc013b5ee12f617bb1b7b2857b7 \
+  8e5b93a41591714554b8067579e619ab9c2e6c5d \
   9cc73da2df2ae58cd9be3dc0f84fe32e439436e4 \
-  cbad88911e88a961d4dc7f28c8989e21c9027b99; do
+  eaa176755e6f8d444711a0b76d4dd4a7abbfd919; do
   assert_contains "$(cat "$UPSTREAMS")" "\"ref\": \"$sha\"" "upstreams.json records synced ref $sha"
 done
 assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
-  "ffb3054f194e5d903df4e8e0ff9decc52272fb82" \
+  "dc74b77202299d650faa49aeb01d49e475b4b9d1" \
   "build-android-binaries pins updated zapret2 SHA"
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
@@ -610,5 +626,50 @@ if [ -z "$_substr_hits" ]; then
 else
   _fail "non-POSIX substring expansion breaks dash -- $_substr_hits"
 fi
+
+section "vt_soft_crck_v6 strategy invariants"
+VT_CONF="$REPO_DIR/strategies/vt_soft_crck_v6.conf"
+assert_file "$VT_CONF" "vt_soft_crck_v6 strategy config exists"
+assert_contains "$(cat "$VT_CONF")" "tcp_ts=-10000" "vt_soft_crck_v6 uses soft tcp_ts=-10000"
+assert_not_contains "$(grep -v '^[[:space:]]*#' "$VT_CONF")" "tcp_ts_up" "vt_soft_crck_v6 omits aggressive tcp_ts_up"
+assert_contains "$(cat "$VT_CONF")" "zero_256.bin" "vt_soft_crck_v6 uses zero fake blob for video profile"
+assert_contains "$(cat "$REPO_DIR/strategies/meta.tsv")" "vt_soft_crck_v6	JagKubarev	JagKubarev/vpn-tethering-ultra" "meta.tsv attributes vt_soft_crck_v6"
+
+section "13-repo audit: syndata google video exclusions, google.list hygiene, soft_web & lists"
+for sc in alt5 syndata; do
+  sc_txt=$(cat "$REPO_DIR/strategies/$sc.conf")
+  assert_contains "$sc_txt" "--ipset-exclude-ip=74.125.0.0/16,173.194.0.0/16" "$sc excludes Google Video subnets from main syndata profile"
+  assert_contains "$sc_txt" "--hostlist-exclude-domains=googlevideo.com" "$sc excludes googlevideo domains from main syndata profile"
+done
+alt5_google=$(awk '/--hostlist=\$LISTS_DIR\/google\.list/,/NFQWS_USER|IPV6_ENABLED/' "$REPO_DIR/strategies/alt5.conf")
+assert_not_contains "$alt5_google" "syndata" "alt5 google.list profile no longer runs syndata"
+assert_not_contains "$(cat "$REPO_DIR/lists/google.list")" "discordapp" "lists/google.list does not contain Discord CDN hosts (BH-010)"
+assert_file "$REPO_DIR/strategies/soft_web.conf" "soft_web lightweight strategy exists"
+assert_contains "$(cat "$REPO_DIR/strategies/soft_web.conf")" "tls_clienthello_www_sferum_ru.bin" "soft_web uses tls_clienthello_www_sferum_ru fake"
+assert_contains "$(cat "$REPO_DIR/strategies/soft_web.conf")" "repeats=4" "soft_web lowers QUIC/TLS repeats to 4"
+assert_contains "$(cat "$REPO_DIR/strategies/meta.tsv")" "soft_web	chepi228	chepi228/zapret-rust" "meta.tsv attributes soft_web"
+assert_contains "$(cat "$REPO_DIR/lists/geoblock.list")" "mistral.ai" "geoblock.list includes mistral.ai"
+assert_contains "$(cat "$REPO_DIR/lists/geoblock.list")" "serif.com" "geoblock.list includes Affinity/Serif domain"
+assert_contains "$(cat "$REPO_DIR/lists/user.list")" "canva-static.com" "user.list includes full Canva domains"
+
+section "4-target audit: verified blobs, max_ru SNI fix & community fakemultisplit Lua"
+for nb in tls_clienthello_web_max_ru.bin tls_clienthello_alfabank_ru.bin tls_clienthello_hcaptcha_com.bin \
+          tls_clienthello_rutracker_org_kyber.bin tls_clienthello_2gis_ru.bin tls_clienthello_chat_wb_ru.bin \
+          tls_clienthello_storage_yandexcloud_net.bin fake_http_ovhcloud.bin tls_clienthello_chat_deepseek_com.bin \
+          tls_clienthello_vk_com_kyber.bin tls_clienthello_sberbank_ru_v2.bin http_iana_org.bin \
+          dtls_clienthello_w3_org.bin syn_packet.bin; do
+  assert_file "$REPO_DIR/blobs/$nb" "new verified blob $nb exists in blobs/"
+done
+for nl in fakemultisplit.lua fakemultidisorder.lua; do
+  assert_file "$REPO_DIR/lua/$nl" "community Lua module $nl exists in lua/"
+done
+assert_contains "$(cat "$REPO_DIR/lua/fakemultisplit.lua")" "function fakemultisplit(" "fakemultisplit defines entrypoint"
+assert_contains "$(cat "$REPO_DIR/lua/fakemultidisorder.lua")" "function fakemultidisorder(" "fakemultidisorder defines entrypoint"
+for fc in vt_soft_crck_v6 z2r_rocket tr_turk_telekom MartinBacker rostelecom z_attacker; do
+  assert_not_contains "$(cat "$REPO_DIR/strategies/$fc.conf")" "tls_clienthello_max_ru.bin" "$fc no longer sends www.onetrust.com (max_ru)"
+  assert_contains "$(cat "$REPO_DIR/strategies/$fc.conf")" "tls_clienthello_web_max_ru.bin" "$fc uses genuine tls_clienthello_web_max_ru.bin"
+done
+assert_contains "$(grep -A2 -- '--payload=http_req' "$REPO_DIR/strategies/vt_soft_crck_v6.conf")" "http_iana" "vt_soft_crck_v6 uses HTTP blob for http_req payload"
+assert_contains "$(grep -A2 -- '--payload=http_req' "$REPO_DIR/strategies/tr_turk_telekom.conf")" "http_iana" "tr_turk_telekom uses HTTP blob for http_req payload"
 
 harness_finish

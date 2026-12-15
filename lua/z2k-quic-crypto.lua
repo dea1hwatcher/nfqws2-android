@@ -70,6 +70,11 @@ function z2k_hkdf_expand_label(prk, label, context, out_len)
 	return string.sub(table.concat(out), 1, out_len)
 end
 
+local INITIAL_KEY_CACHE = {}
+local INITIAL_KEY_RING = {}
+local INITIAL_KEY_IDX = 0
+local INITIAL_KEY_MAX = 32
+
 function z2k_quic_derive_initial_keys(version, dcid)
 	local salt, klabel, ilabel, hlabel
 	if version == QUIC_V1 then
@@ -87,6 +92,10 @@ function z2k_quic_derive_initial_keys(version, dcid)
 	end
 	if type(dcid) ~= "string" or #dcid > 20 then return nil end
 
+	local ckey = tostring(version) .. "|" .. dcid
+	local cached = INITIAL_KEY_CACHE[ckey]
+	if cached then return cached end
+
 	local initial_secret = z2k_hmac_sha256(salt, dcid)
 	if not initial_secret then return nil end
 	local client_secret = z2k_hkdf_expand_label(initial_secret, "client in", "", 32)
@@ -97,13 +106,19 @@ function z2k_quic_derive_initial_keys(version, dcid)
 	local hp = z2k_hkdf_expand_label(client_secret, hlabel, "", 16)
 	if not (key and iv and hp) then return nil end
 
-	return {
+	local res = {
 		initial_secret = initial_secret,
 		client_secret = client_secret,
 		key = key,
 		iv = iv,
 		hp = hp
 	}
+	INITIAL_KEY_IDX = (INITIAL_KEY_IDX % INITIAL_KEY_MAX) + 1
+	local evict = INITIAL_KEY_RING[INITIAL_KEY_IDX]
+	if evict then INITIAL_KEY_CACHE[evict] = nil end
+	INITIAL_KEY_RING[INITIAL_KEY_IDX] = ckey
+	INITIAL_KEY_CACHE[ckey] = res
+	return res
 end
 
 local function quic_nonce(iv, pn)

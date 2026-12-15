@@ -1161,6 +1161,20 @@ do
 	local dbn = 0
 	for _ in pairs(SMART.db) do dbn = dbn + 1 end
 	check(dbn == 3000, "SMART.db is capped at MAX_HOSTS (3000) even when offline/non-dirty (actual: " .. dbn .. ")")
+
+	-- slot_inst + slot_base_k caches survive fresh per-packet plan tables and index traversal consumes plan cleanly
+	local cb = conn("cache_base.example")
+	local bp = { slot = "cslot", base = "1,4", pass = 4 }
+	packet(cb, bp)
+	local ref_isbase = SMART.isbase["cslot"]
+	packet(conn("cache_base2.example"), bp)
+	check(SMART.slot_inst["cslot"] == "smart_cslot" and SMART.isbase["cslot"] == ref_isbase,
+		"SMART.slot_inst preserves base_set table across distinct per-packet plan tables")
+	local d_idx = { target = {}, track = cb, outgoing = true, l7payload = "tls_client_hello",
+		dis = { tcp = { th_flags = 0, th_sport = cb.port, th_dport = 443 }, payload = string.rep("x", 100) },
+		arg = { slot = "cslot", home = HOME, pass = "4" }, func_instance = "smart_cslot", plan = plan() }
+	smart(nil, d_idx)
+	check(d_idx.plan ~= nil and #d_idx.plan == 0, "index-based traversal leaves empty non-nil desync.plan table")
 end
 
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")

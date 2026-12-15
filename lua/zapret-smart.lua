@@ -92,7 +92,7 @@ SMART = SMART or {
 	lastok = 0, lastconn = 0, failhosts = {}, suspect_since = nil, watching = false,
 	slow_recent = {},
 	layout = {}, mut = {}, mutnext = {}, mutt = {}, allow = {}, nallow = {}, basesets = {}, isbase = {}, pri = {},
-	slot_plan = {}, slot_nall = {}, slot_base_k = {}, slot_ext = {},
+	slot_plan = {}, slot_inst = {}, slot_plen = {}, slot_nall = {}, slot_base_k = {}, slot_ext = {},
 	proc = { "/proc/net/tcp", "/proc/net/tcp6" }
 }
 local SM = SMART
@@ -433,12 +433,6 @@ local function ch_parse(s)
 	end
 	return ch
 end
-local function mut_used(slot, id)
-	for key, r in pairs(SM.db) do
-		if r.cur == id and key:sub(1, #slot + 1) == slot .. "|" then return true end
-	end
-	return false
-end
 local function mut_drop(slot, id)
 	local base = SM.mut[slot][id].base
 	SM.mut[slot][id] = nil
@@ -457,11 +451,17 @@ end
 local function mut_gc(slot, t, need_room)
 	local ms = SM.mut[slot]
 	if not ms then return end
+	local used = {}
+	local prefix = slot .. "|"
+	local plen = #prefix
+	for key, r in pairs(SM.db) do
+		if r.cur and key:sub(1, plen) == prefix then used[r.cur] = true end
+	end
 	local s = netstat(slot)
 	local worst, ws, n = nil, nil, 0
 	for id, m in pairs(ms) do
 		n = n + 1
-		if not mut_used(slot, id) then
+		if not used[id] then
 			if t - m.t > 3600 and (s.ok[id] or 0) < 1 then mut_drop(slot, id); n = n - 1
 			else
 				local sc = share(s.ok[id], s.err[id])
@@ -1419,12 +1419,17 @@ function smart(ctx, desync)
 	if host and desync.arg.key then host = desync.arg.key end
 	local bspec = desync.arg.base or ""
 	local ext = SM.pool_ext and true or false
+	local inst_k = desync.func_instance or "smart"
+	local plen = desync.plan and #desync.plan or 0
 	local nall = SM.slot_nall[slot]
-	if SM.slot_plan[slot] ~= desync.plan or not nall then
+	if SM.slot_inst[slot] ~= inst_k or SM.slot_plen[slot] ~= plen or not nall then
+		local prev_nall = nall
 		nall = count_strategies(desync)
+		SM.slot_inst[slot] = inst_k
+		SM.slot_plen[slot] = plen
 		SM.slot_plan[slot] = desync.plan
 		SM.slot_nall[slot] = nall
-		SM.slot_base_k[slot] = nil
+		if prev_nall ~= nall then SM.slot_base_k[slot] = nil end
 	end
 	local n = nall
 	if SM.slot_base_k[slot] ~= bspec or SM.slot_ext[slot] ~= ext then
@@ -1450,12 +1455,15 @@ function smart(ctx, desync)
 	end
 	if not host or n == 0 then
 		local verdict = VERDICT_PASS
-		while true do
-			local instance = plan_instance_pop(desync)
-			if not instance then break end
-			if not instance.arg.strategy or tonumber(instance.arg.strategy) == 1 then
-				verdict = plan_instance_execute(desync, verdict, instance)
+		local plan = desync.plan
+		if plan then
+			for i = 1, #plan do
+				local instance = plan[i]
+				if not instance.arg.strategy or tonumber(instance.arg.strategy) == 1 then
+					verdict = plan_instance_execute(desync, verdict, instance)
+				end
 			end
+			desync.plan = {}
 		end
 		return verdict
 	end
@@ -1685,44 +1693,47 @@ function smart(ctx, desync)
 		for _, c in ipairs(m.ch) do ov[c.i] = ov[c.i] or {}; ov[c.i][c.k] = c.val end
 	end
 	local verdict, idx = VERDICT_PASS, 0
-	while true do
-		local instance = plan_instance_pop(desync)
-		if not instance then break end
-		local s = tonumber(instance.arg.strategy)
-		local cloned = false
-		if s == base then
-			idx = idx + 1
-			local o = ov and ov[idx]
-			if o then
-				local copy = {}
-				for k, x in pairs(instance) do copy[k] = x end
-				copy.arg = {}
-				for k, x in pairs(instance.arg) do copy.arg[k] = x end
-				for k, x in pairs(o) do gene_set(copy.arg, k, x) end
-				-- своё имя: у экземпляра своя отсечка (cutoff)
-				copy.func_instance = instance.func_instance .. "~" .. v
-				instance = copy
-				cloned = true
-			end
-		end
-		if not s or s == base then
-			if tcp_nots and step_needs_ts(instance.arg) then
-				if not cloned then
+	local plan = desync.plan
+	if plan then
+		for i = 1, #plan do
+			local instance = plan[i]
+			local s = tonumber(instance.arg.strategy)
+			local cloned = false
+			if s == base then
+				idx = idx + 1
+				local o = ov and ov[idx]
+				if o then
 					local copy = {}
 					for k, x in pairs(instance) do copy[k] = x end
 					copy.arg = {}
 					for k, x in pairs(instance.arg) do copy.arg[k] = x end
+					for k, x in pairs(o) do gene_set(copy.arg, k, x) end
+					-- своё имя: у экземпляра своя отсечка (cutoff)
+					copy.func_instance = instance.func_instance .. "~" .. v
 					instance = copy
+					cloned = true
 				end
-				instance.arg.tcp_ts = nil
-				instance.arg.ip_autottl = "-2,3-20"
-				instance.arg.ip6_autottl = "-2,3-20"
-				instance.arg.ip_ttl = "4"
-				instance.arg.ip6_ttl = "4"
-				instance.func_instance = (instance.func_instance or "step") .. "~nots"
 			end
-			verdict = plan_instance_execute(desync, verdict, instance)
+			if not s or s == base then
+				if tcp_nots and step_needs_ts(instance.arg) then
+					if not cloned then
+						local copy = {}
+						for k, x in pairs(instance) do copy[k] = x end
+						copy.arg = {}
+						for k, x in pairs(instance.arg) do copy.arg[k] = x end
+						instance = copy
+					end
+					instance.arg.tcp_ts = nil
+					instance.arg.ip_autottl = "-2,3-20"
+					instance.arg.ip6_autottl = "-2,3-20"
+					instance.arg.ip_ttl = "4"
+					instance.arg.ip6_ttl = "4"
+					instance.func_instance = (instance.func_instance or "step") .. "~nots"
+				end
+				verdict = plan_instance_execute(desync, verdict, instance)
+			end
 		end
+		desync.plan = {}
 	end
 	return verdict
 end

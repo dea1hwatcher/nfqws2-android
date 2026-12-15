@@ -226,6 +226,9 @@ do
 	local keys_v2 = z2k_quic_derive_initial_keys(0x6b3343cf, dcid)
 	check(keys_v2 ~= nil and keys_v2.key ~= keys.key and keys_v2.hp ~= keys.hp,
 		"RFC 9369 QUIC v2 produces distinct Initial keys")
+	local keys_cached = z2k_quic_derive_initial_keys(0x00000001, dcid)
+	check(keys_cached == keys and keys_cached.key == keys.key and keys_cached.hp == keys.hp,
+		"z2k_quic_derive_initial_keys returns cached entry on repeat lookup")
 
 	-- If AES primitives are present (inside real nfqws2 binary) OR using round-trip stub, verify all 3 transform modes
 	local restore_aes
