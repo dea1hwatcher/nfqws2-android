@@ -424,7 +424,7 @@ _wl_fetch_url() { # <fetcher> <fetch_bin> <host> <outfile>
 WL_FOREIGN="github.com www.microsoft.com www.apple.com www.wikipedia.org www.cloudflare.com"
 WL_ALLOWED="ya.ru vk.com www.gosuslugi.ru mail.ru"
 wl_probe() {
-  local d="$STATE_DIR/wlprobe.$$" h f=0 w=0
+  local d="$STATE_DIR/wlprobe.$$" h f=0 w=0 missing=0
   local pt="" fetcher="" fetch_bin=""
   pt=$(probe_tool 2>/dev/null)
   case "$pt" in
@@ -462,12 +462,21 @@ wl_probe() {
   wait
   wl_pids=""
   
-  for h in "$d"/f.*; do awk '{ exit !($1 + 0 > 0) }' "$h" 2>/dev/null && f=$((f + 1)); done
-  for h in "$d"/w.*; do awk '{ exit !($1 + 0 > 0) }' "$h" 2>/dev/null && w=$((w + 1)); done
+  # curl writes zero for an unsuccessful handshake. No numeric sample means
+  # the tool itself failed and must not vote for or against a pause.
+  for h in "$d"/f.* "$d"/w.*; do
+    if awk 'NR == 1 && NF == 1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ { valid=1; positive=($1+0>0) }
+            END { if (!valid || NR != 1) exit 2; exit !positive }' "$h" 2>/dev/null; then
+      case "${h##*/}" in f.*) f=$((f + 1)) ;; w.*) w=$((w + 1)) ;; esac
+    elif [ "$?" = 2 ] && [ "$fetcher" = curl ]; then
+      missing=1
+    fi
+  done
   rm -rf "$d"
   trap - EXIT INT TERM
   
   if [ "$f" -ge 2 ]; then echo normal
+  elif [ "$missing" = 1 ]; then echo unknown
   elif [ "$f" = 0 ] && [ "$w" -ge 2 ]; then echo whitelist
   elif [ "$f" = 0 ] && [ "$w" = 0 ]; then echo offline
   else echo partial; fi

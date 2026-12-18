@@ -716,12 +716,24 @@ smartkill_exit() {
   [ "$(cat "$SK_PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$SK_PIDFILE"
   rm -f "$STATE_DIR/conf_seen.$$"
 }
+# A network switch may reach home_check before the next watcher tick.
+wl_pause_active() {
+  local stamp owner net
+  [ "$WL_PAUSE" = 1 ] || return 1
+  [ -s "$WL_FILE" ] || return 1
+  read -r stamp owner < "$WL_FILE"
+  case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$owner" ] || return 0  # Legacy timestamp-only marker
+  net=$(cat "$SMART_NET_FILE" 2>/dev/null)
+  [ -z "$net" ] || [ "$owner" = "$net" ]
+}
+
 # Mobile operator whitelist detection loop: pauses bypass while active
 wlwatch() {
   echo $$ > "$WL_PIDFILE"
   protect_process
   trap 'wlwatch_exit; exit 0' TERM INT HUP
-  local up next=0 pend=0 net last="" res slept=0
+  local up next=0 pend=0 net last="" res slept=0 stamp owner
   while :; do
     sleep 5
     conf_refresh
@@ -731,7 +743,21 @@ wlwatch() {
     if [ "$slept" = 1 ]; then slept=0; next=0; fi
     read -r up _ < /proc/uptime; up=${up%.*}
     net=$(cat "$SMART_NET_FILE" 2>/dev/null)
-    [ "$net" != "$last" ] && { last="$net"; next=0; pend=0; }
+    [ -n "$net" ] || { pend=0; next=0; continue; }
+    if [ "$net" != "$last" ]; then
+      if [ -f "$WL_FILE" ]; then
+        # Older markers contain only a timestamp. Bind them to the last
+        # observed network until the next successful measurement.
+        owner=""
+        read -r stamp owner < "$WL_FILE"
+        owner=${owner:-$last}
+        if [ -n "$owner" ] && [ "$owner" != "$net" ]; then
+          rm -f "$WL_FILE"
+          sh "$MODDIR/service.sh" home_check >/dev/null 2>&1
+        fi
+      fi
+      last="$net"; next=0; pend=0
+    fi
     [ "$up" -ge "$next" ] || continue
     # VPN tunnels the traffic elsewhere; Wi-Fi still needs the check (a phone
     # sharing mobile data brings the carrier whitelist onto the Wi-Fi network).
@@ -740,11 +766,16 @@ wlwatch() {
       pend=0; next=$((up + 60)); continue
     fi
     res=$(wl_probe)
+    if [ "$net" != "$(cat "$SMART_NET_FILE" 2>/dev/null)" ]; then
+      pend=0; next=0; continue
+    fi
     case "$res" in
       whitelist)
-        if [ -f "$WL_FILE" ]; then next=$((up + 120))
+        if [ -f "$WL_FILE" ]; then
+          next=$((up + 120))
         elif [ "$pend" -gt 0 ] && [ $((up - pend)) -ge 20 ]; then
-          date +%s > "$WL_FILE"; pend=0; next=$((up + 120))
+          printf '%s %s\n' "$(date +%s)" "$net" > "$WL_FILE"
+          pend=0; next=$((up + 120))
           sh "$MODDIR/service.sh" home_check >/dev/null 2>&1
         else
           [ "$pend" -gt 0 ] || pend=$up
@@ -1121,7 +1152,7 @@ home_check() {
   local want=""
   [ "$HOME_WIFI" = "1" ] && ssid=$(current_ssid)
   [ "$VPN_PAUSE" = "1" ] && vpn_active && vpn=1
-  [ "$WL_PAUSE" = "1" ] && [ -f "$WL_FILE" ] && wl=1
+  wl_pause_active && wl=1
   [ -f "$HOME_OVERRIDE_FILE" ] && ovr=$(cat "$HOME_OVERRIDE_FILE" 2>/dev/null)
   case "$ovr" in
     '') ;;
@@ -1235,7 +1266,7 @@ manual_start() {
   rm -f "$HOME_PAUSED_FILE"
   if [ "$VPN_PAUSE" = "1" ] && vpn_active; then
     printf '@vpn' > "$HOME_OVERRIDE_FILE"
-  elif [ "$WL_PAUSE" = "1" ] && [ -f "$WL_FILE" ]; then
+  elif wl_pause_active; then
     printf '@wl' > "$HOME_OVERRIDE_FILE"
   elif [ "$HOME_WIFI" = "1" ] && ssid=$(current_ssid) && ssid_is_home "$ssid"; then
     printf '%s' "$ssid" > "$HOME_OVERRIDE_FILE"
@@ -1253,7 +1284,7 @@ autostart_service() {
       log_msg "VPN active — autostart deferred until disconnected"
       printf '@vpn' > "$HOME_PAUSED_FILE"
       update_description paused "@vpn"
-    elif [ "$WL_PAUSE" = "1" ] && [ -f "$WL_FILE" ]; then
+    elif wl_pause_active; then
       log_msg "Carrier whitelist active — autostart deferred until ended"
       printf '@wl' > "$HOME_PAUSED_FILE"
       update_description paused "@wl"
