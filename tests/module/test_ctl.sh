@@ -1737,15 +1737,7 @@ if [ "$1" = "--help" ]; then
   printf 'Usage: curl [options]\n  --next  next op\n  --http2  http2\n'
   exit 0
 fi
-# Detect DoT probe early
-case "$*" in
-  *:853/*)
-    [ -f "$MOCK_DIR/dot_mitm" ] && exit 60
-    [ -f "$MOCK_DIR/dot_noca" ] && { printf 'curl: (35) SSL: unable to get local issuer certificate\n' >&2; exit 35; }
-    [ -f "$MOCK_DIR/dot_blocked" ] && exit 28
-    [ -f "$MOCK_DIR/dot_unconfirmed" ] || printf '\nTLS:0.039\n'
-    exit 56 ;;
-esac
+case "$*" in *:853/*) touch "$MOCK_DIR/http_on_dot"; exit 56 ;; esac
 [ -f "$MOCK_DIR/doh_mitm" ] && exit 60
 [ -f "$MOCK_DIR/doh_noca" ] && { printf 'curl: (35) SSL: unable to get local issuer certificate\n' >&2; exit 35; }
 [ -f "$MOCK_DIR/doh_blocked" ] && exit 28
@@ -1779,18 +1771,38 @@ while [ $# -gt 0 ]; do
 done
 exit $last_rc
 X
-chmod 0755 "$MOCKBIN/nslookup" "$MOCKBIN/curl"
+printf 'placeholder' > "$MODDIR/bin/pkglist.jar"
+cat > "$MOCKBIN/app_process" <<'X'
+#!/bin/sh
+[ "$2" = com.deathwatcher.DotProbe ] || exit 1
+[ -s "$CLASSPATH" ] || exit 1
+echo run >> "$MOCK_DIR/dot_runs"
+cat > "$MOCK_DIR/dot_input"
+# The hostname-only resolver finished first.
+printf '3\tpartial\trutracker.org=192.0.2.1\trutor.info=nxdomain\tflibusta.is=timeout\n'
+case "${MOCK_DOT:-answered}" in
+  missing) exit 1 ;;
+  answered) printf '0\tanswered\trutracker.org=192.0.2.2\trutor.info=192.0.2.3\tflibusta.is=192.0.2.4\n' ;;
+  *) printf '0\t%s\trutracker.org=%s\trutor.info=%s\tflibusta.is=%s\n' "$MOCK_DOT" "$MOCK_DOT" "$MOCK_DOT" "$MOCK_DOT" ;;
+esac
+X
+chmod 0755 "$MOCKBIN/nslookup" "$MOCKBIN/curl" "$MOCKBIN/app_process"
 
 dns_run() { LISTS_DIR="$SANDBOX/dns_lists" STATE_DIR="$SANDBOX/dns_state" sh -c '. "$1"; cmd_probe_dns' _ "$SANDBOX/dns_helpers.sh" 2>/dev/null; }
 
-rm -f "$MOCK_DIR/dot_blocked" "$MOCK_DIR/dot_mitm" "$MOCK_DIR/dot_noca" "$MOCK_DIR/doh_blocked" "$MOCK_DIR/doh_mitm" "$MOCK_DIR/doh_noca" "$MOCK_DIR/dns_retry_done"
+rm -f "$MOCK_DIR/dot_runs" "$MOCK_DIR/http_on_dot" "$MOCK_DIR/doh_blocked" "$MOCK_DIR/doh_mitm" "$MOCK_DIR/doh_noca" "$MOCK_DIR/dns_retry_done"
 dns_out=$(dns_run)
 assert_eq "4" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS"' | wc -l | tr -d ' ')" "one DNS line per resolver including DoH-only row"
 assert_eq "9" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS" { print NF }' | sort -u | tr -d ' ')" "a DNS line carries nine fields"
 assert_eq "measured" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $2 }')" "the truth is measured by the run's own RFC 8484 DoH probes"
 assert_eq "3" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $3 }')" "the measured truth carries the resolvers' wire A answers"
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "RFC 8484 wire DoH probe succeeds on MockA"
-assert_eq "tls" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "TLS on 853 is explicitly distinguished from a DoT response"
+assert_eq "run" "$(cat "$MOCK_DIR/dot_runs")" "one app_process per resolver sweep"
+assert_eq "$(printf '0\t10.9.9.9\tmock-a.dot\n3\t-\tmock-doh.dot')" "$(cat "$MOCK_DIR/dot_input")" "DoT uses configured IP and TLS name or resolves the name alone"
+assert_no_file "$MOCK_DIR/http_on_dot" "no HTTP request is sent to port 853"
+assert_eq "answered" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "valid A answers on authenticated DoT"
+assert_eq "partial" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $7 }')" "out-of-order DoT output stays attached to its own resolver"
+assert_contains "$dns_out" "$(printf 'DNS_DOT\t3\trutracker.org=192.0.2.1\trutor.info=nxdomain\tflibusta.is=timeout')" "individual DoT results survive export"
 assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $7 }')" "a resolver without DoT is not probed on 853"
 assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $5 }')" "DoH-only row with ip=- keeps udp_live=none"
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $6 }')" "DoH-only row probes RFC 8484 DoH cleanly"
@@ -1800,24 +1812,23 @@ assert_eq "nxdomain" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { p
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $8 }')" "UDP retry + truth match keeps MockC clean"
 assert_contains "$dns_out" "Fake-IP (198.18.0.5)" "the fake-ip stub is named in the detail"
 
-touch "$MOCK_DIR/dot_unconfirmed"
+dns_native=$(LISTS_DIR="$SANDBOX/dns_lists" STATE_DIR="$SANDBOX/dns_state" sh -c '
+  . "$1"
+  probe_tool() { echo none; return 1; }
+  cmd_probe_dns
+' _ "$SANDBOX/dns_helpers.sh")
+assert_eq "answered" "$(printf '%s\n' "$dns_native" | awk -F'\t' '$3 == "MockA" { print $7 }')" "DoT still runs without curl or wget"
+assert_eq "none" "$(printf '%s\n' "$dns_native" | awk -F'\t' '$3 == "MockA" { print $6 }')" "DoH remains unavailable without curl"
+for result in no_reply timeout cert no_ca; do
+  dns_out=$(MOCK_DOT="$result" dns_run)
+  assert_eq "$result" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "DoT distinguishes $result"
+done
+dns_out=$(MOCK_DOT=missing dns_run)
+assert_eq "skip" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "a lost worker response cannot prove a network failure"
+rm -f "$MOCKBIN/app_process" "$MODDIR/bin/pkglist.jar"
 dns_out=$(dns_run)
-assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "rc 56 without a handshake does not prove TLS on 853"
-rm -f "$MOCK_DIR/dot_unconfirmed"
-touch "$MOCK_DIR/dot_blocked"
-dns_out=$(dns_run)
-assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "port 853 timeout is a transport failure"
-
-# Foreign certificates vs missing CA store on both DoT (853) and DoH (443).
-rm -f "$MOCK_DIR/dot_blocked"
-touch "$MOCK_DIR/dot_mitm"
-dns_out=$(dns_run)
-assert_eq "cert" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "rc 60 on 853 only proves a certificate error"
-rm -f "$MOCK_DIR/dot_mitm"
-touch "$MOCK_DIR/dot_noca"
-dns_out=$(dns_run)
-assert_eq "no_ca" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "an unverifiable 853 chain is reported as missing CA, not as block"
-rm -f "$MOCK_DIR/dot_noca"
+assert_eq "skip" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "missing Java helper leaves DoT unmeasured"
+assert_not_contains "$dns_out" "DNS_DOT" "a new sweep cannot reuse stale DoT results"
 
 touch "$MOCK_DIR/doh_mitm"
 dns_out=$(dns_run)
@@ -1842,7 +1853,7 @@ assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { p
 assert_eq "unknown" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $8 }')" "an address that cannot be judged stays unknown"
 assert_eq "stub" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $8 }')" "a fake-IP answer is a substitution even with no truth"
 
-rm -f "$MOCK_DIR/dot_blocked" "$MOCK_DIR/doh_blocked" "$MOCK_DIR/dns_retry_done" "$MOCKBIN/nslookup"
+rm -f "$MOCK_DIR/dot_runs" "$MOCK_DIR/dot_input" "$MOCK_DIR/doh_blocked" "$MOCK_DIR/dns_retry_done" "$MOCKBIN/nslookup"
 cp "$SANDBOX/curl.keep" "$MOCKBIN/curl"
 
 section "TCP16 volume probe: the step that died is the mark"

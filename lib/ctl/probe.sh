@@ -1524,25 +1524,8 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
     fi
   fi
 
-  # A completed TLS handshake on 853 says nothing about a DNS response.
-  if [ -n "$dot" ] && [ "$kind" = "curl" ]; then
-    local dot_host="$dot" dot_args=""
-    if [ "$dot" = "-" ]; then
-      dot_host=$(printf '%s' "$doh" | sed 's#^[a-z]*://##; s#/.*##; s#:[0-9]*$##')
-      [ -n "$dot_host" ] || dot_host="$ip"
-    fi
-    if [ -n "$ip" ] && [ "$ip" != "-" ] && [ "$dot_host" != "$ip" ]; then
-      dot_args="--resolve $dot_host:853:$ip"
-    fi
-    out=$($to "$bin" -sS $ca_args -m 3 --connect-timeout 3 $dot_args -o /dev/null \
-      -w '\nTLS:%{time_appconnect}\n' "https://$dot_host:853/" 2>&1); rc=$?
-    if [ "$rc" != 60 ] && [ "$rc" != 77 ] &&
-        printf '%s\n' "$out" | awk -F: '/^TLS:[0-9]+([.][0-9]+)?$/ && $2+0>0 {ok=1} END{exit !ok}'; then
-      dot_state=tls
-    else
-      dot_state=$(_dns_transport_failure "$rc" "$out")
-    fi
-  fi
+  # The batch replaces skip only when it has a result for this resolver.
+  [ -n "$dot" ] && dot_state=skip
 
   # `-` stands for an empty address list: `read` splits on tab, and tab is IFS
   # whitespace, so a genuinely empty field would collapse and shift every column
@@ -1550,6 +1533,36 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$idx" "$name" "$ip" "$udp_live" "$st0" "$ips0" "$st1" "$ips1" "$st2" "$ips2" "$doh_state" "$dohips0" "$dohips1" "$dohips2" "$dot_state" \
     > "$raw_dir/row.$idx"
+}
+
+# Feed all endpoints to one Android runtime. Batch output is keyed by resolver
+# index because TLS sessions finish out of order. Never send HTTP to port 853.
+_dns_dot_batch() {
+  [ -n "${MODDIR:-}" ] || return 0
+  local jar="$MODDIR/bin/pkglist.jar" limit="" id=0 name ip doh host state a b c
+  [ -s "$jar" ] || return 0
+  command -v app_process >/dev/null 2>&1 || return 0
+  command -v timeout >/dev/null 2>&1 && limit="timeout 60"
+  while IFS='|' read -r name ip doh host; do
+    case "$name" in ''|'#'*) continue ;; esac
+    [ -n "$ip" ] || continue
+    if [ "$host" = "-" ]; then
+      host=${doh#*://}; host=${host%%/*}; host=${host%%:*}
+      [ -n "$host" ] || host="$ip"
+    fi
+    if [ -n "$host" ]; then
+      printf '%s\t%s\t%s\n' "$id" "$ip" "$host"
+    fi
+    id=$((id + 1))
+  done < "$srv_file" > "$raw_dir/dot.in"
+  [ -s "$raw_dir/dot.in" ] || return 0
+  CLASSPATH="$jar" $limit app_process /system/bin com.deathwatcher.DotProbe \
+    < "$raw_dir/dot.in" > "$raw_dir/dot.out" 2>/dev/null || :
+  while IFS="$(printf '\t')" read -r id state a b c; do
+    case "$id" in ''|*[!0-9]*) continue ;; esac
+    [ -n "$c" ] || continue
+    printf '%s\t%s\t%s\t%s\n' "$state" "$a" "$b" "$c" > "$raw_dir/dot.$id"
+  done < "$raw_dir/dot.out"
 }
 
 cmd_probe_dns() {
@@ -1561,7 +1574,6 @@ cmd_probe_dns() {
   local ns_cmd=""
   local b
   tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
-  [ "$kind" = "none" ] && return 0
   if command -v timeout >/dev/null 2>&1; then
     to="timeout 6"
     to_doh="timeout 8"
@@ -1596,18 +1608,20 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
   [ -d /system/etc/security/cacerts ] && ca_args="--capath /system/etc/security/cacerts"
   local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
   local raw_dir="$work_dir/dns.$$"
-  local srv_file="$work_dir/dns_servers.$$"
+  local srv_file="$raw_dir/servers"
   mkdir -p "$work_dir" 2>/dev/null
   rm -rf "$raw_dir"
-  mkdir -p "$raw_dir" 2>/dev/null
-  printf '%s\n' "$servers" > "$srv_file"
+  mkdir -p "$raw_dir" 2>/dev/null || return 1
+  printf '%s\n' "$servers" > "$srv_file" || return 1
 
   local idx=0
   local batch=0
   local name
   local ip
   local doh
-  local dot
+  local dot dot0 dot1 dot2
+  _dns_dot_batch &
+  PROBE_WORKERS="${PROBE_WORKERS:-} $!"
   while IFS='|' read -r name ip doh dot; do
     case "$name" in ''|'#'*) continue ;; esac
     [ -n "$ip" ] || continue
@@ -1650,6 +1664,10 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
   local subst detail sub_ip has_ok has_unk has_to w_fake w_stub w_nxd w_emp k sk ipk tk s_k
   while [ -f "$raw_dir/row.$i" ]; do
     IFS="$(printf '\t')" read -r r_idx r_name r_ip r_live st0 ips0 st1 ips1 st2 ips2 r_doh d0 d1 d2 r_dot < "$raw_dir/row.$i"
+    if [ "$r_dot" = skip ] && [ -s "$raw_dir/dot.$i" ]; then
+      IFS="$(printf '\t')" read -r r_dot dot0 dot1 dot2 < "$raw_dir/dot.$i"
+      printf 'DNS_DOT\t%s\t%s\t%s\t%s\n' "$r_idx" "$dot0" "$dot1" "$dot2"
+    fi
     has_ok=0; has_unk=0; has_to=0
     if [ "$r_live" != ok ]; then
       subst="unknown"
@@ -2516,10 +2534,16 @@ cmd_probe_dpi() {
   local bin
   tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
   printf 'tool\t%s\n' "$kind"
-  [ "$kind" = "none" ] && { echo done; return 0; }
+  if [ "$kind" = none ]; then
+    # The Java DoT transport and nslookup work without HTTP tools.
+    case "$mode" in
+      dns|all) mode=dns ;;
+      *) echo done; return 0 ;;
+    esac
+  fi
   mkdir -p "$STATE_DIR"
   probe_claim || return 1
-  trap '_probe_reap_workers; rm -f "$STATE_DIR/probe.hosts.$$"; cleanup_probe_app_rule; probe_release' EXIT
+  trap '_probe_reap_workers; rm -f "$STATE_DIR/probe.hosts.$$"; rm -rf "$STATE_DIR/dns.$$"; cleanup_probe_app_rule; probe_release' EXIT
   trap 'exit 130' INT TERM
   setup_probe_app_rule
 
