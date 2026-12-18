@@ -34,12 +34,12 @@ async function loadImports(){
   const r = await ctlx(['list-imports']);
   const names = r.code ? [] : r.out.split('\n').map(s => s.trim()).filter(Boolean);
   setHTML('impList', names.length ? names.map(n =>
-    '<div class="list-item clickable state" role="button" tabindex="0" data-imp="' + esc(n) + '"' +
-      ' onclick="openImport(this.dataset.imp)">' +
-      '<span class="li-icon">' + icon('file', 's24') + '</span>' +
-      '<span class="li-text"><span class="li-primary truncate">' + esc(n) + '</span></span>' +
+    '<div class="list-item import-row">' +
+      '<button type="button" class="import-open state" data-imp="' + esc(n) + '" onclick="openImport(this.dataset.imp)">' +
+        '<span class="li-icon">' + icon('file', 's24') + '</span>' +
+        '<span class="li-text"><span class="li-primary truncate">' + esc(n) + '</span></span></button>' +
       '<button class="icon-btn sm state" aria-haspopup="menu" aria-label="' + esc(t('Действия с конфигом {0}', n)) + '"' +
-        ' data-imp="' + esc(n) + '" onclick="event.stopPropagation(); importMenu(this, this.dataset.imp)">' +
+        ' data-imp="' + esc(n) + '" onclick="importMenu(this, this.dataset.imp)">' +
         icon('more', 's24') + '</button>' +
     '</div>').join('')
     : '<div class="empty"><span class="empty-icon">' + icon('upload', 's24') + '</span>' +

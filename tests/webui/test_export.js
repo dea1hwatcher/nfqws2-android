@@ -84,6 +84,7 @@ const sandbox = {
     removeEventListener: () => {},
     getElementById: id => ({
       onclick: null,
+      contains: () => false,
       addEventListener: () => {},
       classList: { add: () => {}, remove: () => {}, toggle: () => {} }
     }),

@@ -231,6 +231,10 @@ function selectBenchTab(tab){
     const on = btn.dataset.btab === currentBenchTab;
     btn.classList.toggle('selected', on);
     btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    btn.tabIndex = on ? 0 : -1;
+    if(on && btn.parentElement?.scrollWidth > btn.parentElement?.clientWidth){
+      btn.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
   });
   if($('bench-block')) $('bench-block').hidden = currentBenchTab !== 'strategies';
   if($('test-block')) $('test-block').hidden = currentBenchTab !== 'reachability';

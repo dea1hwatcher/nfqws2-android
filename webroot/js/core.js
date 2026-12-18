@@ -228,8 +228,8 @@ document.addEventListener('keydown', e => {
     }
   }
   if(e.key !== 'Enter' && e.key !== ' ') return;
-  const el = e.target && e.target.closest && e.target.closest('[role="button"]:not(button)');
-  if(el && !el.classList.contains('is-disabled')){ e.preventDefault(); el.click(); }
+  const el = e.target;
+  if(el.matches?.('[role="button"]:not(button):not(.is-disabled)')){ e.preventDefault(); el.click(); }
 });
 
 /* Menu opens under the anchor, flips up when there is no room; outside click only closes */
@@ -298,6 +298,7 @@ function openMenu(anchor, items, opts){
     removeEventListener('keydown', onKey, true);
     back.style.pointerEvents = 'none';
     if(!backHeld) back.remove(); else setTimeout(dropBack, 700);
+    menu.inert = true;
     menu.classList.remove('open');
     menu.classList.add('closing');
     setTimeout(() => {
@@ -436,24 +437,45 @@ async function ctlx(a, ms, onLine, opts){
 const errText = (r, fallback) => ((r.err || '').trim() || (r.out || '').trim().split('\n').pop() || t(fallback));
 
 /* Snackbar */
-let snackAction = null;
+let snackAction = null, snackReturnFocus = null, snackTimer;
+const snack = $('prompt-container');
+function dismissSnack(){
+  clearTimeout(snackTimer);
+  const restore = snack.contains(document.activeElement);
+  snack.classList.remove('show');
+  snack.inert = false;
+  $('snack-actions').hidden = true;
+  snackAction = null;
+  if(restore){
+    const back = snackReturnFocus;
+    if(back && back.isConnected) back.focus({preventScroll: true});
+    if(document.activeElement === document.body) $('app-title').focus({preventScroll: true});
+  }
+  snackReturnFocus = null;
+}
 function toast(m, action){
+  dismissSnack();
   $('prompt-msg').textContent = m;
   const b = $('prompt-action');
-  snackAction = action || null;
-  b.hidden = !action;
   if(action){
+    snackAction = action;
+    snack.inert = scroller.inert;
+    snackReturnFocus = document.activeElement;
+    $('snack-actions').hidden = false;
     b.textContent = action.label || t('Повторить');
     b.setAttribute('aria-label', b.textContent);
+  } else {
+    snackTimer = setTimeout(dismissSnack, 4000);
   }
-  const pc = $('prompt-container');
-  pc.classList.add('show');
-  clearTimeout(pc._t);
-  pc._t = setTimeout(() => pc.classList.remove('show'), action ? 8000 : 4000);
+  snack.classList.add('show');
 }
+snack.addEventListener('focusin', e => {
+  if(e.relatedTarget && !snack.contains(e.relatedTarget)) snackReturnFocus = e.relatedTarget;
+});
+$('prompt-close').onclick = dismissSnack;
 $('prompt-action').onclick = () => {
-  $('prompt-container').classList.remove('show');
-  const a = snackAction; snackAction = null;
+  const a = snackAction;
+  dismissSnack();
   if(a && a.fn) a.fn();
 };
 
@@ -622,7 +644,10 @@ function mdDialog(opts){
     $('dialog-wrap').classList.add('open');
     syncOverlayInert();
     scheduleSync();
-    setTimeout(() => { (opts.input ? $('d-input') : dlg).focus(); }, 80);
+    const body = $('d-content');
+    body.scrollTop = 0;
+    body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1;
+    (opts.input ? $('d-input') : cancel.hidden ? ok : cancel).focus({preventScroll: true});
   });
 }
 const mdConfirm = (title, text, o) => mdDialog(Object.assign({title, text}, o || {})).then(v => v === true);
@@ -634,14 +659,20 @@ async function mdPrompt(title, text, value, label, extra){
 }
 $('d-ok').onclick = () => dialogResolve($('d-field').hidden ? true : $('d-input').value.trim());
 $('d-input').onkeydown = e => { if(e.key === 'Enter') dialogResolve($('d-input').value.trim()); };
-$('dialog-wrap').addEventListener('keydown', e => {
-  if(e.key !== 'Tab') return;
-  const els = [...$('dialog').querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
-    .filter(el => el.offsetParent !== null);
-  if(!els.length) return;
+/* Keep keyboard traversal in the topmost modal, including stacked editors. */
+document.addEventListener('keydown', e => {
+  if(e.key !== 'Tab' || e.defaultPrevented) return;
+  const root = document.querySelector('#dialog-wrap.open #dialog') ||
+    document.querySelector('#editor-panel.open') || document.querySelector('.sheet.open');
+  if(!root) return;
+  const els = [...root.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')]
+    .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
+  if(!els.length){ e.preventDefault(); return; }
   const first = els[0], last = els[els.length - 1], a = document.activeElement;
-  if(e.shiftKey && (a === first || a === $('dialog'))){ e.preventDefault(); last.focus(); }
-  else if(!e.shiftKey && a === last){ e.preventDefault(); first.focus(); }
+  if(!root.contains(a) || a === (e.shiftKey ? first : last)){
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  }
 });
 
 /* Top-level sections live in the navigation bar; settings and below are child screens */
@@ -698,6 +729,7 @@ function renderNavBar(page){
     else b.removeAttribute('aria-current');
   });
   document.body.classList.toggle('nav-hidden', !!PAGE_META[page].child);
+  syncOverlayInert();
 }
 
 /* Screen scroll state: reset to top on push, restore previous scroll on pop */
@@ -794,7 +826,8 @@ function swipeBlocked(t){
   return false;
 }
 function swipeAllowed(){
-  return !PAGE_META[currentPage].child && TOP_PAGES.includes(currentPage) && !openSheetId && !openMenuEntry &&
+  return (!window.visualViewport || visualViewport.scale <= 1) &&
+    !PAGE_META[currentPage].child && TOP_PAGES.includes(currentPage) && !openSheetId && !openMenuEntry &&
     !editorCtx && !$('dialog-wrap').classList.contains('open') &&
     !document.documentElement.classList.contains('scroll-locked') && !transitionCleanup &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches && !isAnimationsDisabled();
@@ -840,6 +873,10 @@ function swipeEnd(commit, v){
   }
 }
 document.addEventListener('pointerdown', e => {
+  if(e.pointerType === 'touch' && !e.isPrimary && swipe.st){
+    swipeEnd(false, 0);
+    return;
+  }
   if(swipe.st || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
   if(!swipeAllowed() || swipeBlocked(e.target)) return;
   if(e.pointerType !== 'mouse' && (e.clientX < 10 || e.clientX > innerWidth - 10)) return;
@@ -1143,32 +1180,30 @@ scroller.addEventListener('scroll', () => $('app-bar').classList.toggle('scrolle
 /* ── Modal bottom sheets: single shared scrim ───────────────────────────── */
 let openSheetId = null, sheetReturnFocus = null;
 function syncOverlayInert(){
-  if(!('inert' in HTMLElement.prototype)) return;
   const dlgEl = $('dialog-wrap');
   const edEl = $('editor-panel');
   const dlgOpen = !!(dlgEl && dlgEl.classList.contains('open'));
   const edOpen = !!(edEl && edEl.classList.contains('open'));
   const sheetOpen = !!openSheetId;
   const baseInert = dlgOpen || edOpen || sheetOpen;
-  ['#content', '.app-bar', '.nav-bar'].forEach(sel => {
-    const el = document.querySelector(sel);
-    if(el) el.inert = baseInert;
-  });
+  scroller.inert = $('app-bar').inert = baseInert;
+  $('nav-bar').inert = baseInert || document.body.classList.contains('nav-hidden');
+  snack.inert = baseInert && !!snackAction;
   document.querySelectorAll('.sheet').forEach(el => {
-    el.inert = (el.id === openSheetId) ? (dlgOpen || edOpen) : false;
+    el.inert = el.id !== openSheetId || dlgOpen || edOpen;
   });
-  if(edEl) edEl.inert = edOpen ? dlgOpen : false;
+  if(edEl) edEl.inert = !edOpen || dlgOpen;
 }
 function openSheet(id){
   if(openSheetId && openSheetId !== id) closeSheet();
   openSheetId = id;
   const el = $(id);
   sheetReturnFocus = document.activeElement;
-  el.tabIndex = -1;
   el.classList.add('open');
   $('sheet-scrim').classList.add('show');
   syncOverlayInert();
-  setTimeout(() => el.focus({ preventScroll: true }), 60);
+  el.querySelectorAll('.sheet-scroll').forEach(body => { body.scrollTop = 0; });
+  el.querySelector('.sheet-drag').focus({ preventScroll: true });
   scheduleSync();
 }
 function closeSheet(){
@@ -1206,7 +1241,11 @@ window.onBackKeyPressed = function(){
   if(handleBack(true)) return;
   try { window.ksu && window.ksu.exit && window.ksu.exit(); } catch(e) {}
 };
-document.addEventListener('keydown', e => { if(e.key === 'Escape') handleBack(false); });
+document.addEventListener('keydown', e => {
+  if(e.key !== 'Escape') return;
+  if(snack.contains(e.target)) dismissSnack();
+  else handleBack(false);
+});
 
 /* ── WebView history popstate back navigation ───────────────────────────── */
 let histDepth = (history.state && history.state.nfq) || 0, histPending = false, syncTimer = 0;
@@ -1324,8 +1363,10 @@ function initSheetSwipe(sheet){
   let y0 = 0, lastY = 0, lastT = 0, v = 0, state = '', activeList = null;
   sheet.addEventListener('touchstart', e => {
     state = '';
-    const sc = e.target.closest('.sheet-scroll');
-    activeList = (sc && sheet.contains(sc)) ? sc : null;
+    activeList = e.target.closest('.sheet-scroll');
+    while(activeList && activeList.scrollHeight <= activeList.clientHeight){
+      activeList = activeList.parentElement.closest('.sheet-scroll');
+    }
     if(e.touches.length !== 1 || e.target.closest('.sheet-drag')) return;
     if(e.target.closest('.wheel, input[type=range]')) return;
     y0 = lastY = e.touches[0].clientY; lastT = e.timeStamp; v = 0;

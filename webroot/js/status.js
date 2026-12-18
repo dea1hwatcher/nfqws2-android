@@ -132,7 +132,8 @@ async function openStrategySheet(){
   $('strategy-apply').innerHTML = icon('check', 's18') + esc(S.running ? t('Применить и перезапустить') : t('Применить'));
   openSheet('strategy-sheet');
   const list = $('strategy-list'), sel = list.querySelector('.selected');
-  if(sel) list.scrollTop = sel.offsetTop - list.offsetTop - (list.clientHeight - sel.offsetHeight) / 2;
+  // The pane or the enclosing sheet body owns scrolling, depending on height.
+  if(sel) sel.scrollIntoView({block: 'center', inline: 'nearest'});
   await loadStrategies();
   if(openSheetId === 'strategy-sheet'){
     const top = list.scrollTop;
@@ -192,8 +193,15 @@ let currentCatalogCategory = 'tcp_tls';
 function switchStratTab(tab){
   const isPresets = tab === 'presets';
   const tabPre = $('strat-tab-presets'), tabCat = $('strat-tab-catalogs');
-  if(tabPre){ tabPre.classList.toggle('on', isPresets); tabPre.setAttribute('aria-selected', isPresets ? 'true' : 'false'); }
-  if(tabCat){ tabCat.classList.toggle('on', !isPresets); tabCat.setAttribute('aria-selected', !isPresets ? 'true' : 'false'); }
+  for(const btn of [tabPre, tabCat]){
+    const selected = btn === (isPresets ? tabPre : tabCat);
+    btn.classList.toggle('on', selected);
+    btn.setAttribute('aria-selected', String(selected));
+    btn.tabIndex = selected ? 0 : -1;
+  }
+  $('strategy-body').scrollTop = 0;
+  $('strategy-apply').hidden = !isPresets;
+  $('strategy-cancel').textContent = isPresets ? t('Отмена') : t('Закрыть');
   const vPre = $('strat-presets-view'), vCat = $('strat-catalogs-view');
   if(vPre) vPre.hidden = !isPresets;
   if(vCat) vCat.hidden = isPresets;

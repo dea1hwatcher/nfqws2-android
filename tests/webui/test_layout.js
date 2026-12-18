@@ -66,6 +66,7 @@ window.ksu = { exec: function(cmd, opts, cb){
 `;
 
 const { sect, ok, fail, eq, truthy, finish } = require('./lib/assert');
+const { dispatchSwipe } = require('./lib/gestures');
 
 const VIEWPORTS = [
   { w: 360, dpr: 2.75, label: '360px' },
@@ -762,25 +763,6 @@ const VIEWPORTS = [
   // ── touch gestures across all 5 top-level tabs ───────────────────────────
   {
     sect('touch gestures across all 5 top-level tabs');
-    const dispatchSwipe = async (cdp, x0, y0, x1, y1, steps = 10) => {
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchStart',
-        touchPoints: [{ x: x0, y: y0, id: 1 }]
-      });
-      for (let i = 1; i <= steps; i++) {
-        const k = i / steps;
-        await cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchMove',
-          touchPoints: [{ x: Math.round(x0 + (x1 - x0) * k), y: Math.round(y0 + (y1 - y0) * k), id: 1 }]
-        });
-        await new Promise(r => setTimeout(r, 12));
-      }
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchEnd',
-        touchPoints: []
-      });
-    };
-
     const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
     await ctx.addInitScript(STUB);
     const page = await ctx.newPage();
@@ -815,7 +797,7 @@ const VIEWPORTS = [
       truthy(shortLayout[tab].scrollerScrollGap <= 1, `${tab} adds no spurious vertical scrollbar`);
       eq(false, shortLayout[tab].lowBlocked, `${tab} lower thumb zone allows horizontal swipe`);
       truthy(shortLayout[tab].lowStretchOk, `${tab} lower thumb zone allows vertical overscroll stretch`);
-      eq('pan-y', shortLayout[tab].touchAction, `${tab} scroller locks touch-action to pan-y`);
+      eq('pan-y pinch-zoom', shortLayout[tab].touchAction, `${tab} supports vertical pan and pinch zoom`);
     }
 
     const expectedFwd = ['lists', 'logs', 'config', 'bench'];
@@ -846,7 +828,7 @@ const VIEWPORTS = [
     }
     await ctx.close();
 
-    // Landscape outer gutter swipe (x = 24 -> 320 outside centered 1200px content column)
+    // The leading rail occupies the left edge. Swipe the gutter beside it.
     const lCtx = await browser.newContext({ viewport: { width: 1360, height: 720 }, hasTouch: true, isMobile: true });
     await lCtx.addInitScript(STUB);
     const lPage = await lCtx.newPage();
@@ -855,12 +837,13 @@ const VIEWPORTS = [
     await lPage.waitForTimeout(450);
     await lPage.evaluate(() => navigate('bench'));
     await lPage.waitForTimeout(400);
-    const gutterOk = await lPage.evaluate(() => {
-      const t = document.elementFromPoint(24, 400);
-      return !!t && t.id === 'scroller' && !swipeBlocked(t);
+    const gutterX = await lPage.evaluate(() => {
+      const x = ($('scroller').getBoundingClientRect().left + $('content').getBoundingClientRect().left) / 2;
+      const t = document.elementFromPoint(x, 400);
+      return t && t.id === 'scroller' && !swipeBlocked(t) ? x : 0;
     });
-    truthy(gutterOk, 'landscape outer scroller gutter allows horizontal swipe on bench');
-    await dispatchSwipe(lCdp, 24, 400, 320, 400);
+    truthy(gutterX > 0, 'landscape outer scroller gutter allows horizontal swipe on bench');
+    await dispatchSwipe(lCdp, gutterX, 400, gutterX + 296, 400);
     await lPage.waitForTimeout(420);
     eq('config', await lPage.evaluate(() => currentPage), 'landscape outer gutter swipe moves bench -> config');
     await lCtx.close();
