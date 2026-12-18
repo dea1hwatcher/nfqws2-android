@@ -159,41 +159,49 @@ _sysctl_write_raw() { # <key> <value> (without updating $SYSCTL_STATE)
 # the phone back the way it was: a stopped module has no business leaving
 # netfilter and socket buffers retuned. The node is read and written directly —
 # no `sysctl -n`/`-w` processes on every start.
-sysctl_apply() { # <key> <value>
-  local key="$1" want="$2" node cur _SYSCTL_NODE
+sysctl_apply() { # journal original and last requested values before writing
+  local key="$1" want="$2" node cur _SYSCTL_NODE tmp="$SYSCTL_STATE.tmp.$$"
   _sysctl_node_var "$key"
   node="$_SYSCTL_NODE"
   [ -e "$node" ] || return 0
   cur=$(tr -d ' \t\r\n' < "$node" 2>/dev/null)
-  case "$cur" in ''|*[!0-9]*) cur="" ;; esac
+  case "$cur" in ''|*[!0-9]*) return 1 ;; esac
   [ "$cur" = "$want" ] && return 0
-  if [ -n "$cur" ]; then
-    mkdir -p "$STATE_DIR" 2>/dev/null
-    grep -q "^$key " "$SYSCTL_STATE" 2>/dev/null || printf '%s %s\n' "$key" "$cur" >> "$SYSCTL_STATE"
+  mkdir -p "$STATE_DIR" || return 1
+  [ -f "$SYSCTL_STATE" ] || : > "$SYSCTL_STATE" || return 1
+  if ! awk -v k="$key" -v before="$cur" -v after="$want" '
+    $1 == k { if (NF == 2 || $3 == before) before = $2; next }
+    { print }
+    END { print k, before, after }
+  ' "$SYSCTL_STATE" > "$tmp" || ! mv -f "$tmp" "$SYSCTL_STATE"; then
+    rm -f "$tmp"; return 1
   fi
   _sysctl_write_raw "$key" "$want"
-  return 0
 }
 
-# Only a value we set ourselves is put back: anything changed meanwhile (by the
-# system or another tool) is left alone.
 sysctl_restore() {
-  local key old node now _SYSCTL_NODE
+  local key old applied now _SYSCTL_NODE tmp="$SYSCTL_STATE.retry.$$"
   [ -f "$SYSCTL_STATE" ] || return 0
-  while read -r key old; do
+  : > "$tmp" || return 1
+  while read -r key old applied; do
     if [ -z "$key" ] || [ -z "$old" ]; then continue; fi
     _sysctl_node_var "$key"
-    node="$_SYSCTL_NODE"
-    now=$(tr -d ' \t\r\n' < "$node" 2>/dev/null)
-    if [ -z "$now" ] || [ "$now" = "$old" ]; then continue; fi
-    if [ -w "$node" ]; then
-      printf '%s\n' "$old" > "$node" 2>/dev/null
-    else
-      sysctl -w "$key=$old" >/dev/null 2>&1
+    now=$(tr -d ' \t\r\n' < "$_SYSCTL_NODE" 2>/dev/null)
+    # Legacy two-column entries have no recorded applied value.
+    if [ -n "$now" ]; then
+      [ "$now" = "$old" ] && continue
+      if [ -n "$applied" ] && [ "$now" != "$applied" ]; then continue; fi
+      _sysctl_write_raw "$key" "$old" && continue
+    elif [ -z "$applied" ] && [ ! -e "$_SYSCTL_NODE" ]; then
+      continue
     fi
+    printf '%s %s %s\n' "$key" "$old" "$applied" >> "$tmp" || return 1
   done < "$SYSCTL_STATE"
-  rm -f "$SYSCTL_STATE" 2>/dev/null
-  return 0
+  if [ -s "$tmp" ]; then
+    mv -f "$tmp" "$SYSCTL_STATE"
+    return 1
+  fi
+  rm -f "$tmp" "$SYSCTL_STATE"
 }
 
 system_config() {

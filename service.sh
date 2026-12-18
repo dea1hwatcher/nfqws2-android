@@ -525,7 +525,7 @@ stop() {
       if bench_leftovers; then bench_purge; fi
     fi
     # kernel settings we tuned for the bypass go back to what they were
-    sysctl_restore
+    sysctl_restore || log_msg "Some sysctl values could not be restored; journal retained"
     kill_pidfile "$PIDFILE" 1
     kill_leftovers
 

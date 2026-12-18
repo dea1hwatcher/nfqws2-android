@@ -1331,11 +1331,15 @@ apply_tether_offload() {
       settings put global tether_dun_required 0 2>/dev/null || true
     fi
     bpf_offload_detach
-    local udev
-    for udev in /sys/class/net/rndis* /sys/class/net/usb* /sys/class/net/ncm*; do
-      if [ -d "$udev" ]; then
-        ip link set dev "${udev##*/}" txqueuelen 1000 2>/dev/null || true
-      fi
+    local udev idx old record root="${NFQWS_SYSNET:-/sys/class/net}"
+    for udev in "$root"/rndis* "$root"/usb* "$root"/ncm*; do
+      [ -d "$udev" ] || continue
+      record="$STATE_DIR/tether_tx.${udev##*/}"
+      idx=$(cat "$udev/ifindex" 2>/dev/null) || continue
+      old=$(cat "$udev/tx_queue_len" 2>/dev/null) || continue
+      [ "$old" = 1000 ] && continue
+      printf '%s %s\n' "$idx" "$old" > "$record" || continue
+      ip link set dev "${udev##*/}" txqueuelen 1000 2>/dev/null || rm -f "$record"
     done
   else
     restore_tether_offload
@@ -1343,6 +1347,17 @@ apply_tether_offload() {
 }
 
 restore_tether_offload() {
+  local record dev idx old root="${NFQWS_SYSNET:-/sys/class/net}"
+  for record in "$STATE_DIR"/tether_tx.*; do
+    [ -f "$record" ] || continue
+    dev=${record#"$STATE_DIR/tether_tx."}
+    read -r idx old < "$record" || continue
+    if [ "$(cat "$root/$dev/ifindex" 2>/dev/null)" = "$idx" ] &&
+       [ "$(cat "$root/$dev/tx_queue_len" 2>/dev/null)" = 1000 ]; then
+      ip link set dev "$dev" txqueuelen "$old" 2>/dev/null || continue
+    fi
+    rm -f "$record"
+  done
   if [ -f "$TETHER_OFFLOAD_STATE" ]; then
     local line key val
     while IFS= read -r line || [ -n "$line" ]; do

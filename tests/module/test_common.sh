@@ -764,7 +764,7 @@ rm -f "$SYSCTL_STATE"
 
 sysctl_apply net.core.rmem_max 8388608
 assert_eq "8388608" "$(cat "$fixture/net/core/rmem_max")" "the new value is applied"
-assert_eq "net.core.rmem_max 111111" "$(cat "$SYSCTL_STATE")" \
+assert_eq "net.core.rmem_max 111111 8388608" "$(cat "$SYSCTL_STATE")" \
   "and the previous value is remembered"
 
 sysctl_apply net.core.rmem_max 16777216
@@ -775,6 +775,15 @@ sysctl_restore
 assert_eq "111111" "$(cat "$fixture/net/core/rmem_max")" \
   "restore puts the previous value back"
 assert_no_file "$SYSCTL_STATE" "and clears the snapshot"
+sysctl_apply net.core.rmem_max 8388608
+echo 4000 > "$fixture/net/core/rmem_max"
+sysctl_restore
+assert_eq 4000 "$(cat "$fixture/net/core/rmem_max")" "restore respects external adjustments"
+sysctl_apply net.core.rmem_max 8388608
+( _sysctl_write_raw() { return 1; }; sysctl_restore )
+assert_file "$SYSCTL_STATE" "failed restore retains the journal"
+sysctl_restore
+assert_eq 4000 "$(cat "$fixture/net/core/rmem_max")" "retry restores the original value"
 
 unset PROC_SYS_ROOT
 
