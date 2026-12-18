@@ -39,6 +39,10 @@ const PROTO_NAMES = {
 };
 
 const TLS_DIFF_TEXT = {
+  tls13_failed: 'Не удалось установить TLS 1.3, TLS 1.2 доступен',
+  tls12_failed: 'Не удалось установить TLS 1.2, TLS 1.3 доступен',
+  both_failed: 'Не удалось установить TLS 1.2 и 1.3',
+  inconclusive: 'Недостаточно данных для сравнения TLS',
   tls13_blocked: 'TLS 1.3 заблокирован ТСПУ, TLS 1.2 доступен',
   tls12_blocked: 'TLS 1.2 заблокирован ТСПУ, TLS 1.3 доступен',
   both_ok: 'Оба протокола (TLS 1.2 и 1.3) доступны',
@@ -49,6 +53,7 @@ const TLS_DIFF_TEXT = {
 };
 
 const QUIC_STATUS_TEXT = {
+  failed: 'QUIC недоступен, HTTPS доступен',
   blocked: 'QUIC (HTTP/3) глушится провайдером, HTTPS доступен',
   ok: 'QUIC (HTTP/3) доступен'
 };
@@ -62,6 +67,8 @@ let webResults = {};
 let tcp16Results = {};
 let dnsResults = {};
 let tgResults = {};
+let tgMedia = null, tgAffinity = null;
+let testResultTab = '', testIncomplete = false;
 /* White-SNI search: one row per operator, plus the denominator {total, blocked,
    ok}. `blocked` is what makes "не найдено" mean something — without it an empty
    list reads the same as a network where nothing was blocked. */
@@ -76,7 +83,6 @@ let dnsTruth = null;
    module can still measure HTTP and TLS, but DoH, DoT, substitution, TCP16 and
    QUIC all need it — the empty sections have to be explained, not just empty. */
 let probeTool = '';
-let lastRecommendation = null;
 let quicStatusResult = null;
 let tlsDiffResult = null;
 let discoveredGoogleVideoCdn = null;
@@ -271,7 +277,8 @@ function selectTestTab(tab){
   if($('test-sec-tg')) $('test-sec-tg').hidden = !showTg;
   /* The verdict card belongs to the tab: the DNS tab must not keep showing a
      strategy autoselection left over from another one. */
-  if(typeof renderRecommendation === 'function') renderRecommendation();
+  renderRecommendation();
+  renderQuicIndicator();
 }
 
 /* net-info returns one TAB-separated line: NET ip loc isp asn iface gw dns status strategy; unknown is "-" */
@@ -283,21 +290,26 @@ function parseNetInfo(out){
   const p = line.split('\t');
   NET_FIELDS.forEach((k, i) => {
     const v = (p[i + 1] || '').trim();
-    if(v && v !== '—') data[k] = v;
+    if(v && v !== '—' && v !== '-') data[k] = v;
   });
   return data;
 }
 
 async function refreshNetInfo(){
+  const token = testRunToken;
   const ipEl = $('net-ip'), ispEl = $('net-isp'), badgeEl = $('net-badge');
   if(!ipEl || !ispEl) return;
   ispEl.textContent = t('Загрузка сети…');
   const r = await ctlx(['net-info'], 8000);
-  if(r.code && !r.out){
+  if(token !== testRunToken) return;
+  const data = parseNetInfo(r.out);
+  if(!Object.keys(data).length){
+    netInfoData = null;
+    if(badgeEl) badgeEl.innerHTML = '';
+    ipEl.textContent = '—';
     ispEl.textContent = t('Сетевые данные недоступны');
     return;
   }
-  const data = parseNetInfo(r.out);
   netInfoData = data;
   ipEl.textContent = data.ip ? `${data.ip} (${data.loc || '?'})` : t('Локальная сеть');
   const ispText = [data.isp, data.asn, data.dns ? `DNS: ${data.dns}` : ''].filter(Boolean).join(' · ');
@@ -332,23 +344,28 @@ function testRow(i, h){
   '</div>';
 }
 
+function webCounts(list){
+  const active = list.filter(x => !x.skip);
+  return {ok:active.filter(x => x.ok), total:active.length, skipped:list.length - active.length};
+}
+
 function finishTestRow(i, res){
-  const active = res.filter(x => !x.skip);
-  const ok = active.filter(x => x.ok), n = active.length;
+  const {ok, total:n, skipped} = webCounts(res);
   const h = webResults[i] && webResults[i].host;
   const quicOk = res.some(x => x.ok && x.proto === 4);
   const tlsBlocked = res.some(x => !x.ok && !x.skip && (x.proto === 2 || x.proto === 3));
   const isQuirkWarn = !!(isQuicQuirkHost(h) && ok.length > 0 && ok.length < n && quicOk && tlsBlocked);
 
+  const incomplete = !n || res.length < webResults[i]?.expected;
   const badge = $('ti' + i);
   if(!badge) return;
-  badge.className = 'status ' + (ok.length === n && n > 0 ? 'ok' : (ok.length ? 'warn' : 'bad'));
-  badge.innerHTML = icon(ok.length === n && n > 0 ? 'check' : (ok.length ? 'warn' : 'close'), 's16');
+  badge.className = incomplete ? 'status warn' : 'status ' + (ok.length === n && n > 0 ? 'ok' : (ok.length ? 'warn' : 'bad'));
+  badge.innerHTML = icon(incomplete ? 'info' : ok.length === n && n > 0 ? 'check' : (ok.length ? 'warn' : 'close'), 's16');
   const tr = $('tr' + i);
   if(tr) tr.textContent = ok.length + '/' + n;
 
   const failedProtos = res.filter(x => !x.ok && !x.skip).map(x => {
-    const pName = PROTO_NAMES[x.proto];
+    const pName = probeTool === 'wget' && x.proto === 2 ? 'HTTPS' : PROTO_NAMES[x.proto];
     const rName = t(PROBE_REASON[x.reason] || PROBE_REASON.other);
     return pName ? `${pName}: ${rName}` : rName;
   });
@@ -358,6 +375,8 @@ function finishTestRow(i, res){
   if(ts) {
     const avg = ok.length ? t('{0} мс в среднем', Math.round(ok.reduce((a, x) => a + x.ms, 0) / ok.length)) : '';
     let details = avg + (avg && reasons.length ? ' · ' : '') + reasons.join(', ');
+    if(skipped) details += (details ? ' · ' : '') + t('Пропущено') + ' ' + skipped;
+    if(incomplete) details += (details ? ' · ' : '') + t('Проверка не завершена');
     if(isQuirkWarn){
       details += (details ? ' · ' : '') + t('QUIC/HTTP работает (внешний TLS curl может рваться под обходом)');
     }
@@ -371,6 +390,7 @@ function finishTestRow(i, res){
 function renderTcp16Row(i, provider, ip, port, status, detail){
   const isClean = status === 'clean';
   const isDetected = status === 'detected';
+  const uncertain = status === 'inconclusive';
   const isEarly = status === 'early';
   const isTls = status === 'tls';
   const stClass = isClean ? 'ok' : (isDetected ? 'bad' : ((isEarly || isTls) ? 'warn' : 'info'));
@@ -378,11 +398,11 @@ function renderTcp16Row(i, provider, ip, port, status, detail){
   /* `early` is a session that died before the window — its own reason, not a
      volume filter; `tls` is a handshake failure, which is not "unreachable"
      either: the host answered, just not with a certificate we accept. */
-  const trailText = isClean ? `${detail || 'OK'}`
+  const trailText = uncertain ? '—' : isClean ? `${detail || 'OK'}`
     : (isDetected ? t('Блок @ {0}', detail)
     : (isEarly ? t('Обрыв @ {0}', detail)
     : (isTls ? t('TLS-сбой') : t('Недоступен'))));
-  const secondary = isClean ? t('Чисто, передача данных стабильна')
+  const secondary = uncertain ? t('Неполное измерение TCP16') : isClean ? t('Чисто, передача данных стабильна')
     : (isDetected ? t('Обрыв сессии ТСПУ после {0}', detail)
     : (isEarly ? t('Сессия оборвалась до окна 16–20 КБ')
     : (isTls ? t('Хост ответил, но рукопожатие не прошло')
@@ -456,7 +476,7 @@ function renderTgRow(i, name, ip, status, detail){
     '<span class="status ' + (isOk ? 'ok' : 'bad') + '">' + icon(isOk ? 'check' : 'close', 's16') + '</span>' +
     '<span class="li-text">' +
       '<span class="li-primary truncate">' + esc(name) + ' <span class="muted li-mono">(' + esc(ip) + ')</span></span>' +
-      '<span class="li-secondary">' + esc(isOk ? t('Дата-центр отвечает') : t('Нет ответа за 5 с')) + '</span>' +
+      '<span class="li-secondary">' + esc(isOk ? t('Дата-центр отвечает по TCP') : t('Соединение не подтверждено')) + '</span>' +
     '</span>' +
     '<span class="li-trail li-value">' + esc(isOk ? ms + ' ms' : '—') + '</span>' +
   '</div>';
@@ -473,28 +493,61 @@ function renderTgMediaRow(status, speed){
   '</div>';
 }
 
-/* The four kinds of a replaced answer are protocol tokens (STUB, NXDOMAIN,
-   EMPTY, TIMEOUT) and stay Latin: they name what the resolver did, not a UI
-   state. `filtered` is the lawful filtering of НСДИ / MSK-IX — visible, but not
-   an ISP interception. */
 const DNS_SUBSTITUTED = ['stub', 'nxdomain', 'empty'];
 
-function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail){
-  const isSubst = DNS_SUBSTITUTED.indexOf(subst) >= 0;
-  const isWarn = !isSubst && (udp === 'fail' || subst === 'timeout' || subst === 'filtered' ||
-    doh === 'fail' || doh === 'mitm' || dot === 'fail' || dot === 'mitm');
-  const stClass = isSubst ? 'bad' : (isWarn ? 'warn' : 'ok');
-  const icName = isSubst ? 'warn' : (isWarn ? 'close' : 'check');
-  /* `mitm` is a foreign certificate on 853/443, `no_ca` is a missing local trust
-     store — the first is interference, the second is our own blind spot, and
-     neither is the plain block that `fail` means. */
-  const protoText = v => v === 'ok' ? 'OK'
-    : (v === 'mitm' ? t('MITM') : (v === 'no_ca' ? t('Нет CA') : t('Блок')));
+function dnsStats(rows){
+  const count = test => rows.filter(test).length;
+  return {
+    subst: count(r => DNS_SUBSTITUTED.includes(r.subst)),
+    compared: count(r => r.udp === 'ok' && ['ok','filtered',...DNS_SUBSTITUTED].includes(r.subst)),
+    filtered: count(r => r.subst === 'filtered'),
+    udp: count(r => r.udp === 'fail'),
+    dot: count(r => r.dot === 'fail'),
+    doh: count(r => r.doh === 'fail' || r.doh === 'partial'),
+    cert: count(r => r.doh === 'cert' || r.dot === 'cert'),
+    mitm: count(r => r.doh === 'mitm' || r.dot === 'mitm'),
+    dohMitm: count(r => r.doh === 'mitm'),
+    noCa: count(r => r.dot === 'no_ca' || r.doh === 'no_ca'),
+    missing: count(r => r.udp !== 'none' && (r.udp === 'skip' || ['unknown','timeout'].includes(r.subst))),
+    tlsOnly: count(r => r.dot === 'tls')
+  };
+}
+
+function dnsCountsText(c){
+  return t('Совпадения {0}/{1}, тайм-ауты {2}, без эталона {3}', c.matched, c.compared, c.timeouts, c.unknown);
+}
+
+function dnsTransportText(udp, doh, dot){
+  const protoText = v => {
+    switch(v){
+      case 'ok': return 'OK';
+      case 'mitm': return t('MITM');
+      case 'cert': return t('Ошибка сертификата');
+      case 'no_ca': return t('Нет CA');
+      case 'partial': return t('Частично');
+      default: return t('Сбой');
+    }
+  };
   const proto = (v, label) => (v && v !== 'none') ? [label + ': ' + protoText(v)] : [];
-  let sub = ['UDP: ' + (udp === 'ok' ? 'OK' : (udp === 'fail' ? t('Блок') : '—'))]
-    .concat(proto(doh, 'DoH'), proto(dot, 'DoT')).join(' · ');
-  if(isSubst || subst === 'filtered' || subst === 'timeout') sub += ' · ' + t('Подмена: {0}', detail);
-  const trail = isSubst ? t('ПОДМЕНА') : (subst === 'filtered' ? t('ФИЛЬТР') : (isWarn ? t('СБОЙ') : 'OK'));
+  return ['UDP: ' + (udp === 'ok' ? 'OK' : (udp === 'fail' ? t('Сбой') : '—'))]
+    .concat(proto(doh, 'DoH'), dot === 'tls' ? [t('Только TLS на порту 853')] :
+      dot === 'ok' ? [t('Ответ DNS на порту 853 не проверен')] : proto(dot, dot === 'mitm' ? 'DoT' : 'TLS/853')).join(' · ');
+}
+
+function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail, dnsCounts){
+  const isSubst = DNS_SUBSTITUTED.includes(subst);
+  const isWarn = !isSubst && (udp === 'fail' || udp === 'skip' ||
+    (udp === 'ok' && ['timeout','filtered','unknown'].includes(subst)) ||
+    [doh,dot].some(v => ['fail','partial','cert','mitm'].includes(v)));
+  const unavailable = [doh,dot].includes('no_ca') || udp === 'skip' ||
+    (udp === 'ok' && subst === 'unknown') || (udp === 'none' && doh === 'none' && dot === 'none');
+  const stClass = isSubst ? 'bad' : isWarn ? 'warn' : unavailable ? 'info' : 'ok';
+  const icName = isSubst ? 'warn' : isWarn ? 'close' : unavailable ? 'info' : 'check';
+  let sub = dnsTransportText(udp, doh, dot);
+  if(isSubst || subst === 'filtered' || subst === 'timeout') sub += ' · ' + detail;
+  if(dnsCounts && (dnsCounts.timeouts || dnsCounts.unknown)) sub += ' · ' + dnsCountsText(dnsCounts);
+  const trail = isSubst ? t('ПОДМЕНА') : subst === 'filtered' ? t('ФИЛЬТР') :
+    unavailable ? '—' : isWarn ? t('СБОЙ') : 'OK';
   const ipTag = (ip && ip !== '-') ? ' <span class="muted li-mono">(' + esc(ip) + ')</span>' : '';
   return '<div class="list-item two-line" id="dnsrow' + i + '">' +
     '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
@@ -525,7 +578,7 @@ function resetTestResults(){
   /* The summary is a list of its own and stays hidden until a run fills it, so
      clearing its markup is not enough — a stale total would outlive the rows. */
   if($('test-wl-sum')){ $('test-wl-sum').innerHTML = ''; $('test-wl-sum').hidden = true; }
-  webResults = {}; tcp16Results = {}; wlResults = {}; wlSum = null; dnsResults = {}; tgResults = {}; lastRecommendation = null; dnsTruth = null; probeTool = '';
+  webResults = {}; tcp16Results = {}; wlResults = {}; wlSum = null; dnsResults = {}; tgResults = {}; tgMedia = null; tgAffinity = null; dnsTruth = null; probeTool = '';
   quicStatusResult = null; tlsDiffResult = null; discoveredGoogleVideoCdn = null; discoveredGoogleVideoOrigin = null; discoveredGoogleVideoDelivery = null; discoveredGoogleVideoPool = null;
   const recEl = $('test-recommendation');
   if(recEl){ recEl.hidden = true; recEl.innerHTML = ''; }
@@ -536,9 +589,10 @@ function resetTestResults(){
 let testRunToken = 0;
 
 async function stopTest(){
-  if(!testRunning) return;
+  if(!testRunning || testCancelled) return;
   testCancelled = true;
-  testRunToken++;
+  const token = ++testRunToken;
+  testIncomplete = true;
   if(webViewAbortCtrl){
     try { webViewAbortCtrl.abort(); } catch(_){}
   }
@@ -547,8 +601,14 @@ async function stopTest(){
     tb.disabled = true;
     tb.innerHTML = '<span class="spinner"></span><span>' + esc(t('Остановка…')) + '</span>';
   }
-  await ctlx(['probe-cancel']);
-  toast(t('Проверка остановлена'));
+  try {
+    const result = await ctlx(['probe-cancel']);
+    toast(result.code ? t('Не удалось подтвердить остановку') : t('Проверка остановлена'));
+  } catch(_) {
+    toast(t('Не удалось подтвердить остановку'));
+  } finally {
+    if(token === testRunToken) finishProbeRun();
+  }
 }
 
 async function loadGoogleVideoCdn(runToken){
@@ -606,7 +666,7 @@ async function runTest(){
 
   let targetDomain = '';
   const domainInput = $('test-domain');
-  if(domainInput && domainInput.value.trim()){
+  if(['all','web','ru'].includes(currentTestTab) && domainInput && domainInput.value.trim()){
     targetDomain = cleanDomainInput(domainInput.value);
     if(!/^[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9]{2,})$/.test(targetDomain)){
       toast(t('Некорректный домен'));
@@ -629,7 +689,9 @@ async function runTest(){
   if($('test-empty')) $('test-empty').hidden = true;
 
   resetTestResults();
-
+  testResultTab = currentTestTab;
+  testIncomplete = true;
+  const dnsCountsByIndex = {};
   const hosts = [];
   let tool = '';
 
@@ -644,7 +706,7 @@ async function runTest(){
       }
     } else if(p[0] === 'H') {
       hosts[+p[1]] = p[2];
-      webResults[p[1]] = {host: p[2], list: []};
+      webResults[p[1]] = {host: p[2], list: [], expected:4};
       $('tr').insertAdjacentHTML('beforeend', testRow(p[1], p[2]));
     } else if(p[0] === 'R' && webResults[p[1]]) {
       const v = (p[3] || '').split(' ');
@@ -657,9 +719,9 @@ async function runTest(){
             ? { ok: false, skip: true, reason: v[1] || 'skip', proto }
             : { ok: false, reason: v[1] || 'other', proto });
       webResults[p[1]].list.push(resItem);
-      const active = webResults[p[1]].list.filter(x => !x.skip);
+      const {ok, total} = webCounts(webResults[p[1]].list);
       const rowEl = $('tr' + p[1]);
-      if(rowEl) rowEl.textContent = active.filter(x => x.ok).length + '/' + active.length;
+      if(rowEl) rowEl.textContent = ok.length + '/' + total;
       if(hosts.length > 0 && typeof setProgress === 'function'){
         const doneCount = Object.values(webResults).filter(x => x.list && x.list.length >= 4).length;
         setProgress(10 + (doneCount / hosts.length) * 80);
@@ -691,20 +753,25 @@ async function runTest(){
       else if($('test-wl-list')) $('test-wl-list').insertAdjacentHTML('beforeend', rowHtml);
     } else if(p[0] === 'TG') {
       const idx = p[1], name = p[2], ip = p[3], st = p[4], detail = p[5];
-      tgResults[idx] = {name, ip, status: st, detail};
+      tgResults[idx] = {name, ip, status: st, detail:st === 'ok' ? parseInt(detail, 10) : detail};
       const existing = $('tgrow' + idx);
       const rowHtml = renderTgRow(idx, name, ip, st, detail);
       if(existing) existing.outerHTML = rowHtml;
       else if($('test-tg-list')) $('test-tg-list').insertAdjacentHTML('beforeend', rowHtml);
+    } else if(p[0] === 'TG_AFFINITY') {
+      tgAffinity = p[3] === 'primary_media' ? {name:p[1], latency:p[4]} : null;
     } else if(p[0] === 'TG_MEDIA') {
+      tgMedia = {status:p[1], speed:p[2]};
       if($('test-tg-list')) $('test-tg-list').insertAdjacentHTML('beforeend', renderTgMediaRow(p[1], p[2]));
     } else if(p[0] === 'DNS_TRUTH') {
-      dnsTruth = { measured: p[1] === 'measured', n: +p[2] || 0 };
+      dnsTruth = { measured: p[1] === 'measured', partial: p[1] === 'partial', n: +p[2] || 0 };
+    } else if(p[0] === 'DNS_COUNTS') {
+      dnsCountsByIndex[p[1]] = {compared:+p[2], matched:+p[3], timeouts:+p[4], unknown:+p[5]};
     } else if(p[0] === 'DNS') {
       const idx = p[1], name = p[2], ip = p[3], udp = p[4], doh = p[5], dot = p[6], subst = p[7], detail = p[8];
-      dnsResults[idx] = {name, ip, udp, doh, dot, subst, detail};
+      dnsResults[idx] = {name, ip, udp, doh, dot, subst, detail, counts:dnsCountsByIndex[idx]};
       const existing = $('dnsrow' + idx);
-      const rowHtml = renderDnsRow(idx, name, ip, udp, doh, dot, subst, detail);
+      const rowHtml = renderDnsRow(idx, name, ip, udp, doh, dot, subst, detail, dnsCountsByIndex[idx]);
       if(existing) existing.outerHTML = rowHtml;
       else if($('test-dns-list')) $('test-dns-list').insertAdjacentHTML('beforeend', rowHtml);
     } else if(p[0] === 'QUIC_STATUS') {
@@ -722,12 +789,13 @@ async function runTest(){
 
   try {
     await stat(true);
+    if(runToken !== testRunToken) return;
     renderTestWarn();
     await refreshNetInfo();
     if(testCancelled || runToken !== testRunToken) return;
-    loadGoogleVideoCdn(runToken);
+    if(['all','web','ru'].includes(testResultTab)) loadGoogleVideoCdn(runToken);
 
-    const args = ['probe-dpi', currentTestTab];
+    const args = ['probe-dpi', testResultTab];
     if(targetDomain) args.push(targetDomain);
     /* Budgets follow the number of targets each tab sweeps, not one number for
        all: the DNS tab probes 44 resolvers over three transports, TCP16 walks
@@ -736,49 +804,55 @@ async function runTest(){
        pays for the baseline twice over — a handshake and a 20 KB request per
        target — and then for the search, which only runs where something is
        blocked. */
-    const budget = currentTestTab === 'all' ? 480000
-      : (currentTestTab === 'whitelist' ? 420000
-      : ((currentTestTab === 'web' || currentTestTab === 'ru') ? 240000 : 300000));
+    const budget = testResultTab === 'all' ? 480000
+      : (testResultTab === 'whitelist' ? 420000
+      : ((testResultTab === 'web' || testResultTab === 'ru') ? 240000 : 300000));
     const r = await ctlx(args, budget, onLine);
     if(!testCancelled && runToken === testRunToken){
-      if(tool === 'none' || (r.code && !hosts.length && (currentTestTab === 'web' || targetDomain))) {
-        await runTestWebView(targetDomain);
+      if((tool === 'none' || (r.code && !hosts.length)) && ['web','ru','all'].includes(testResultTab)){
+        await runTestWebView(targetDomain, runToken);
+        if(runToken === testRunToken) testIncomplete = testResultTab === 'all';
       } else {
+        testIncomplete = !!r.code || tool === 'none';
         Object.keys(webResults).forEach(i => {
           if(webResults[i].list.length < 4) {
-            finishTestRow(i, webResults[i].list.length ? webResults[i].list : [{ok: false, reason: 'timeout'}]);
+            finishTestRow(i, webResults[i].list);
           }
         });
       }
     }
   } finally {
-    if(runToken !== testRunToken) return;
-    if(typeof setProgress === 'function') setProgress(null);
-    testRunning = false;
-    if(testCancelled){
-      document.querySelectorAll('#tr .list-item, #test-tcp16-list .list-item, #test-dns-list .list-item, #test-tg-list .list-item').forEach(el => {
-        if(el.querySelector('.spinner')){
-          const liSec = el.querySelector('.li-secondary');
-          if(liSec) liSec.textContent = t('Прервано');
-          const liTrail = el.querySelector('.li-trail');
-          if(liTrail) liTrail.textContent = '—';
-          const st = el.querySelector('.status');
-          if(st){
-            st.className = 'status warn';
-            st.innerHTML = icon('close', 's16');
-          }
-        }
-      });
-    }
-    if(tb){
-      tb.classList.remove('danger');
-      tb.disabled = false;
-      tb.innerHTML = icon('play', 's18') + '<span>' + esc(t('Проверить снова')) + '</span>';
-    }
-    if(!testCancelled){
-      renderRecommendation();
-    }
+    if(runToken === testRunToken) finishProbeRun();
   }
+}
+
+function finishProbeRun(){
+  const tb = $('tb');
+  webViewAbortCtrl = null;
+  if(typeof setProgress === 'function') setProgress(null);
+  testRunning = false;
+  if(testCancelled){
+    document.querySelectorAll('#tr .list-item, #test-tcp16-list .list-item, #test-dns-list .list-item, #test-tg-list .list-item').forEach(el => {
+      if(el.querySelector('.spinner')){
+        const liSec = el.querySelector('.li-secondary');
+        if(liSec) liSec.textContent = t('Прервано');
+        const liTrail = el.querySelector('.li-trail');
+        if(liTrail) liTrail.textContent = '—';
+        const st = el.querySelector('.status');
+        if(st){
+          st.className = 'status warn';
+          st.innerHTML = icon('close', 's16');
+        }
+      }
+    });
+  }
+  if(tb){
+    tb.classList.remove('danger');
+    tb.disabled = false;
+    tb.innerHTML = icon('play', 's18') + '<span>' + esc(t('Проверить снова')) + '</span>';
+  }
+  renderQuicIndicator();
+  if(!testCancelled) renderRecommendation();
 }
 
 /* Fallback: fetch from the WebView */
@@ -793,17 +867,20 @@ async function probeFetch(u, signal){
   }
 }
 
-async function runTestWebView(targetDomain){
+async function runTestWebView(targetDomain, runToken = testRunToken){
+  const signal = webViewAbortCtrl?.signal;
+  const cancelled = () => testCancelled || runToken !== testRunToken || signal?.aborted;
   setHTML('test-warn', $('test-warn').innerHTML + banner('', 'warn',
     t('На устройстве нет curl или busybox wget с TLS — проверка идёт через WebView и показывает лишь приблизительную картину.')), false);
   let hosts;
   if(targetDomain){
     hosts = [targetDomain];
   } else {
-    const listName = currentTestTab === 'ru' ? 'probe_ru' : 'probe_hosts';
+    const listName = testResultTab === 'ru' ? 'probe_ru' : 'probe_hosts';
     const r = await ctlx(['get-list', listName]);
     hosts = (r.code ? '' : r.out).split('\n').map(s => s.trim()).filter(s => s && s[0] !== '#');
   }
+  if(cancelled()) return;
   setHTML('tr', hosts.map((h, i) => testRow(i, h)).join(''), false);
   if(!hosts.length){
     if($('test-empty')) $('test-empty').hidden = false;
@@ -811,22 +888,23 @@ async function runTestWebView(targetDomain){
     return;
   }
   for(let i = 0; i < hosts.length; i++){
-    if(testCancelled) break;
+    if(cancelled()) return;
     const h = hosts[i];
     const out = [];
     for(let k = 0; k < 3; k++){
-      if(testCancelled) break;
+      if(cancelled()) return;
       const subCtrl = new AbortController();
       const onParentAbort = () => subCtrl.abort();
-      if(webViewAbortCtrl) webViewAbortCtrl.signal.addEventListener('abort', onParentAbort);
+      if(signal) signal.addEventListener('abort', onParentAbort);
       const tm = setTimeout(() => subCtrl.abort(), 6000);
       try {
         out.push(await probeFetch(h, subCtrl.signal));
       } finally {
         clearTimeout(tm);
-        if(webViewAbortCtrl) webViewAbortCtrl.signal.removeEventListener('abort', onParentAbort);
+        if(signal) signal.removeEventListener('abort', onParentAbort);
       }
     }
+    if(cancelled()) return;
     webResults[i] = { host: h, list: out };
     if(typeof setProgress === 'function') setProgress(((i + 1) / hosts.length) * 100);
     finishTestRow(i, out);
@@ -842,7 +920,7 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
 
   if(!webKeys.length && !tcpKeys.length && !dnsKeys.length) return null;
 
-  let totalWeb = webKeys.length;
+  let totalWeb = 0, incompleteWeb = 0, partialWeb = 0;
   let okWeb = 0;
   let rstCount = 0;
   let alertCount = 0;
@@ -852,13 +930,19 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
 
   webKeys.forEach(k => {
     const list = (webRes[k].list || []).filter(x => !x.skip);
+    if(!list.length || webRes[k].list.length < webRes[k].expected){
+      incompleteWeb++;
+      return;
+    }
+    totalWeb++;
     const oks = list.filter(x => x.ok);
     const quicQuirkOk = isQuicQuirkHost(webRes[k].host) && oks.some(x => x.proto === 4);
     const reasons = list.filter(x => !x.ok).map(x => x.reason);
     const mtlsOnly = reasons.length > 0 && reasons.every(r => r === 'mtls_required');
-    if(oks.length >= 2 || (list.length > 0 && oks.length === list.length) || quicQuirkOk || mtlsOnly) {
+    if(oks.length && reasons.length && !mtlsOnly) partialWeb++;
+    if(oks.length === list.length || quicQuirkOk || mtlsOnly) {
       okWeb++;
-    } else {
+    } else if(!oks.length){
       if(reasons.some(r => r === 'freeze' || r === 'late_freeze')) freezeCount++;
       else if(reasons.some(r => r === 'tls_alert')) alertCount++;
       else if(reasons.some(r => r === 'tls_rst' || r === 'reset')) rstCount++;
@@ -875,39 +959,36 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
     else if(st === 'clean') tcp16Clean++;
   });
 
-  let dnsHijacked = 0;
-  let dnsUdpBlocked = 0;
-  let dnsDotBlocked = 0;
-  let dnsDotMitm = 0;
-  let dnsDohMitm = 0;
-  dnsKeys.forEach(k => {
-    const r = dnsRes[k];
-    if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) dnsHijacked++;
-    if(r.udp === 'fail') dnsUdpBlocked++;
-    if(r.dot === 'fail') dnsDotBlocked++;
-    if(r.dot === 'mitm') dnsDotMitm++;
-    if(r.doh === 'mitm') dnsDohMitm++;
-  });
+  const dns = dnsStats(Object.values(dnsRes || {}));
+  const {subst:dnsHijacked, udp:dnsUdpBlocked, dot:dnsDotBlocked} = dns;
 
   const tlsVerdicts = Object.values(tlsObj).map(x => x && x.verdict).filter(Boolean);
   const hasIpDrop = tlsVerdicts.includes('ip_drop');
   const hasSniFilter = tlsVerdicts.includes('sni_filter');
 
   const failWeb = totalWeb - okWeb;
-  const isClean = (failWeb === 0 && tcp16Detected === 0);
+  const incompleteTcp = tcpKeys.some(k => !['clean','detected'].includes(tcp16Res[k].status));
+  const incompleteDns = dnsKeys.length && (dns.subst || dns.missing || dns.udp || dns.doh || dns.dot ||
+    dns.cert || dns.mitm || dns.noCa || dns.filtered || !dns.compared);
+  const inconclusive = !!(incompleteWeb || (!tcp16Detected && !rstCount && !alertCount && !dropCount &&
+    (!totalWeb && !tcp16Clean || partialWeb || otherFailWeb || incompleteTcp || incompleteDns)));
+  const isClean = !inconclusive && failWeb === 0 && tcp16Detected === 0;
 
-  let strategy = 'fake_tls_auto';
-  let altStrategies = ['alt4_mod', 'alt11'];
+  let strategy = '';
+  let altStrategies = [];
   let summaryTitle = '';
   let reason = '';
   let ipDrop = false;
 
-  if(isClean){
+  if(inconclusive){
+    summaryTitle = t('Недостаточно данных');
+    reason = t('Часть проверок не выполнена или дала неоднозначный результат.');
+  } else if(isClean){
     const cur = (typeof currentStrategy !== 'undefined' && currentStrategy) ? currentStrategy : 'default';
     strategy = cur;
     altStrategies = cur === 'default' ? ['fake_tls_auto', 'alt4_mod'] : ['default', 'fake_tls_auto'];
     summaryTitle = t('Блокировок не обнаружено');
-    reason = t('Все проверенные сайты и соединения к CDN работают стабильно без вмешательства DPI.');
+    reason = t('В завершённых проверках признаков блокировки нет.');
   } else if(tcp16Detected > 0){
     if(alertCount > 0 || rstCount > 0){
       strategy = 'fake_tls_auto_alt2';
@@ -932,8 +1013,6 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
     reason = t('DPI инжектирует пакеты TCP RST и глушит сессии. Рекомендуется отправка фейкового ClientHello или Anti-Throttle (rst_flood).');
   } else if(dropCount > 0 && hasIpDrop && !hasSniFilter){
     ipDrop = true;
-    strategy = '';
-    altStrategies = [];
     summaryTitle = t('Обнаружена IP-блокировка (IP-дроп)');
     reason = t('Удалённый IP не отвечает даже при подстановке нейтрального SNI (контрольное соединение работает). Пакетные стратегии nfqws2 при адресной блокировке не помогают — используйте VPN или туннель.');
   } else if(dropCount > 0){
@@ -941,29 +1020,17 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
     altStrategies = ['anti_throttle', 'universal_v12'];
     summaryTitle = t('Обнаружен тихий сброс (Drop / Timeout)');
     reason = t('DPI молча отбрасывает пакеты без ответа. Рекомендуется стратегия с повышенным числом повторов (repeats=8) или Anti-Throttle.');
-  } else {
-    strategy = 'eduncey';
-    altStrategies = ['hardcorp74', 'fake_tls_auto'];
-    summaryTitle = t('Смешанный профиль цензуры');
-    reason = t('Обнаружен нестандартный профиль блокировок. Рекомендуется адаптивная стратегия с циклическим самоподбором методов (circular).');
   }
 
   let dnsWarning = '';
-  if(dnsHijacked > 0){
-    dnsWarning = t('Внимание: ответы DNS подменяются ({0} серверов). Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsHijacked);
-  } else if(dnsUdpBlocked > 0){
-    dnsWarning = t('Внимание: DNS по UDP не отвечает ({0} серверов) — провайдер блокирует запросы. Рекомендуется включить «Частный DNS» (DoH) в настройках системы.', dnsUdpBlocked);
-  } else if(dnsDotMitm > 0){
-    dnsWarning = t('Внимание: DoT-соединение перехватывается ({0} серверов) — на порту 853 предъявлен чужой сертификат.', dnsDotMitm);
-  } else if(dnsDohMitm > 0){
-    dnsWarning = t('Внимание: DoH-соединение перехватывается ({0} серверов) — предъявлен чужой сертификат.', dnsDohMitm);
-  } else if(dnsDotBlocked > 0){
-    dnsWarning = t('Внимание: DoT (порт 853) блокируется ({0} серверов) — шифрованный DNS по TLS недоступен.', dnsDotBlocked);
-  }
+  if(dnsHijacked) dnsWarning = t('Ответы DNS отличаются от эталона у {0} серверов.', dnsHijacked);
+  else if(dns.cert || dns.mitm) dnsWarning = t('Не удалось подтвердить подлинность DNS-сервера.');
+  else if(incompleteDns) dnsWarning = t('Проверка DNS неполная');
 
   return {
     strategy,
     altStrategies,
+    inconclusive,
     title: summaryTitle,
     reason,
     dnsWarning,
@@ -977,49 +1044,40 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
    a packet-level strategy to fix there, so it gets its own verdict and no
    strategy autoselection at all. */
 function renderDnsVerdict(el){
-  const rows = Object.keys(dnsResults).map(k => dnsResults[k]);
-  let subst = 0, udp = 0, dot = 0, filtered = 0, doh = 0, mitm = 0, dohMitm = 0, noCa = 0;
-  rows.forEach(r => {
-    if(DNS_SUBSTITUTED.indexOf(r.subst) >= 0) subst++;
-    if(r.subst === 'filtered') filtered++;
-    if(r.udp === 'fail') udp++;
-    if(r.dot === 'fail') dot++;
-    if(r.dot === 'mitm') mitm++;
-    if(r.doh === 'mitm') dohMitm++;
-    if(r.doh === 'fail') doh++;
-    if(r.dot === 'no_ca' || r.doh === 'no_ca') noCa++;
-  });
-  const total = rows.length;
-  let title, reason, cls = 'ok';
+  const rows = Object.values(dnsResults);
+  const {subst, compared, udp, dot, filtered, doh, mitm, dohMitm, cert, noCa, missing, tlsOnly} = dnsStats(rows);
+  let title, reason, cls = 'warn';
   if(subst > 0){
     cls = 'err';
     title = t('Обнаружена подмена DNS');
-    reason = t('{0} из {1} серверов вернули не тот ответ на заблокированное имя: запросы перехватываются провайдером или прокси. Включите «Частный DNS» (DoH) в настройках системы.', subst, total);
-  } else if(dohMitm > 0){
-    cls = 'err';
-    title = t('Шифрованный DNS перехватывается');
-    reason = t('{0} серверов предъявили чужой TLS-сертификат на DoH/DoT: соединение расшифровывается по пути.', mitm + dohMitm);
+    reason = t('Ответ отличается от эталона у {0} из {1} проверенных UDP-резолверов.', subst, compared);
   } else if(mitm > 0){
     cls = 'err';
-    title = t('DoT перехватывается');
-    reason = t('{0} серверов предъявили на порту 853 чужой сертификат: соединение расшифровывается по пути. Смените резолвер или перейдите на DoH.', mitm);
-  } else if(udp > 0 || doh > 0){
-    cls = 'warn';
+    title = dohMitm ? t('Шифрованный DNS перехватывается') : t('DoT перехватывается');
+    reason = t('Затронуто серверов: {0}', mitm);
+  } else if(cert){
+    title = t('Ошибка сертификата');
+    reason = t('Не удалось проверить сертификаты серверов: {0}. Причина не установлена.', cert);
+  } else if(udp || doh || dot){
     title = t('DNS отвечает с ограничениями');
-    reason = t('{0} серверов недоступны по UDP, {1} — по DoH. Подмены ответов не обнаружено, но часть резолверов сеть не пропускает.', udp, doh);
-  } else if(dot > 0){
-    cls = 'warn';
-    title = t('DoT блокируется');
-    reason = t('{0} серверов не отвечают по TLS на порту 853: шифрованный DNS по DoT сеть не пропускает, DoH при этом работает.', dot);
+    reason = t('Ошибки или неполные ответы. UDP — {0}, DoH — {1}, порт 853 — {2}.', udp, doh, dot);
+  } else if(!compared || missing || noCa || filtered || !dnsTruth?.measured || testIncomplete){
+    title = t('Проверка DNS неполная');
+    reason = t('Сравнено UDP-резолверов: {0}. Неполные результаты: {1}.', compared, missing);
   } else {
-    title = t('DNS без перехвата');
-    reason = t('Все проверенные резолверы отвечают, ответы совпадают с эталоном шифрованных резолверов.');
+    cls = 'ok';
+    title = t('Ответы DNS совпадают');
+    reason = t('Ответы проверенных UDP-резолверов совпали с эталоном.');
   }
   let html = '<div class="subhead-row mt-0">' +
     '<span class="subhead plain">' + esc(t('Проверка DNS и перехват')) + '</span>' +
-    '<span class="pill tonal badge">' + esc(title) + '</span>' +
+    '<span class="pill tonal badge ' + cls + '">' + esc(title) + '</span>' +
   '</div>' +
-  '<div class="t-body-medium">' + esc(reason) + '</div>';
+  '<div class="t-body-medium' + (cls === 'ok' ? '' : ' helper ' + cls) + '">' + esc(reason) + '</div>';
+  if((udp || doh || dot) && (subst || mitm || cert)){
+    html += '<div class="helper warn mt-sm">' +
+      esc(t('Ошибки или неполные ответы. UDP — {0}, DoH — {1}, порт 853 — {2}.', udp, doh, dot)) + '</div>';
+  }
   if(filtered > 0){
     html += '<div class="helper mt-sm">' + icon('info', 's16') + ' ' +
       esc(t('{0} серверов фильтруют по закону (НСДИ, MSK-IX) — это не перехват провайдера.', filtered)) + '</div>';
@@ -1030,12 +1088,12 @@ function renderDnsVerdict(el){
   }
   /* Without a measured truth only the shape of an answer can be judged, never
      the address in it, so a clean result here is weaker than it looks. */
+  if(tlsOnly){
+    html += '<div class="helper mt-sm">' + esc(t('На порту 853 проверено только TLS-соединение. Ответ DNS не измерялся.')) + '</div>';
+  }
   if(dnsTruth && !dnsTruth.measured){
     html += '<div class="helper warn mt-sm">' + icon('warn', 's16') + ' ' +
-      esc(t('Эталон не измерен: шифрованные резолверы не ответили, поэтому подмена по чужому IP не проверялась. Запустите проверку при выключенном обходе.')) + '</div>';
-  }
-  if(cls !== 'ok'){
-    html += '<div class="helper ' + (cls === 'err' ? 'err' : 'warn') + ' mt-sm">' + icon('warn', 's16') + ' ' + esc(title) + '</div>';
+      esc(dnsTruth.partial ? t('Эталон получен только для части имён.') : t('Эталон не измерен. Сравнение IP-адресов недоступно.')) + '</div>';
   }
   el.innerHTML = html;
   updateAddHostsBtn();
@@ -1052,7 +1110,7 @@ function renderWlVerdict(el){
   const volume = rows.filter(r => r.status === 'volume');
   const blocked = wlSum ? wlSum.blocked : rows.filter(r => r.status !== 'clean').length;
   let title, reason, cls = 'ok';
-  if(!wlSum){
+  if(!wlSum || testIncomplete){
     cls = 'warn';
     title = t('Проверка не завершилась');
     reason = t('Результатов нет: перебор не дошёл до конца. Запустите проверку ещё раз.');
@@ -1087,12 +1145,42 @@ function renderWlVerdict(el){
   updateAddHostsBtn();
 }
 
+function selectedRecommendation(){
+  const tab = currentTestTab;
+  if(['dns','tg','whitelist'].includes(tab)) return null;
+  const web = tab === 'all' || (tab === 'web' && testResultTab !== 'ru') ||
+    (tab === 'ru' && testResultTab === 'ru');
+  const tcp = tab === 'all' || tab === 'tcp16';
+  const rec = analyzeProbeResults(web ? webResults : {}, tcp ? tcp16Results : {},
+    tab === 'all' ? dnsResults : {}, web ? tlsDiffResult : {});
+  const unfinished = testRunning || testCancelled || testIncomplete;
+  const partial = tab === 'all' && (Object.values(tgResults).some(r => r.status !== 'ok') ||
+    (tgMedia && tgMedia.status !== 'ok') || (dnsTruth && !dnsTruth.measured) ||
+    (testResultTab === 'all' && (!Object.keys(webResults).length || !Object.keys(tcp16Results).length ||
+      !Object.keys(dnsResults).length || !Object.keys(tgResults).length)));
+  if(!rec && tab !== testResultTab) return null;
+  if(!rec || unfinished || (partial && rec.isClean)){
+    return {inconclusive:true, title:unfinished ? t('Проверка не завершена') : t('Недостаточно данных'),
+      reason:rec ? t('Часть проверок не выполнена или дала неоднозначный результат.') : t('Нет результатов измерений')};
+  }
+  return rec;
+}
+
+function telegramSummary(){
+  const rows = Object.values(tgResults);
+  const parts = [t('Доступно дата-центров TCP — {0} из {1}', rows.filter(r => r.status === 'ok').length, rows.length)];
+  if(tgMedia) parts.push(t('Скорость медиа Telegram') + ' — ' +
+    (tgMedia.status === 'ok' ? tgMedia.speed : tgMedia.status === 'skip' ? t('Пропущено') : t('Недоступно')));
+  parts.push(t('Дата-центр для медиа') + ' — ' + (tgAffinity ? tgAffinity.name + ' (' + tgAffinity.latency + ')' : t('Не определён')));
+  if(testIncomplete) parts.push(t('Проверка не завершена'));
+  return parts.join(' · ');
+}
+
 function renderRecommendation(){
   const el = $('test-recommendation');
   if(!el) return;
   if(currentTestTab === 'whitelist'){
-    lastRecommendation = null;
-    if(!Object.keys(wlResults).length && !wlSum){
+    if(!Object.keys(wlResults).length && !wlSum && testResultTab !== 'whitelist'){
       el.hidden = true;
       el.innerHTML = '';
       return;
@@ -1102,8 +1190,7 @@ function renderRecommendation(){
     return;
   }
   if(currentTestTab === 'dns'){
-    lastRecommendation = null;
-    if(!Object.keys(dnsResults).length){
+    if(!Object.keys(dnsResults).length && testResultTab !== 'dns'){
       el.hidden = true;
       el.innerHTML = '';
       return;
@@ -1112,8 +1199,12 @@ function renderRecommendation(){
     renderDnsVerdict(el);
     return;
   }
-  const rec = analyzeProbeResults(webResults, tcp16Results, dnsResults);
-  lastRecommendation = rec;
+  if(currentTestTab === 'tg'){
+    el.hidden = !Object.keys(tgResults).length && !tgMedia && testResultTab !== 'tg';
+    el.innerHTML = el.hidden ? '' : '<div class="t-body-medium">' + esc(telegramSummary()) + '</div>';
+    return;
+  }
+  const rec = selectedRecommendation();
   if(!rec){
     el.hidden = true;
     el.innerHTML = '';
@@ -1126,7 +1217,7 @@ function renderRecommendation(){
   const stratTitle = rec.strategy ? (typeof strategyName === 'function' ? strategyName(rec.strategy) : rec.strategy) : '';
 
   let html = '<div class="subhead-row mt-0">' +
-    '<span class="subhead plain">' + esc(t('Автоподбор стратегии')) + '</span>' +
+    '<span class="subhead plain">' + esc(rec.inconclusive ? t('Результат проверки') : t('Автоподбор стратегии')) + '</span>' +
     '<span class="pill tonal badge">' + esc(rec.title) + '</span>' +
   '</div>' +
   '<div class="t-body-medium">' + esc(rec.reason) + '</div>';
@@ -1135,6 +1226,10 @@ function renderRecommendation(){
     html += '<div class="helper err mt-sm">' + icon('warn', 's16') + ' ' + esc(rec.dnsWarning) + '</div>';
   }
 
+  if(rec.inconclusive){
+    el.innerHTML = html;
+    return;
+  }
   html += '<div class="row wrap gap-sm mt-md">';
   if(rec.strategy){
     html += '<button class="btn with-icon state ' + (isCurrent ? 'tonal' : '') + '" onclick="applyRecommendedStrategy(' + jsArg(rec.strategy) + ')"' + (isCurrent ? ' disabled' : '') + '>' +
@@ -1179,13 +1274,14 @@ function renderQuicIndicator(){
   if(!el) return;
   const quicKeys = Object.keys(quicStatusResult || {});
   const tlsKeys = Object.keys(tlsDiffResult || {});
-  if(!quicKeys.length && !tlsKeys.length && !discoveredGoogleVideoCdn){
+  if(!['all','web','ru'].includes(currentTestTab) || (!quicKeys.length && !tlsKeys.length && !discoveredGoogleVideoCdn)){
     el.hidden = true;
     el.innerHTML = '';
     return;
   }
   el.hidden = false;
 
+  const failedQuic = quicKeys.some(k => quicStatusResult[k].verdict === 'failed');
   let hasBlockedQuic = false;
   let hasOkQuic = false;
   quicKeys.forEach(k => {
@@ -1199,7 +1295,7 @@ function renderQuicIndicator(){
   tlsKeys.forEach(k => {
     const v = tlsDiffResult[k].verdict;
     if(v === 'ip_drop') hasIpDrop = true;
-    if(v === 'tls13_blocked' || v === 'tls12_blocked' || v === 'both_blocked' || v === 'sni_case_bypass' || v === 'ip_drop' || v === 'sni_filter'){
+    if(v && v !== 'both_ok'){
       if(!hasIpDrop || v === 'ip_drop'){
         tlsDiffSummary = TLS_DIFF_TEXT[v] ? t(TLS_DIFF_TEXT[v]) : t(tlsDiffResult[k].desc);
         isInfoTls = (v === 'sni_case_bypass' || v === 'sni_filter');
@@ -1207,10 +1303,11 @@ function renderQuicIndicator(){
     }
   });
 
-  const quicBadgeClass = hasBlockedQuic ? 'bad' : (hasOkQuic ? 'ok' : 'info');
+  const quicBadgeClass = hasBlockedQuic ? 'bad' : failedQuic ? 'warn' : (hasOkQuic ? 'ok' : 'info');
   const quicBadgeText = hasBlockedQuic
     ? t('QUIC глушится ТСПУ')
-    : (hasOkQuic ? t('QUIC доступен') : t('QUIC проверяется'));
+    : failedQuic ? (hasOkQuic ? t('QUIC доступен частично') : t('QUIC недоступен'))
+    : hasOkQuic ? t('QUIC доступен') : testRunning ? t('QUIC проверяется') : t('QUIC не измерен');
 
   let descText = '';
   const avoidBlockQuic = discoveredGoogleVideoDelivery === 'sabr_quic' ||
@@ -1220,8 +1317,8 @@ function renderQuicIndicator(){
     descText = avoidBlockQuic
       ? t('DPI глушит UDP/QUIC на части хостов, но видео доставки YouTube требует QUIC — не отключайте QUIC вслепую.')
       : t('DPI отбрасывает UDP/QUIC (HTTP/3) пакеты. Рекомендуется активировать «Блокировать QUIC» в настройках модуля для принудительного отката браузера на TCP TLS.');
-  } else if(hasOkQuic){
-    descText = t('Протокол QUIC (HTTP/3) работает без искажений со стороны ТСПУ.');
+  } else if(hasOkQuic && !failedQuic){
+    descText = t(QUIC_STATUS_TEXT.ok);
   }
 
   let html = '<div class="subhead-row mt-0">' +
@@ -1282,11 +1379,12 @@ function copyTestReport(){
   let rep = '### DPI Detector (nfqws2-android)\n\n';
   if(netInfoData){
     rep += `**${t('Сеть')}:** IP: ${netInfoData.ip || '—'} (${netInfoData.loc || '—'}), ${t('Провайдер: {0}', (netInfoData.isp || '—') + ' (' + (netInfoData.asn || '—') + ')')}\n`;
-    rep += `**${t('Обход')}:** ${netInfoData.status === 'running' ? t('Активен') : t('Остановлен')}, ${t('Стратегия')}: ${netInfoData.strategy || '—'}, DNS: ${netInfoData.dns || '—'}\n\n`;
+    rep += `**${t('Обход')}:** ${netInfoData.status === 'running' ? t('Активен') : netInfoData.status === 'stopped' ? t('Остановлен') : '—'}, ${t('Стратегия')}: ${netInfoData.strategy || '—'}, DNS: ${netInfoData.dns || '—'}\n\n`;
   }
-  const rec = lastRecommendation || analyzeProbeResults(webResults, tcp16Results, dnsResults);
-  if(rec && currentTestTab !== 'dns' && currentTestTab !== 'whitelist'){
-    rep += `#### ${t('Анализ и автоподбор стратегии')}:\n`;
+  if(testIncomplete || testRunning || testCancelled) rep += t('Проверка не завершена') + '\n\n';
+  const rec = selectedRecommendation();
+  if(rec){
+    rep += '#### ' + (rec.inconclusive ? t('Результат проверки') : t('Анализ и автоподбор стратегии')) + ':\n';
     rep += `- ${t('Вердикт')}: ${rec.title}\n`;
     if(rec.strategy) rep += `- ${t('Рекомендованная стратегия')}: ${rec.strategy}\n`;
     rep += `- ${t('Обоснование')}: ${rec.reason}\n`;
@@ -1297,9 +1395,11 @@ function copyTestReport(){
     rep += `#### ${t('Сайты и сервисы')}:\n`;
     for(const k of Object.keys(webResults)){
       const item = webResults[k];
-      const ok = item.list.filter(x => x.ok);
+      const {ok, total, skipped} = webCounts(item.list);
       const fails = [...new Set(item.list.filter(x => !x.ok && !x.skip).map(x => t(PROBE_REASON[x.reason] || PROBE_REASON.other)))];
-      rep += `- ${item.host}: ${ok.length}/${item.list.length}` + (ok.length ? ` (${Math.round(ok.reduce((a,x)=>a+x.ms,0)/ok.length)} ${t('мс')})` : '') + (fails.length ? ` [${fails.join(', ')}]` : '') + '\n';
+      if(skipped) fails.push(t('Пропущено') + ' ' + skipped);
+      if(!total || item.list.length < item.expected) fails.push(t('Проверка не завершена'));
+      rep += `- ${item.host}: ${ok.length}/${total}` + (ok.length ? ` (${Math.round(ok.reduce((a,x)=>a+x.ms,0)/ok.length)} ${t('мс')})` : '') + (fails.length ? ` [${fails.join(', ')}]` : '') + '\n';
     }
     rep += '\n';
   }
@@ -1307,7 +1407,12 @@ function copyTestReport(){
     rep += `#### ${t('Блокировки TCP 16-20KB')}:\n`;
     for(const k of Object.keys(tcp16Results)){
       const it = tcp16Results[k];
-      rep += `- ${it.provider} (${it.ip}): ${it.status === 'clean' ? 'OK (' + it.detail + ')' : (it.status === 'detected' ? t('Блок @ {0}', it.detail) : t('Недоступен'))}\n`;
+      const result = it.status === 'clean' ? 'OK (' + it.detail + ')' :
+        it.status === 'detected' ? t('Блок @ {0}', it.detail) :
+        it.status === 'inconclusive' ? t('Неполное измерение TCP16') :
+        it.status === 'early' ? t('Обрыв @ {0}', it.detail) :
+        it.status === 'tls' ? t('TLS-сбой') : t('Недоступен');
+      rep += `- ${it.provider} (${it.ip}): ${result}\n`;
     }
     rep += '\n';
   }
@@ -1323,14 +1428,28 @@ function copyTestReport(){
     if(wlSum) rep += `- ${t('Заблокировано {0} из {1}; имя подошло для {2}', wlSum.blocked, wlSum.total, wlSum.ok)}\n`;
     rep += '\n';
   }
+  if(Object.keys(tgResults).length || tgMedia || tgAffinity){
+    rep += '#### Telegram\n' + telegramSummary() + '\n';
+    for(const dc of Object.values(tgResults)){
+      const tcp = dc.status === 'ok' ? dc.detail + ' ' + t('мс') : t('Соединение не подтверждено');
+      rep += `- ${dc.name}${dc.ip ? ' (' + dc.ip + ')' : ''} TCP — ${tcp}\n`;
+    }
+    rep += '\n';
+  }
   if(Object.keys(dnsResults).length > 0){
     rep += `#### ${t('DNS и перехват')}:\n`;
+    if(dnsTruth && !dnsTruth.measured) rep += (dnsTruth.partial ? t('Эталон получен только для части имён.') :
+      t('Эталон не измерен. Сравнение IP-адресов недоступно.')) + '\n';
     for(const k of Object.keys(dnsResults)){
       const it = dnsResults[k];
-      const protos = [`UDP=${it.udp}`, `DoH=${it.doh}`];
-      if(it.dot && it.dot !== 'none') protos.push(`DoT=${it.dot}`);
-      const kind = it.subst || 'unknown';
-      rep += `- ${it.name} (${it.ip}): ${protos.join(', ')}, ${t('Подмена')}=${kind === 'ok' ? t('НЕТ') : kind.toUpperCase() + ' (' + it.detail + ')'}\n`;
+      const fields = [dnsTransportText(it.udp, it.doh, it.dot)];
+      if(it.counts) fields.push(dnsCountsText(it.counts));
+      if(DNS_SUBSTITUTED.includes(it.subst)) fields.push(t('Подмена') + ' — ' + it.detail);
+      else if(it.subst === 'filtered') fields.push(t('ФИЛЬТР') + ' — ' + it.detail);
+      else if(it.subst === 'timeout') fields.push(it.detail || t('Недостаточно данных'));
+      else if(it.udp !== 'none') fields.push(it.subst === 'ok' && it.udp === 'ok' ?
+        t('Подмена') + ' — ' + t('НЕТ') : t('Недостаточно данных'));
+      rep += `- ${it.name}${it.ip && it.ip !== '-' ? ' (' + it.ip + ')' : ''}: ${fields.join(', ')}\n`;
     }
     rep += '\n';
   }

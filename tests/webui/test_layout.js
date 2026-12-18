@@ -909,6 +909,61 @@ const VIEWPORTS = [
     await eCtx.close();
   }
 
+  sect('diagnostics cancellation and retry');
+  {
+    const ctx = await browser.newContext({viewport:{width:360,height:800},reducedMotion:'reduce'});
+    await ctx.addInitScript(STUB);
+    const page = await ctx.newPage();
+    await page.goto(INDEX);
+    await page.waitForFunction(() => S.running);
+    await page.evaluate(() => {
+      navigate('bench');
+      selectBenchTab('reachability');
+      selectTestTab('web');
+      window.pendingChecks = [];
+      window.stops = 0;
+      window.ctlx = async (args, ms, line) => {
+        if(args[0] === 'probe-dpi'){
+          line('tool\tcurl');
+          return new Promise(resolve => pendingChecks.push({line,resolve}));
+        }
+        if(args[0] === 'probe-cancel' && ++window.stops === 2) throw Error('cancel failed');
+        return {code:0,out:''};
+      };
+    });
+    const button = page.locator('#tb');
+    await button.click();
+    await page.waitForFunction(() => pendingChecks.length === 1);
+    await button.click();
+    await page.waitForFunction(() => !testRunning);
+    truthy(await button.isEnabled(), 'stop unlocks retry while the original command is still pending');
+    await button.click();
+    await page.waitForFunction(() => pendingChecks.length === 2);
+    await page.evaluate(() => {
+      pendingChecks[0].line('H\t9\tstale.invalid');
+      pendingChecks[0].resolve({code:130,out:''});
+    });
+    truthy(await page.evaluate(() => testRunning && !webResults[9] && stops === 1), 'late output and finalization cannot overwrite the next check');
+    await page.evaluate(() => navigate('control'));
+    await page.waitForFunction(() => !testRunning);
+    truthy(await page.evaluate(() => stops === 2 && !$('tb').disabled), 'leaving the page releases the controls even when cancellation fails');
+    await page.evaluate(() => {
+      pendingChecks[1].resolve({code:130,out:''});
+      navigate('bench');
+      selectBenchTab('reachability');
+      window.ctlx = async args => args[0] === 'get-list' ? {code:0,out:'fallback.invalid'} : {code:1,out:''};
+      window.probeFetch = (url, signal) => new Promise(resolve => {
+        window.delayedFetch = () => resolve({ok:true,ms:1});
+        window.fetchSignal = signal;
+      });
+      runTest();
+    });
+    await page.waitForFunction(() => !!window.fetchSignal);
+    await page.evaluate(async () => { await stopTest(); delayedFetch(); });
+    truthy(await page.evaluate(() => fetchSignal.aborted && !testRunning && !Object.keys(webResults).length), 'cancelled WebView fetch cannot publish a result');
+    await ctx.close();
+  }
+
   await require('./lib/material')(browser, INDEX, STUB);
   await browser.close();
 

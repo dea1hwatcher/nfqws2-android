@@ -81,13 +81,13 @@ const tcpDetected = sandbox.renderTcp16Row(1, 'Hetzner', '91.98.156.82', 443, 'd
 truthy(tcpDetected.includes('status bad') && tcpDetected.includes('16KB'), 'TCP16 detected row renders with status bad');
 
 const dnsRow = sandbox.renderDnsRow(0, 'Google', '8.8.8.8', 'ok', 'ok', 'ok', 'ok', 'OK');
-truthy(dnsRow.includes('status ok') && dnsRow.includes('UDP: OK') && dnsRow.includes('DoT: OK'), 'DNS clean row renders with status ok');
+truthy(dnsRow.includes('status ok') && dnsRow.includes('UDP: OK') && dnsRow.includes('Ответ DNS на порту 853 не проверен'), 'legacy port check cannot establish a DNS response');
 
 const dnsHijacked = sandbox.renderDnsRow(1, 'ISP DNS', '192.168.1.1', 'ok', 'none', 'none', 'stub', 'STUB (198.18.0.5)');
 truthy(dnsHijacked.includes('status bad') && dnsHijacked.includes('ПОДМЕНА'), 'DNS substituted row renders with status bad');
 
 const dnsDotBlocked = sandbox.renderDnsRow(2, 'Quad9', '9.9.9.9', 'ok', 'ok', 'fail', 'ok', 'OK');
-truthy(dnsDotBlocked.includes('status warn') && dnsDotBlocked.includes('DoT: Блок'), 'a filtered port 853 renders as DoT blocked');
+truthy(dnsDotBlocked.includes('status warn') && dnsDotBlocked.includes('TLS/853: Сбой'), 'a failed TLS probe does not attribute port filtering');
 
 const dnsFiltered = sandbox.renderDnsRow(3, 'НСДИ', '195.208.4.1', 'ok', 'none', 'none', 'filtered', 'STUB (1.2.3.4)');
 truthy(dnsFiltered.includes('ФИЛЬТР') && !dnsFiltered.includes('ПОДМЕНА'), 'lawful filtering is shown but is not called a substitution');
@@ -102,7 +102,7 @@ const dnsMitm = sandbox.renderDnsRow(4, 'Quad9', '9.9.9.9', 'ok', 'ok', 'mitm', 
 truthy(dnsMitm.includes('status warn') && dnsMitm.includes('DoT: MITM'), 'a foreign certificate on 853 is named MITM, not blocked');
 
 const dnsNoCa = sandbox.renderDnsRow(5, 'Quad9', '9.9.9.9', 'ok', 'ok', 'no_ca', 'ok', 'OK');
-truthy(dnsNoCa.includes('status ok') && dnsNoCa.includes('DoT: Нет CA'), 'a missing local CA store is not a finding about the network');
+truthy(dnsNoCa.includes('status info') && dnsNoCa.includes('TLS/853: Нет CA'), 'a missing local CA store is not a finding about the network');
 
 /* Test 4 rows: the four endings of a search must stay distinguishable — a name
    that passed, a filter that cuts by volume, an exhausted pool and a ban. */
@@ -160,7 +160,7 @@ sect('strategy auto-selection logic');
 const recClean = sandbox.analyzeProbeResults(
   { 0: { host: 'google.com', list: [{ ok: true, ms: 20 }, { ok: true, ms: 22 }, { ok: true, ms: 21 }] } },
   { 0: { provider: 'Cloudflare', status: 'clean', detail: '32KB' } },
-  { 0: { name: 'Google', udp: 'ok', doh: 'ok', hijacked: 'no' } }
+  { 0: { name: 'Google', udp: 'ok', doh: 'ok', subst: 'ok' } }
 );
 truthy(recClean.isClean === true, 'clean run sets isClean flag');
 eq('default', recClean.strategy, 'clean run recommends default strategy');
@@ -169,7 +169,7 @@ eq('default', recClean.strategy, 'clean run recommends default strategy');
 const recTcpAlert = sandbox.analyzeProbeResults(
   { 0: { host: 'rutracker.org', list: [{ ok: false, reason: 'tls_alert' }] } },
   { 0: { provider: 'Hetzner', status: 'detected', detail: '16KB' } },
-  { 0: { name: 'Cloudflare', udp: 'ok', doh: 'ok', hijacked: 'no' } }
+  { 0: { name: 'Cloudflare', udp: 'ok', doh: 'ok', subst: 'ok' } }
 );
 eq('fake_tls_auto_alt2', recTcpAlert.strategy, 'TCP16 + TLS Alert recommends fake_tls_auto_alt2');
 
@@ -305,6 +305,7 @@ netInfoData = {
   strategy: 'fake_tls_auto',
   dns: '8.8.8.8'
 };
+currentTestTab = 'all';
 webResults = {
   0: { host: 'youtube.com', list: [{ ok: true, ms: 30 }, { ok: true, ms: 32 }] }
 };
@@ -332,10 +333,64 @@ truthy(copiedText.includes('### DPI Detector (nfqws2-android)'), 'report header 
 truthy(copiedText.includes('5.18.158.84') && copiedText.includes('Z-Telecom'), 'network info is present in report');
 truthy(copiedText.includes('youtube.com'), 'web test is present in report');
 truthy(copiedText.includes('Блок @ 16KB'), 'TCP16 test is present in report');
-truthy(copiedText.includes('DoT=ok'), 'the report carries the DoT result');
+truthy(copiedText.includes('Ответ DNS на порту 853 не проверен'), 'report does not promote legacy TLS results to DoT');
 truthy(copiedText.includes('STUB (198.18.0.5)'), 'the report names the substitution kind');
-truthy(!copiedText.includes('Telegram датацентры'), 'Telegram section is removed from DPI report');
+truthy(!copiedText.includes('#### Telegram'), 'empty Telegram group stays hidden');
 truthy(copiedText.includes('Рекомендованная стратегия'), 'strategy recommendation is present in report');
+
+sect('partial diagnostics and report consistency');
+for(const [name, web, tcp] of [
+  ['empty host', {0:{list:[]}}, {}],
+  ['skipped', {0:{list:[{skip:true}]}}, {}],
+  ['truncated', {0:{list:[{ok:true}], expected:4}}, {}],
+  ['mixed TLS', {0:{list:[{ok:true},{reason:'timeout'}]}}, {}],
+  ['no TCP16 measurement', {}, {0:{status:'inconclusive'}}],
+  ['invalid TCP16 session', {}, {0:{status:'early'}}]
+]){
+  const rec = sandbox.analyzeProbeResults(web, tcp, {});
+  truthy(rec.inconclusive && !rec.isClean && !rec.strategy, name + ' cannot establish a clean run or suggest a strategy');
+}
+const diagEl = sandbox.$('test-recommendation');
+vm.runInContext(`
+  webResults[0].list.push({skip:true});
+  tgResults = {0:{name:'DC2', ip:'192.0.2.2', status:'ok', detail:'35'},1:{name:'DC4',ip:'192.0.2.4',status:'fail'}};
+  tgMedia = {status:'ok',speed:'1.2 MB/s'};
+  tgAffinity = {name:'DC2', latency:'35ms'};
+  selectTestTab('tg');
+`, sandbox);
+truthy(diagEl.innerHTML.includes('1 из 2') && !diagEl.innerHTML.includes('стратегии'), 'Telegram tab only reports measured TCP and media results');
+sandbox.copyTestReport();
+truthy(copiedText.includes('youtube.com: 2/2') && copiedText.includes('Пропущено 1'), 'web denominator excludes skipped attempts in report');
+truthy(copiedText.includes('DC2 (35ms)') && copiedText.includes('1.2 MB/s') && copiedText.includes('DC4 (192.0.2.4)') && !copiedText.includes('Рекомендованная стратегия'), 'Telegram report retains all DCs, affinity and speed without stale strategy');
+vm.runInContext("selectTestTab('web')", sandbox);
+truthy(!diagEl.innerHTML.includes('Обнаружен фильтр TCP'), 'web result excludes the TCP16 tab');
+vm.runInContext("tcp16Results[0].status = 'inconclusive'; selectTestTab('tcp16')", sandbox);
+truthy(diagEl.innerHTML.includes('Недостаточно данных') && !diagEl.innerHTML.includes('startBenchFromRec'), 'an uncertain TCP16 result offers no automatic selection');
+vm.runInContext(`
+  dnsTruth = {measured:false, partial:true};
+  dnsResults = {0:{name:'ISP',ip:'192.0.2.1',udp:'ok',doh:'ok',dot:'tls',subst:'timeout',detail:'TIMEOUT (2/3)',counts:{compared:1,matched:1,timeouts:2,unknown:0}}};
+  selectTestTab('dns');
+`, sandbox);
+truthy(diagEl.innerHTML.includes('Проверка DNS неполная') && diagEl.innerHTML.includes('части имён'), 'partial reference and timeouts cannot yield a clean verdict');
+sandbox.copyTestReport();
+truthy(copiedText.includes('Только TLS на порту 853') && copiedText.includes('Совпадения 1/1, тайм-ауты 2') && !copiedText.includes('DoT=ok') && !copiedText.includes('Подмена=TIMEOUT'), 'report separates the TLS handshake from DNS and retains counts');
+eq(1, sandbox.dnsStats([{doh:'cert',dot:'cert'}]).cert, 'certificate failures on two transports count one server');
+eq(0, sandbox.dnsStats([{udp:'skip',subst:'unknown'},{udp:'none',subst:'ok'}]).compared, 'only UDP comparisons enter the denominator');
+vm.runInContext("testIncomplete = true; selectTestTab('web')", sandbox);
+sandbox.copyTestReport();
+truthy(copiedText.includes('Проверка не завершена') && !copiedText.includes('Рекомендованная стратегия'), 'incomplete run suppresses stale recommendations in export');
+vm.runInContext(`
+  testIncomplete = false;
+  selectTestTab('web');
+  tlsDiffResult = {host:{verdict:'tls13_failed'}};
+  quicStatusResult = {host:{verdict:'failed'}};
+  renderQuicIndicator();
+`, sandbox);
+const failureText = sandbox.$('test-quic-status').innerHTML;
+sandbox.selectTestTab('tg');
+truthy(sandbox.$('test-quic-status').hidden, 'Telegram tab hides unrelated QUIC and TLS measurements');
+truthy(failureText.includes('Не удалось установить TLS 1.3') && failureText.includes('QUIC недоступен') && !failureText.includes('ТСПУ'), 'transport failure alone leaves cause unknown');
+vm.runInContext("tgResults={}; tgMedia=null; tgAffinity=null; dnsTruth=null; selectTestTab('all')", sandbox);
 
 let copiedBench = '';
 sandbox.navigator.clipboard = {
