@@ -125,9 +125,11 @@ git init -q "$WORK_DIR/zapret2"
 git -C "$WORK_DIR/zapret2" fetch -q --depth 1 "$ZAPRET2_REPO" "$ZAPRET2_SHA"
 git -C "$WORK_DIR/zapret2" checkout -q FETCH_HEAD
 
-echo "==> Applying nfqws2-keenetic 001-tls-reasm-fastpath.patch..."
-git -C "$WORK_DIR/zapret2" apply "$PATCHES_DIR/001-tls-reasm-fastpath.patch" || \
-  patch --batch --fuzz=0 -p1 -d "$WORK_DIR/zapret2" < "$PATCHES_DIR/001-tls-reasm-fastpath.patch"
+for patch_name in 001-tls-reasm-fastpath.patch 002-applist-parentheses.patch; do
+  echo "==> Applying $patch_name..."
+  git -C "$WORK_DIR/zapret2" apply "$PATCHES_DIR/$patch_name" || \
+    patch --batch --fuzz=0 -p1 -d "$WORK_DIR/zapret2" < "$PATCHES_DIR/$patch_name"
+done
 
 # ── 4. Architecture build function ───────────────────────────────────────────
 READELF="$TOOLCHAIN/bin/llvm-readelf"

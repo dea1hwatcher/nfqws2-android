@@ -598,6 +598,19 @@ nfqws-menu-openwrt c3f622cf26b0b5cc178fe9b1f5b3114550f16dd0
 netzapret 420ff2ecbacd8ad5706e207d5aea09e7bfe8b7d1
 dpi-detector 1f7a2c1c1555c6347fb4535a5425a9a5c463382d
 UPSTREAM_REFS
+section "Android native build patches"
+native_build=$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")
+for patch_name in 001-tls-reasm-fastpath.patch 002-applist-parentheses.patch; do
+  assert_file "$REPO_DIR/.github/patches/$patch_name" "$patch_name is shipped with the builder"
+  assert_contains "$native_build" "$patch_name" "Android build applies $patch_name"
+done
+applist_fix=$(grep '^+[^+]' "$REPO_DIR/.github/patches/002-applist-parentheses.patch")
+assert_contains "$applist_fix" '(l3proto != IPPROTO_IP && l3proto != IPPROTO_IPV6) ||' "app lookup groups network protocols"
+assert_contains "$applist_fix" '(l4proto != IPPROTO_TCP && l4proto != IPPROTO_UDP)' "app lookup groups transport protocols"
+assert_contains "$applist_fix" '&& !match->process_name) ||' "app filter groups the missing process check"
+assert_contains "$applist_fix" '(dp->filter_app_status==APP_UNKNOWN && match->process_name)' "app filter groups the unexpected process check"
+
+section "upstream Lua helpers"
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
 assert_contains "$(cat "$REPO_DIR/lua/zapret-antidpi.lua")" "function wssize_fixer" "zapret-antidpi provides upstream wssize_fixer"

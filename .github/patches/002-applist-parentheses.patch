@@ -1,0 +1,27 @@
+diff --git a/nfq2/applist.c b/nfq2/applist.c
+--- a/nfq2/applist.c
++++ b/nfq2/applist.c
+@@ -974,7 +974,8 @@
+ char *app_process_for_conn(uint8_t l3proto, uint8_t l4proto, const void *src_addr, const void *dst_addr, uint16_t src_port, uint16_t dst_port)
+ {
+ 	// safety check
+-	if (l3proto != IPPROTO_IP && l3proto!=IPPROTO_IPV6 || l4proto!=IPPROTO_TCP && l4proto!=IPPROTO_UDP)
++	if ((l3proto != IPPROTO_IP && l3proto != IPPROTO_IPV6) ||
++		(l4proto != IPPROTO_TCP && l4proto != IPPROTO_UDP))
+ 		return NULL;
+ 
+ 	uint32_t inode;
+diff --git a/nfq2/desync.c b/nfq2/desync.c
+--- a/nfq2/desync.c
++++ b/nfq2/desync.c
+@@ -241,8 +241,8 @@
+ 
+ #if HAS_APPLIST == 1
+ 	// fast path pre-check
+-	if ((dp->filter_app_status==APP_KNOWN || !LIST_EMPTY(&dp->filter_applist)) && !match->process_name ||
+-		dp->filter_app_status==APP_UNKNOWN && match->process_name)
++	if (((dp->filter_app_status==APP_KNOWN || !LIST_EMPTY(&dp->filter_applist)) && !match->process_name) ||
++		(dp->filter_app_status==APP_UNKNOWN && match->process_name))
+ 	{
+ 		return false;
+ 	}
