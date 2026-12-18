@@ -1227,5 +1227,6 @@ printf 'one.com\ntwo.com\nfour.com\nfive.com\n' > "$LISTS_DIR/cache_a.list"
 assert_eq "4 1" "$(list_counts "$LISTS_DIR/cache_a.list" "$LISTS_DIR/cache_b.list")" "modified file invalidates only its stale entry"
 rm -f "$LISTS_DIR/cache_a.list" "$LISTS_DIR/cache_b.list"
 
+. "$HERE/review_cases.sh"
 harness_finish
 

@@ -192,7 +192,7 @@ classify_googlevideo_ip() { # <ip> -> google | isp_cache | unknown
 health_hosts() {
   local f="$LISTS_DIR/probe_hosts.list" h n=0
   [ -s "$f" ] || return 0
-  while IFS= read -r h; do
+  while IFS= read -r h || [ -n "$h" ]; do
     h=$(printf '%s' "$h" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's#/.*$##' -e 's/[[:space:]]*$//')
     case "$h" in ''|'#'*|*'*'*|*:*|*[!a-z0-9.-]*) continue ;; esac
     printf '%s\n' "$h"
@@ -201,8 +201,8 @@ health_hosts() {
   done < "$f"
 }
 
-# 0 when at least one reference site opens. No list or no curl means no verdict:
-# the gate must never block a restart it cannot judge.
+# health_probe: 0 reachable, 1 failed, 2 unavailable (no list or curl).
+# An unavailable probe cannot certify a working snapshot.
 # Probe up to 2 hosts concurrently with short timeouts so one stalled host does
 # not add sequential 6s waits on top of the restart path.
 _uid0_lock_acquire() {
@@ -333,10 +333,10 @@ _health_uid0_rule() { # <action: add|del>
 }
 
 health_probe() {
-  command -v curl >/dev/null 2>&1 || return 0
+  command -v curl >/dev/null 2>&1 || return 2
   local hosts h1 h2 d ticks=0 rc=1 p1="" p2=""
   hosts=$(health_hosts)
-  [ -n "$hosts" ] || return 0
+  [ -n "$hosts" ] || return 2
   set -- $hosts
   h1="$1"
   h2="${2:-}"
@@ -345,7 +345,8 @@ health_probe() {
     curl -s -k -o /dev/null -m 3 --connect-timeout 2 "https://$h1/" >/dev/null 2>&1
     rc=$?
     _health_uid0_rule del
-    return "$rc"
+    [ "$rc" -eq 0 ] || return 1
+    return 0
   fi
   d=$(mktemp -d "${STATE_DIR:-/tmp}/hp.XXXXXX" 2>/dev/null)
   if [ -z "$d" ]; then

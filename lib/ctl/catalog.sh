@@ -388,10 +388,10 @@ cmd_catalog_apply_module() {
   fi
 
   archive_replaced_preset "$CONFFILE"
-  save_working_snapshot "$CONFFILE" 2>/dev/null || true
   cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null
-  mv -f "$tmp" "$CONFFILE"
-  chmod 0644 "$CONFFILE"
+  if ! chmod 0644 "$tmp" || ! mv -f "$tmp" "$CONFFILE"; then
+    rm -f "$tmp"; return 1
+  fi
   echo "OK: модуль $cat (#$idx) успешно внедрён в действующий пресет"
   need_restart_note
 }
@@ -439,10 +439,11 @@ cmd_restore_replaced_strategy() {
     return 1
   fi
   archive_replaced_preset "$CONFFILE"
-  save_working_snapshot "$CONFFILE" 2>/dev/null || true
   cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null
-  cp -f "$f" "$CONFFILE"
-  chmod 0644 "$CONFFILE"
+  local tmp="$CONFFILE.restore.$$"
+  if ! cp -f "$f" "$tmp" || ! chmod 0644 "$tmp" || ! mv -f "$tmp" "$CONFFILE"; then
+    rm -f "$tmp"; return 1
+  fi
   echo "OK: пресет восстановлен из архива $name"
   need_restart_note
 }

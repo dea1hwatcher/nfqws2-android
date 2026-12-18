@@ -134,6 +134,8 @@ start() {
       chmod 0755 "$NFQWS_BIN" 2>/dev/null
       [ -x "$NFQWS_BIN" ] || { log_msg "Error: executable $NFQWS_BIN not found"; return 1; }
     fi
+    local identity
+    identity=$(snapshot_identity) || return 1
     local args="" dry_err err
     if [ "${SVC_PREVALIDATED:-0}" = "1" ] && [ -s "$ARGS_FILE" ]; then
       args=$(cat "$ARGS_FILE" 2>/dev/null)
@@ -237,8 +239,8 @@ start() {
     # yet: replace_daemon saves the snapshot only after the gate agrees, so a
     # configuration that starts but passes no traffic never becomes the "working"
     # one that a rollback restores.
-    if [ "${SVC_DEFER_SNAPSHOT:-0}" != "1" ]; then
-      save_working_snapshot
+    if [ "${SVC_DEFER_SNAPSHOT:-0}" != "1" ] && health_probe && is_running; then
+      save_working_snapshot "$CONFFILE" "$identity" || log_msg "Failed to persist verified snapshot"
     fi
     ensure_watchdog
     return 0
@@ -258,10 +260,6 @@ start() {
 _snapshot_restore_apply() { # [lock_held=0|1]
   local lock_held="${1:-0}" own_lock=0 res=0 prev_preval="${SVC_PREVALIDATED:-0}"
   local prev_lock_held="${SVC_LOCK_HELD:-0}" prev_keep_fw="${SVC_KEEP_FW:-0}" prev_defer="${SVC_DEFER_SNAPSHOT:-0}"
-  if [ ! -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
-    log_msg "Rollback: no saved snapshot for rollback"
-    return 1
-  fi
   if [ "$lock_held" != "1" ]; then
     if svc_lock_acquire; then
       own_lock=1
@@ -271,6 +269,7 @@ _snapshot_restore_apply() { # [lock_held=0|1]
     fi
   fi
   if ! rollback_to_snapshot || ! load_conf >/dev/null 2>&1; then
+    log_msg "Rollback: failed to load working snapshot"
     if [ "$own_lock" = "1" ]; then
       svc_lock_release
     fi
@@ -323,6 +322,41 @@ _wait_nfqws_queue_bound() {
   return 0
 }
 
+# Network I/O runs outside the lock. Commit the verdict only for the same
+# generation, while holding the same lock as stop and replace.
+verify_replacement() {
+  local token="$1" baseline="$2" identity="$3" pid="$4" verdict=2
+  [ "$(cat "$STATE_DIR/rollback_armed" 2>/dev/null)" = "$token" ] || return 0
+  if is_running; then
+    verdict=0
+    health_probe || verdict=$?
+    if [ "$verdict" = 1 ] && [ "$baseline" = 1 ]; then
+      sleep 1.5 2>/dev/null || sleep 2
+      verdict=0
+      health_probe || verdict=$?
+      if [ "$verdict" = 1 ] && [ -z "$(route_interface 2>/dev/null)" ]; then verdict=2; fi
+    fi
+  fi
+  svc_lock_acquire || return 1
+  trap 'svc_lock_release; exit 130' INT TERM
+  if [ -f "$DESIRED_FILE" ] && [ "$(cat "$STATE_DIR/rollback_armed" 2>/dev/null)" = "$token" ]; then
+    rm -f "$STATE_DIR/rollback_armed"
+    if [ "$(snapshot_identity)" = "$identity" ]; then
+      if ! is_running; then
+        _snapshot_restore_apply 1
+      elif [ "$(cat "$PIDFILE" 2>/dev/null)" = "$pid" ]; then
+        if [ "$verdict" = 0 ]; then
+          save_working_snapshot "$CONFFILE" "$identity" || log_msg "Failed to persist verified snapshot"
+        elif [ "$verdict" = 1 ] && [ "$baseline" = 1 ]; then
+          _snapshot_restore_apply 1
+        fi
+      fi
+    fi
+  fi
+  trap - INT TERM
+  svc_lock_release
+}
+
 replace_daemon() {
   if ! is_running; then
     start
@@ -337,6 +371,8 @@ replace_daemon() {
   trap 'svc_lock_release; exit 130' INT TERM
 
   _replace_internal() {
+    local identity
+    identity=$(snapshot_identity) || return 1
     local old_pid err args dry_err start_rc
     local caller_defer="${SVC_DEFER_SNAPSHOT:-0}"
     local caller_preval="${SVC_PREVALIDATED:-0}"
@@ -418,9 +454,13 @@ replace_daemon() {
     # at fault and the old one comes back.
     if [ "$base_ok" = "1" ]; then
       _wait_nfqws_queue_bound
-      if ! health_probe; then
+      local probe_rc=0
+      health_probe || probe_rc=$?
+      if [ "$probe_rc" = 1 ]; then
         sleep 1.5
-        if ! health_probe; then
+        probe_rc=0
+        health_probe || probe_rc=$?
+        if [ "$probe_rc" = 1 ]; then
           log_msg "replace: the new configuration passes no traffic — restoring the last working snapshot"
           replace_restore_snapshot
           return 1
@@ -430,40 +470,12 @@ replace_daemon() {
 
     # When benchmarking temporary candidates (SVC_DEFER_SNAPSHOT=1), never seed/overwrite
     # the user's working snapshot or arm the asynchronous 5s gate.
-    if [ "$caller_defer" != "1" ]; then
-      # Preserve the previous working snapshot until the 5s Watchdog Gate verifies stability;
-      # seed an initial snapshot only if none exists yet.
-      [ -f "$SNAPSHOT_DIR/nfqws2.conf" ] || save_working_snapshot
-
-      local gate_tok="$$.$(date +%s 2>/dev/null || echo 0).$(awk '{print $1}' /proc/uptime 2>/dev/null)"
-      printf '%s\n' "$gate_tok" > "$STATE_DIR/rollback_armed"
-      (
-        sleep 5
-        if [ -f "$STATE_DIR/rollback_armed" ] && [ "$(cat "$STATE_DIR/rollback_armed" 2>/dev/null)" = "$gate_tok" ] && [ -f "$DESIRED_FILE" ]; then
-          if is_running; then
-            if health_probe; then
-              rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-              save_working_snapshot
-              log_msg "Watchdog Gate: new configuration successfully stabilized (5s)"
-            elif [ "$base_ok" = "1" ]; then
-              sleep 1.5 2>/dev/null || sleep 2
-              if ! health_probe && [ -n "$(route_interface 2>/dev/null)" ]; then
-                log_msg "Watchdog Gate: traffic blocked within 5s — triggering auto-rollback!"
-                rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-                rollback
-              else
-                rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-              fi
-            else
-              rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-            fi
-          else
-            log_msg "Watchdog Gate: new process crashed within 5s — triggering auto-rollback!"
-            rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-            rollback
-          fi
-        fi
-      ) >/dev/null 2>&1 &
+    if [ "$caller_defer" != "1" ] && [ "${SVC_NO_ROLLBACK:-0}" != 1 ]; then
+      local gate_tok="$$.$(date +%s).$(cat "$STARTED_CS_FILE" 2>/dev/null)"
+      printf '%s\n' "$gate_tok" > "$STATE_DIR/rollback_armed" || return 1
+      local gate_pid
+      gate_pid=$(cat "$PIDFILE" 2>/dev/null)
+      ( sleep 5; verify_replacement "$gate_tok" "$base_ok" "$identity" "$gate_pid" ) >/dev/null 2>&1 &
     fi
 
     return 0
@@ -477,11 +489,7 @@ replace_daemon() {
 }
 
 rollback() {
-  if [ ! -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
-    log_msg "Rollback: no saved snapshot for rollback"
-    return 1
-  fi
-  log_msg "WARNING: Guaranteed rollback to previous working configuration started"
+  log_msg "Rollback requested"
   _snapshot_restore_apply 0
 }
 

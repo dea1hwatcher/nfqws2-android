@@ -98,7 +98,6 @@ set_strategy() {
   fi
   STAT_NAME="$old_stat_name"
   cp -f "$CONFFILE" "$CONFFILE.bak" 2>/dev/null
-  save_working_snapshot "$CONFFILE" 2>/dev/null || true
   if ! mv -f "$tmp" "$CONFFILE"; then
     rm -f "$tmp" "$args_tmp"
     echo "Не удалось обновить конфигурацию" >&2

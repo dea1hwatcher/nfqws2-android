@@ -872,29 +872,62 @@ validate_strategy_blob_references() { # <args_or_conffile>
   return 0
 }
 
-save_working_snapshot() { # [conffile]
-  local conf="${1:-$CONFFILE}"
-  mkdir -p "$SNAPSHOT_DIR" 2>/dev/null
-  if [ -f "$conf" ]; then
-    cp -f "$conf" "$SNAPSHOT_DIR/nfqws2.conf" 2>/dev/null || true
+# Only the service publishes a verified generation, under service.lock.
+snapshot_recover() {
+  if [ ! -d "$SNAPSHOT_DIR" ] && [ -f "$SNAPSHOT_DIR.prev/nfqws2.conf" ]; then
+    mv "$SNAPSHOT_DIR.prev" "$SNAPSHOT_DIR" || return 1
   fi
-  if [ -f "$ACTIVE_FILE" ]; then
-    cp -f "$ACTIVE_FILE" "$SNAPSHOT_DIR/active" 2>/dev/null || true
+}
+
+snapshot_identity() {
+  local sum name=""
+  sum=$(cksum < "$CONFFILE") || return 1
+  if [ -f "$ACTIVE_FILE" ]; then name=$(cksum < "$ACTIVE_FILE") || return 1; fi
+  printf '%s|%s' "$sum" "$name"
+}
+
+save_working_snapshot() { # [conffile] [expected identity]
+  local conf="${1:-$CONFFILE}" stage="$SNAPSHOT_DIR.new.$$" expected="${2:-}"
+  local sum name=""
+  [ -s "$conf" ] || return 1
+  snapshot_recover || return 1
+  mkdir -p "$STATE_DIR" || return 1
+  mkdir "$stage" || return 1
+  if ! cp -f "$conf" "$stage/nfqws2.conf" ||
+     { [ -f "$ACTIVE_FILE" ] && ! cp -f "$ACTIVE_FILE" "$stage/active"; } ||
+     ! date +%s > "$stage/saved_at"; then
+    rm -rf "$stage"; return 1
   fi
-  date +%s > "$SNAPSHOT_DIR/saved_at" 2>/dev/null || true
+  if [ -n "$expected" ]; then
+    sum=$(cksum < "$stage/nfqws2.conf")
+    if [ -f "$stage/active" ]; then name=$(cksum < "$stage/active"); fi
+    if [ "$sum|$name" != "$expected" ]; then rm -rf "$stage"; return 1; fi
+  fi
+  if ! rm -rf "$SNAPSHOT_DIR.prev" ||
+     { [ -d "$SNAPSHOT_DIR" ] && ! mv "$SNAPSHOT_DIR" "$SNAPSHOT_DIR.prev"; }; then
+    rm -rf "$stage"; return 1
+  fi
+  if ! mv "$stage" "$SNAPSHOT_DIR"; then
+    snapshot_recover; rm -rf "$stage"; return 1
+  fi
+  rm -rf "$SNAPSHOT_DIR.prev"
 }
 
 rollback_to_snapshot() {
-  if [ ! -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
-    echo "Нет сохранённого рабочего снимка для отката" >&2
-    return 1
+  local tmp="$CONFFILE.restore.$$" active="$ACTIVE_FILE.restore.$$"
+  snapshot_recover || return 1
+  [ -f "$SNAPSHOT_DIR/nfqws2.conf" ] || { echo "Нет сохранённого рабочего снимка для отката" >&2; return 1; }
+  if ! cp -f "$SNAPSHOT_DIR/nfqws2.conf" "$tmp" ||
+     { [ -f "$SNAPSHOT_DIR/active" ] && ! cp -f "$SNAPSHOT_DIR/active" "$active"; } ||
+     ! mv -f "$tmp" "$CONFFILE"; then
+    rm -f "$tmp" "$active"; return 1
   fi
-  cp -f "$SNAPSHOT_DIR/nfqws2.conf" "$CONFFILE" 2>/dev/null || return 1
   if [ -f "$SNAPSHOT_DIR/active" ]; then
-    cp -f "$SNAPSHOT_DIR/active" "$ACTIVE_FILE" 2>/dev/null || true
+    mv -f "$active" "$ACTIVE_FILE" || return 1
+  else
+    rm -f "$ACTIVE_FILE" || return 1
   fi
-  rm -f "$STATE_DIR/rollback_armed" 2>/dev/null || true
-  return 0
+  rm -f "$STATE_DIR/rollback_armed"
 }
 
 # ---------------------------------------------------------------- batch config import
