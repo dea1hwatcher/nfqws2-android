@@ -625,17 +625,17 @@ end
 local function save()
 	if not SM.home or not SM.net or SM.net == "offline" then return end
 	SM.saved = now()
-	if not SM.dirty then return end
+	if not SM.dirty then return true end
 	db_cap()
 	local path = netfile(SM.net)
 	local f = io.open(path .. ".tmp", "w")
 	if not f then DLOG_ERR("smart: cannot write " .. path); return end
-	f:write("#v4 slot\thost\tcur\tok\terr\tcool\tseen\tflags\n")
+	local written = f:write("#v4 slot\thost\tcur\tok\terr\tcool\tseen\tflags\n")
 	local t = now()
 	for slot in pairs(SM.mut) do mut_gc(slot, t) end
 	for slot, ms in pairs(SM.mut) do
 		for id, m in pairs(ms) do
-			f:write("#m\t", slot, "\t", id, "\t", m.base, "\t", ch_str(m.ch), "\t", m.t, "\n")
+			written = written and f:write("#m\t", slot, "\t", id, "\t", m.base, "\t", ch_str(m.ch), "\t", m.t, "\n")
 		end
 	end
 	for k, r in pairs(SM.db) do
@@ -644,12 +644,17 @@ local function save()
 		for v, u in pairs(r.cool) do if u > t then cool[v] = u end end
 		-- «не похоже на блокировку» — до какого времени, под номером 0
 		if r.nodpi and r.nodpi > t then cool[0] = r.nodpi end
-		f:write(slot, "\t", host, "\t", r.cur, "\t", csv_dump(r.ok, true), "\t", csv_dump(r.err, true), "\t",
+		written = written and f:write(slot, "\t", host, "\t", r.cur, "\t", csv_dump(r.ok, true), "\t", csv_dump(r.err, true), "\t",
 			csv_dump(cool), "\t", r.seen or 0, "\t", r.everok and "e" or "", "\n")
 	end
-	f:close()
-	os.rename(path .. ".tmp", path)
+	local closed = f:close()
+	if not written or not closed or not os.rename(path .. ".tmp", path) then
+		os.remove(path .. ".tmp")
+		DLOG_ERR("smart: cannot publish " .. path)
+		return false
+	end
 	SM.dirty = false
+	return true
 end
 
 -- Сеть: модуль пишет её id в state/smart_net (или offline, если сети нет)
@@ -668,7 +673,11 @@ local function check_net()
 		return
 	end
 	if net == SM.net then return end
-	if SM.net then save() end
+	if SM.net and not save() then
+		-- Never write this profile under the next network's name.
+		SM.offline = true
+		return
+	end
 	local prev = SM.net
 	SM.net = net
 	SM.rate, SM.raten = nil, 0   -- обычная скорость — у каждой сети своя
@@ -1473,6 +1482,7 @@ function smart(ctx, desync)
 	local r = SM.db[key]
 	if not r then
 		r = newrec(leader(slot, n, tonumber(desync.arg.first) or 1, pass))
+		r.seen = t
 		SM.db[key] = r
 		if t - (SM.pruned or 0) >= 60 then
 			SM.pruned = t

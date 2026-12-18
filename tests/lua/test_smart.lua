@@ -1151,13 +1151,23 @@ do
 	writefile(HOME .. "/state/smart_net", "wifi-home\n"); later(6)
 	packet(conn("rehome.example"))
 
+	-- A failed publication must leave the profile eligible for retry.
+	local rename = os.rename
+	os.rename = function() return nil, "simulated I/O failure" end
+	SMART.dirty = true
+	later(65)
+	packet(conn("rehome.example"))
+	check(SMART.dirty, "failed rename does not mark profile clean")
+	os.rename = rename
+
 	-- MAX_HOSTS (3000) offline db_cap enforcement
 	for i = 1, 3050 do
-		SMART.db["tls|cap" .. i .. ".example"] = { cur = 1, ok = {}, err = {}, cool = {}, cooln = {}, win = {}, seen = clock + i }
+		SMART.db["tls|cap" .. i .. ".example"] = { cur = 1, ok = {}, err = {}, cool = {}, cooln = {}, win = {}, seen = clock - i }
 	end
 	later(65)
 	SMART.dirty = false
 	packet(conn("capnew.example"))
+	check(rec("capnew.example") ~= nil, "newest record survives pruning at capacity")
 	local dbn = 0
 	for _ in pairs(SMART.db) do dbn = dbn + 1 end
 	check(dbn == 3000, "SMART.db is capped at MAX_HOSTS (3000) even when offline/non-dirty (actual: " .. dbn .. ")")
