@@ -1016,6 +1016,22 @@ ctl save-list-chunk-b64 user 1 0 "$(b64 'bad.com
 ')"
 assert_rc 1 "$ctl_rc" "save-list-chunk-b64 rejects total_chunks=0"
 assert_contains "$ctl_out" ">= 1" "save-list-chunk-b64 explains total_chunks=0 rejection"
+ctl save-list-chunk-b64 user 1 2 "$(b64 'A1')"
+ctl save-list-chunk-b64 user 1 2 "$(b64 'B1')"
+assert_rc 1 "$ctl_rc" "overlapping legacy upload cannot reset the original"
+ctl save-list-chunk-b64 user 2 2 "$(b64 'A2')"
+assert_eq A1A2 "$(cat "$LISTS_DIR/user.list")" "interleaved upload keeps one writer"
+ctl save-list-chunk-b64 user 1 2 "$(b64 'old')" first
+ctl save-list-chunk-b64 user 1 2 "$(b64 'new')" second
+ctl save-list-chunk-b64 user 2 2 "$(b64 'er')" second
+assert_rc 0 "$ctl_rc" "independent upload may finish first"
+ctl save-list-chunk-b64 user 2 2 "$(b64 'er')" first
+assert_rc 1 "$ctl_rc" "stale session cannot overwrite a newer list"
+assert_eq newer "$(cat "$LISTS_DIR/user.list")" "newer list remains intact"
+ctl upload short YQ== 8
+assert_rc 1 "$ctl_rc" "short upload is rejected"
+assert_no_file "$STATE_DIR/upload/short" "bad upload is discarded"
+printf 'chunk1.com\nchunk2.com\n' > "$LISTS_DIR/user.list"
 
 # ── check-domain ──────────────────────────────────────────────────────────────
 section "check-domain"
@@ -1553,7 +1569,8 @@ cat > "$SANDBOX/dns_kind.sh" <<'X'
 #!/bin/sh
 . "$1"
 shift
-dns_answer_kind "$@"
+dns_judge_ips "$(dns_udp_status "$1" "$2")" \
+  "$(printf '%s\n' "$1" | nslookup_ips | tr '\n' ' ')" "$3"
 X
 k() { sh "$SANDBOX/dns_kind.sh" "$SANDBOX/dns_helpers.sh" "$1" "$2" "$3"; }
 

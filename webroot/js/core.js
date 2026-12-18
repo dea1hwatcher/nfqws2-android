@@ -415,7 +415,8 @@ async function uploadArgs(a){
     if(typeof v !== 'string' || v.length <= UPLOAD_CHUNK){ out.push(v); continue; }
     const tk = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     for(let i = 0; i < v.length; i += UPLOAD_CHUNK){
-      const r = await sh(ctlCmd(['upload', tk, v.slice(i, i + UPLOAD_CHUNK)]), 20000);
+      const chunk = v.slice(i, i + UPLOAD_CHUNK);
+      const r = await sh(ctlCmd(['upload', tk, chunk, String(i + chunk.length)]), 20000);
       if(r.code) throw new Error((r.err || r.out || 'upload').trim());
     }
     out.push('@up:' + tk);

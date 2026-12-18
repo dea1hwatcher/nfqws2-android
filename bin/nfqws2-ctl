@@ -226,51 +226,48 @@ case "$1" in
       echo "Некорректный индекс чанка ($chunk_idx > $total_chunks)" >&2
       exit 1
     fi
-    tmp="$f.chunk_tmp.$$"
-    meta_chunk="$f.chunk_meta"
-    chunk_store="$f.chunk_buf"
-    trap 'rm -f "$tmp" "$tmp.part.$$"' INT TERM
-    if ! b64d "$b64_data" > "$tmp.part.$$"; then
-      rm -f "$tmp" "$tmp.part.$$" "$chunk_store" "$meta_chunk"; echo "Не удалось декодировать чанк $chunk_idx" >&2; exit 1
-    fi
-    if [ "$chunk_idx" = "1" ]; then
-      rm -f "$chunk_store" "$meta_chunk"
-      if tr -d '\r' < "$tmp.part.$$" > "$chunk_store"; then
-        printf '2 %s\n' "$total_chunks" > "$meta_chunk"
-      else
-        rm -f "$tmp.part.$$" "$chunk_store" "$meta_chunk"; echo "Не удалось записать чанк 1" >&2; exit 1
-      fi
+    # Optional session id separates concurrent clients. Legacy callers share
+    # one slot and cannot replace an unfinished first chunk.
+    session="${6:-legacy}"
+    case "$session" in *[!A-Za-z0-9_-]*) exit 1 ;; esac
+    chunk_store="$f.chunk.$session"
+    meta_chunk="$chunk_store.meta"
+    lock="$STATE_DIR/${f##*/}.chunk.lock"
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null; fi
+    mkdir "$lock" 2>/dev/null || { echo "Список занят" >&2; exit 1; }
+    tmp="$chunk_store.part.$$"
+    trap 'rm -f "$tmp.raw"; rmdir "$lock" 2>/dev/null' EXIT
+    trap 'exit 130' INT TERM
+    find "${f%/*}" -name "${f##*/}.chunk.*" -type f -mmin +30 -exec rm -f {} + 2>/dev/null
+    version=absent
+    if [ -f "$f" ]; then version=$(cksum < "$f") || exit 1; fi
+    if [ "$chunk_idx" = 1 ]; then
+      [ ! -f "$meta_chunk" ] || { echo "Загрузка уже начата" >&2; exit 1; }
+      : > "$chunk_store" || exit 1
     else
-      exp_next="" exp_total=""
-      if [ -f "$meta_chunk" ]; then
-        read -r exp_next exp_total < "$meta_chunk" 2>/dev/null
+      read -r exp_next exp_total original < "$meta_chunk" || exit 1
+      if [ "$original" != "$version" ]; then
+        rm -f "$chunk_store" "$meta_chunk"; echo "Список изменился" >&2; exit 1
       fi
       if [ "$exp_next" != "$chunk_idx" ] || [ "$exp_total" != "$total_chunks" ] || [ ! -f "$chunk_store" ]; then
-        rm -f "$tmp.part.$$" "$chunk_store" "$meta_chunk"
-        echo "Нарушен порядок чанков (ожидался ${exp_next:-?}/${exp_total:-?}, получен $chunk_idx/$total_chunks)" >&2
-        exit 1
-      fi
-      if tr -d '\r' < "$tmp.part.$$" >> "$chunk_store"; then
-        printf '%s %s\n' "$((chunk_idx + 1))" "$total_chunks" > "$meta_chunk"
-      else
-        rm -f "$tmp.part.$$" "$chunk_store" "$meta_chunk"; echo "Не удалось дописать чанк $chunk_idx" >&2; exit 1
+        echo "Нарушен порядок чанков" >&2; exit 1
       fi
     fi
-    rm -f "$tmp.part.$$"
-    trap - INT TERM
+    if ! b64d "$b64_data" > "$tmp.raw" || ! tr -d '\r' < "$tmp.raw" >> "$chunk_store"; then
+      rm -f "$chunk_store" "$meta_chunk"; exit 1
+    fi
     if [ "$chunk_idx" -eq "$total_chunks" ]; then
       ensure_eol "$chunk_store"
-      if mv -f "$chunk_store" "$f"; then
-        rm -f "$meta_chunk"
-      else
-        rm -f "$tmp" "$chunk_store" "$meta_chunk" 2>/dev/null
-        echo "Не удалось сохранить ${f##*/}" >&2
-        exit 1
+      if ! mv -f "$chunk_store" "$f"; then
+        rm -f "$chunk_store" "$meta_chunk"; exit 1
       fi
+      rm -f "$meta_chunk"
       _finalize_list_save "$2" "$f"; exit $?
-    else
-      echo "CHUNK $chunk_idx/$total_chunks OK"
-    fi ;;
+    fi
+    if ! printf '%s %s %s\n' "$((chunk_idx + 1))" "$total_chunks" "$version" > "$meta_chunk"; then
+      rm -f "$chunk_store" "$meta_chunk"; exit 1
+    fi
+    echo "CHUNK $chunk_idx/$total_chunks OK" ;;
   get-list-chunk)
     ctl_need ctl_conf
     f=$(list_file "$2") || { echo "Неизвестный список" >&2; exit 1; }
@@ -420,9 +417,13 @@ case "$1" in
     f=$(upload_file "@up:$2") || { echo "Неверная метка" >&2; exit 1; }
     mkdir -p "$UPLOAD_DIR" || exit 1
     find "$UPLOAD_DIR" -type f -mmin +30 -exec rm -f {} + 2>/dev/null
-    cat >> "$f" <<EOF
-$3
-EOF
+    if ! printf '%s' "$3" >> "$f"; then
+      rm -f "$f"; echo "Ошибка записи загрузки" >&2; exit 1
+    fi
+    if [ -n "${4:-}" ]; then
+      size=$(wc -c < "$f") || exit 1
+      if [ "$size" -ne "$4" ]; then rm -f "$f"; exit 1; fi
+    fi
     echo OK ;;
   share) cmd_share "$2" "$3" ;;
   share-saved) cmd_share_saved "$2" ;;
