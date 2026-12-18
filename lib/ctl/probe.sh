@@ -205,6 +205,23 @@ is_block_notice() { # <body_file> -> return 0 if block page/stub, 1 otherwise
   return 1
 }
 
+# Full help includes options for protocols omitted from this build.
+# Cache capabilities before starting parallel workers.
+_probe_curl_caps() {
+  local bin="$1" help_text features
+  [ "${PROBE_CAP_BIN:-}" != "$bin" ] || return 0
+  PROBE_CAP_BIN="$bin"
+  help_text=$("$bin" --help all 2>/dev/null) || help_text=""
+  [ -n "$help_text" ] || help_text=$("$bin" --help 2>/dev/null)
+  features=$("$bin" --version 2>/dev/null | awk '/^Features:/ {print; exit}')
+  PROBE_NEXT=0; PROBE_H1=""; PROBE_H2=""; PROBE_H3=0; PROBE_CURVES=0
+  case "$help_text" in *--curves*) PROBE_CURVES=1 ;; esac
+  case "$help_text" in *--next*) PROBE_NEXT=1 ;; esac
+  case "$help_text" in *--http1.1*) PROBE_H1="--http1.1" ;; esac
+  case " $features " in *" HTTP2 "*) case "$help_text" in *--http2*) PROBE_H2="--http2" ;; esac ;; esac
+  case " $features " in *" HTTP3 "*) case "$help_text" in *--http3-only*) PROBE_H3=1 ;; esac ;; esac
+}
+
 PROBE_PQ_CURVE=""
 PROBE_PQ_CHECKED=0
 detect_pq_curve() {
@@ -214,24 +231,26 @@ detect_pq_curve() {
   if [ -n "$PROBE_PQ_CURVE" ] || [ "${PROBE_NO_PQ:-0}" = "1" ]; then
     return 0
   fi
-  if [ -f "$STATE_DIR/probe_pq_curve" ]; then
-    PROBE_PQ_CURVE=$(cat "$STATE_DIR/probe_pq_curve" 2>/dev/null)
-    return 0
-  fi
-  if "$bin" --help 2>&1 | grep -q -- '--curves'; then
-    local g
-    for g in "X25519Kyber768Draft00:X25519" "X25519MLKEM768:X25519"; do
-      if "$bin" --curves "$g" --version >/dev/null 2>&1; then
-        PROBE_PQ_CURVE="$g"
-        local pq_tmp="$STATE_DIR/probe_pq_curve.tmp.$$"
-        if printf '%s\n' "$g" > "$pq_tmp" 2>/dev/null; then
-          mv -f "$pq_tmp" "$STATE_DIR/probe_pq_curve" 2>/dev/null || rm -f "$pq_tmp"
-        fi
-        break
-      fi
-    done
+  _probe_curl_caps "$bin"
+  if [ "$PROBE_CURVES" = 1 ]; then
+    PROBE_PQ_CURVE="X25519MLKEM768:X25519"
   fi
   return 0
+}
+
+# --version only parses the option. The TLS backend validates the group
+# when the connection starts. Retry only a local option/group rejection.
+_probe_tls_curl() {
+  local bin="$1" out rc
+  shift
+  if [ -n "$PROBE_PQ_CURVE" ]; then
+    out=$($to "$bin" --curves "$PROBE_PQ_CURVE" "$@" 2>&1); rc=$?
+    case "$rc:$out" in
+      2:*|4:*|59:*|35:*curve*|35:*group*) : ;;
+      *) printf '%s' "$out"; return "$rc" ;;
+    esac
+  fi
+  $to "$bin" "$@"
 }
 
 uptime_diff_ms() {
@@ -303,7 +322,6 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
   trap 'rm -f "$tmp_body" "$jar"' EXIT
   trap 'trap - EXIT; rm -f "$tmp_body" "$jar"; exit 130' INT TERM
 
-  local pq=""
   local chrome_ua="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
   # Navigate headers prevent CDN bot-filters (e.g. Akamai) from answering with a
   # tiny 403 below the ~16 KB cutoff window; Accept-Encoding stays omitted so
@@ -347,15 +365,14 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
         if [ "${PROBE_PQ_CHECKED:-0}" -eq 0 ]; then
           detect_pq_curve "$bin"
         fi
-        [ -n "$PROBE_PQ_CURVE" ] && pq="--curves $PROBE_PQ_CURVE"
         if [ "$host" = "gateway.discord.gg" ]; then
-          out=$($to "$bin" $lp $pq -sS -k --tlsv1.3 \
+          out=$(_probe_tls_curl "$bin" $lp -sS -k --tlsv1.3 \
             -H "Upgrade: websocket" -H "Connection: Upgrade" \
             -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" \
             -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A 'Mozilla/5.0' \
             -b "$jar" -c "$jar" -w "\nREDIRECT_URL:%{redirect_url}\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "https://gateway.discord.gg/?v=10&encoding=json" 2>&1); rc=$?
         else
-          out=$($to "$bin" $lp $pq -sS -k --tlsv1.3 -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A "$chrome_ua" \
+          out=$(_probe_tls_curl "$bin" $lp -sS -k --tlsv1.3 -L --max-redirs "$redir_m" -m "$max_t" --connect-timeout "$conn_t" -o "$tmp_body" -A "$chrome_ua" \
             -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' \
             -H 'Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7' \
             -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-User: ?1' -H 'Sec-Fetch-Dest: document' \
@@ -373,7 +390,8 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
         echo "skip quic_unsupported"
         return
       fi
-      if [ "$kind" = "curl" ] && "$bin" --help 2>&1 | grep -q '\-\-http3'; then
+      [ "$kind" = curl ] && _probe_curl_caps "$bin"
+      if [ "$kind" = curl ] && [ "$PROBE_H3" = 1 ]; then
         out=$($to "$bin" $lp -sS -k --http3-only -m 6 --connect-timeout 4 -o /dev/null \
           -A "$chrome_ua" "https://${target}" 2>&1); rc=$?
       else
@@ -388,6 +406,12 @@ probe_attempt() { # <kind> <bin_path> <host[/path]> [proto 1=http, 2=tls1.2, 3=t
       ;;
   esac
 
+  case "$kind:$proto:$rc" in
+    curl:[23]:2|curl:[23]:4)
+      rm -f "$tmp_body" "$jar"
+      echo 'skip tls_unsupported'
+      return ;;
+  esac
   t1=$(uptime_cs)
   local redir
   local eff_url
@@ -619,22 +643,27 @@ cmd_probe_all_inner() {
     printf 'H\t%s\t%s\n' "$i" "$h"
     i=$((i + 1))
   done < "$probe_hosts_file"
-  [ "$kind" = "curl" ] && detect_pq_curve "$bin"
+  if [ "$kind" = curl ]; then
+    _probe_curl_caps "$bin"
+    detect_pq_curve "$bin"
+  fi
   i=0
   while IFS= read -r h; do
     [ -z "$h" ] && continue
     (
       local k=1
       local r=""
-      local r1=""
       local r2=""
       local r3=""
       local r4=""
       while [ "$k" -le 4 ]; do
-        r=$(probe_attempt "$kind" "$bin" "$h" "$k")
+        if [ "$kind" = wget ] && [ "$k" = 3 ]; then
+          r="skip tls_version_unknown"
+        else
+          r=$(probe_attempt "$kind" "$bin" "$h" "$k")
+        fi
         printf 'R\t%s\t%s\t%s\n' "$i" "$k" "$r"
         case "$k" in
-          1) r1="$r" ;;
           2) r2="$r" ;;
           3) r3="$r" ;;
           4) r4="$r" ;;
@@ -642,19 +671,33 @@ cmd_probe_all_inner() {
         k=$((k + 1))
       done
 
-# Differential report TLS 1.2 vs TLS 1.3
+      # Differential report TLS 1.2 vs TLS 1.3
       local st2="${r2%% *}"
       local st3="${r3%% *}"
-      if [ "$st2" = "ok" ] && [ "$st3" != "ok" ]; then
-        printf 'TLS_DIFF\t%s\t%s\ttls13_blocked\tTLS 1.3 заблокирован ТСПУ, TLS 1.2 доступен\n' "$i" "$h"
-      elif [ "$st3" = "ok" ] && [ "$st2" != "ok" ]; then
-        printf 'TLS_DIFF\t%s\t%s\ttls12_blocked\tTLS 1.2 заблокирован ТСПУ, TLS 1.3 доступен\n' "$i" "$h"
-      elif [ "$st2" = "ok" ] && [ "$st3" = "ok" ]; then
+      local st4="${r4%% *}"
+      if [ "$st4" = "ok" ]; then
+        printf 'QUIC_STATUS\t%s\t%s\tok\tQUIC (HTTP/3) доступен\n' "$i" "$h"
+      elif { [ "$st2" = "ok" ] || [ "$st3" = "ok" ]; } && [ "$st4" = "fail" ]; then
+        printf 'QUIC_STATUS\t%s\t%s\tfailed\tQUIC (HTTP/3) недоступен, HTTPS доступен\n' "$i" "$h"
+      fi
+      if [ "$kind" != curl ] || [ "$st2" = skip ] || [ "$st3" = skip ]; then
+        :
+      elif [ "$st2" = ok ] && [ "$st3" != ok ]; then
+        printf 'TLS_DIFF\t%s\t%s\ttls13_failed\tTLS 1.3: %s\n' "$i" "$h" "${r3#* }"
+      elif [ "$st3" = ok ] && [ "$st2" != ok ]; then
+        printf 'TLS_DIFF\t%s\t%s\ttls12_failed\tTLS 1.2: %s\n' "$i" "$h" "${r2#* }"
+      elif [ "$st2" = ok ] && [ "$st3" = ok ]; then
         printf 'TLS_DIFF\t%s\t%s\tboth_ok\tОба протокола (TLS 1.2 и 1.3) доступны\n' "$i" "$h"
-      elif [ "$st2" != "ok" ] && [ "$st3" != "ok" ]; then
+      else
+        case "$r2:$r3" in
+          *peer_incompat*|*mtls_required*|*dns_fail*|*foreign_redir*|*tls_unsupported*)
+            printf 'TLS_DIFF\t%s\t%s\tinconclusive\tНедостаточно данных для сравнения TLS\n' "$i" "$h"
+            exit 0 ;;
+        esac
         local upper_h
         local r_upper
-        upper_h=$(printf '%s' "$h" | tr 'a-z' 'A-Z')
+        upper_h=$(printf '%s' "${h%%/*}" | tr 'a-z' 'A-Z')
+        case "$h" in */*) upper_h="$upper_h/${h#*/}" ;; esac
         r_upper=$(probe_attempt "$kind" "$bin" "$upper_h" 3)
         if [ "${r_upper%% *}" = "ok" ]; then
           printf 'TLS_DIFF\t%s\t%s\tsni_case_bypass\tТСПУ фильтрует строковый SNI (открывается в верхнем регистре)\n' "$i" "$h"
@@ -670,17 +713,9 @@ cmd_probe_all_inner() {
           elif [ "$disc" = "sni_filter" ]; then
             printf 'TLS_DIFF\t%s\t%s\tsni_filter\tSNI-фильтр подтверждён (сервер отвечает с чужим SNI — обход применим)\n' "$i" "$h"
           else
-            printf 'TLS_DIFF\t%s\t%s\tboth_blocked\tОба протокола (TLS 1.2 и 1.3) заблокированы\n' "$i" "$h"
+            printf 'TLS_DIFF\t%s\t%s\tboth_failed\tНе удалось проверить TLS 1.2 и 1.3\n' "$i" "$h"
           fi
         fi
-      fi
-
-# QUIC auto-diagnostics
-      local st4="${r4%% *}"
-      if { [ "$st2" = "ok" ] || [ "$st3" = "ok" ]; } && [ "$st4" = "fail" ]; then
-        printf 'QUIC_STATUS\t%s\t%s\tblocked\tQUIC (HTTP/3) глушится провайдером, HTTPS доступен\n' "$i" "$h"
-      elif [ "$st4" = "ok" ]; then
-        printf 'QUIC_STATUS\t%s\t%s\tok\tQUIC (HTTP/3) доступен\n' "$i" "$h"
       fi
     ) &
     PROBE_WORKERS="$PROBE_WORKERS $!"
@@ -820,10 +855,8 @@ OVH_OVH-01|5.196.63.68|443|"
   # ARG_MAX and misalign step numbers with bytes transferred on the socket.
   local chunk=4096
   local steps=10
-  local has_next=0 h1_arg="" help_out=""
-  help_out=$("$bin" --help 2>&1 || :)
-  printf '%s\n' "$help_out" | grep -q -- '--next' && has_next=1
-  printf '%s\n' "$help_out" | grep -q -- '--http1\.1' && h1_arg="--http1.1"
+  _probe_curl_caps "$bin"
+  local has_next="$PROBE_NEXT" h1_arg="$PROBE_H1"
 
   # Generate 10 distinct pseudo-random 4096-char ASCII headers once per sweep
   local work_dir="${STATE_DIR:-${TMPDIR:-/tmp}}"
@@ -892,16 +925,26 @@ OVH_OVH-01|5.196.63.68|443|"
         [ -n "$pad_line" ] || continue
         [ "$step" -gt 1 ] && set -- "$@" --next
         set -- "$@" -sS -k -I $h1_arg -o /dev/null -m "$t16_budget" --connect-timeout 4 $rargs \
-          -H "X-Pad: $pad_line" -w '%{http_code}\n' "$url"
+          -H "X-Pad: $pad_line" -w '%{http_code} %{num_connects}\n' "$url"
         step=$((step + 1))
       done < "$pads_file"
       local out_all
-      local done_n
-      out_all=$($to_many "$bin" "$@" 2>&1)
-      # curl stops at the first hard error, so (done_n + 1) * 4 KB is the failing step's mark.
-      done_n=$(printf '%s\n' "$out_all" | awk '/^[0-9][0-9][0-9]$/ { n++ } END { print n + 0 }')
-      if [ "$done_n" -lt "$steps" ]; then
+      local done_n rc_many
+      out_all=$($to_many "$bin" "$@" 2>/dev/null); rc_many=$?
+      # --next continues after errors. Never count 000, a reconnect or an
+      # incomplete write-out as evidence for one uninterrupted transfer.
+      done_n=$(printf '%s\n' "$out_all" | awk '
+        NF != 2 || $1 !~ /^[1-5][0-9][0-9]$/ || $2 !~ /^[0-9]+$/ ||
+          (NR == 1 && $2 != 1) || (NR > 1 && $2 != 0) { invalid=1; exit }
+        { n++ }
+        END { if (invalid) print -1; else print n+0 }')
+      if [ "$done_n" -eq "$steps" ] && [ "$rc_many" = 0 ]; then
+        :
+      elif [ "$done_n" -ge 0 ] && [ "$done_n" -lt "$steps" ] &&
+          { [ "$rc_many" = 52 ] || [ "$rc_many" = 56 ] || [ "$rc_many" = 28 ]; }; then
         kb=$(( (done_n + 1) * chunk / 1024 ))
+      else
+        kb=unknown
       fi
     else
       # Fallback for a curl without --next: three fixed sizes, no mark.
@@ -917,11 +960,17 @@ OVH_OVH-01|5.196.63.68|443|"
             52:*|56:*|28:*|*:*reset*|*:*timed\ out*|*:*EOF*)
               case "$sz" in 16KB) kb=16 ;; 24KB) kb=24 ;; 32KB) kb=32 ;; esac
               break ;;
+            *) kb=unknown; break ;;
           esac
         fi
       done
     fi
 
+    if [ "$kb" = unknown ]; then
+      printf 'T16\t%s\t%s\t%s\t%s\tinconclusive\t-\n' "$idx" "$provider" "$ip" "$port"
+      idx=$((idx + 1))
+      continue
+    fi
     if [ -n "$kb" ]; then
       # Below 12 KB the session died before the transfer-window range.
       if [ "$kb" -lt 12 ]; then
@@ -1035,8 +1084,8 @@ cmd_probe_whitelist() {
   tool=$(probe_tool); kind="${tool%% *}"; bin="${tool#* }"
   [ "$kind" = "curl" ] || return 0
   command -v timeout >/dev/null 2>&1 && to="timeout 10"
-  local h1_arg=""
-  "$bin" --help 2>&1 | grep -q -- '--http1\.1' && h1_arg="--http1.1"
+  _probe_curl_caps "$bin"
+  local h1_arg="$PROBE_H1"
 
   local cand_file="$LISTS_DIR/whitelist_sni.list"
   local cands=""
@@ -1226,13 +1275,10 @@ doh_truth_ips() { # <domain> <curl_bin> [timeout_prefix] [ca_args] -> one IPv4 p
   local ca_args="${4:-}"
   local resp=""
   [ -n "$bin" ] || return 1
-  if [ -n "$ca_args" ]; then
-    resp=$($to "$bin" -s $ca_args -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
-  else
-    resp=$($to "$bin" -s -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
+  resp=$($to "$bin" -fs $ca_args -m 5 --connect-timeout 3 "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null) || resp=""
+  if [ -z "$resp" ]; then
+    resp=$($to "$bin" -fs $ca_args -m 5 --connect-timeout 3 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null) || resp=""
   fi
-  [ -n "$resp" ] || resp=$($to "$bin" -s -k -m 5 --connect-timeout 3 --resolve "dns.google:443:8.8.8.8" "https://dns.google/resolve?name=${host}&type=A" 2>/dev/null)
-  [ -n "$resp" ] || resp=$($to "$bin" -s -k -m 5 --connect-timeout 3 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null)
   [ -n "$resp" ] || return 1
   printf '%s\n' "$resp" | tr ',' '\n' |
     sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p'
@@ -1331,31 +1377,23 @@ nslookup_ips() { # stdin nslookup output -> its address records
 # denied name, or an answer whose addresses come from nslookup_ips.
 dns_udp_status() { # <nslookup_output> <rc> -> timeout | nxdomain | answered
   local out="$1" rc="$2"
+  # nslookup can return nonzero for a valid negative reply.
+  case "$out" in *NXDOMAIN*|*nxdomain*) printf 'nxdomain'; return 0 ;; esac
   if [ "$rc" != 0 ] ||
      printf '%s\n' "$out" | grep -qi -e 'timed out' -e 'no servers could be reached' -e 'connection refused'; then
     printf 'timeout'
     return 0
   fi
-  case "$out" in
-    *NXDOMAIN*|*nxdomain*) printf 'nxdomain'; return 0 ;;
-  esac
   printf 'answered'
 }
 
-# The verdict a resolver earns against the truth the encrypted resolvers gave:
-# ok | stub | nxdomain | empty | timeout | unknown. Everything but `ok` is a
-# replaced answer, and the kind says what the interception looks like — a
-# denied name, a NOERROR without an address, a stub address and plain silence
-# are four different behaviours, and one number would hide which one is in
-# front of the user.
+# Compare only domains with a reference, keeping timeouts as transport evidence.
 dns_judge_ips() { # <status> <ips space separated> <truth_ips space separated>
   local status="$1" ips="$2" truth="$3" ip
-  case "$status" in
-    timeout) printf 'timeout'; return 0 ;;
-    nxdomain) printf 'nxdomain'; return 0 ;;
-  esac
-  [ -n "$ips" ] || { printf 'empty'; return 0; }
+  [ "$status" = timeout ] && { printf 'timeout'; return 0; }
   [ -n "$truth" ] || { printf 'unknown'; return 0; }
+  [ "$status" = nxdomain ] && { printf 'nxdomain'; return 0; }
+  [ -n "$ips" ] || { printf 'empty'; return 0; }
   for ip in $ips; do
     case " $truth " in *" $ip "*) printf 'ok'; return 0 ;; esac
   done
@@ -1390,6 +1428,14 @@ _dns_parsed_ips() { # <parsed_output> -> space-separated IPv4 list or '-'
 # One resolver, one row. Runs as a background subshell that only collects and
 # writes a single tab-separated line: nothing is judged here, because the truth
 # a UDP answer is measured against is produced by these very DoH probes.
+_dns_transport_failure() {
+  case "$1:$2" in
+    77:*|*"unable to get local issuer"*|*"unable to get issuer"*) printf no_ca ;;
+    60:*|*self-signed*|*"self signed"*|*"certificate expired"*) printf cert ;;
+    *) printf fail ;;
+  esac
+}
+
 _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
   local idx="$1" name="$2" ip="$3" doh="$4" dot="$5"
   local out rc
@@ -1429,8 +1475,7 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
     fi
   fi
 
-  # DoH uses RFC 8484 wire GET (?dns=...) with CA verification and --http2 when supported,
-  # falling back to JSON only if a server replies with application/dns-json.
+  # Only validated DoH replies may supply the reference.
   if [ -n "$doh" ] && [ "$kind" = "curl" ]; then
     local q0 q1 q2 w0 w1 w2 err_f verify p0 p1 p2
     local do_to="${to_doh:-$to}"
@@ -1442,60 +1487,44 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
     w1="$raw_dir/${idx}.w1"
     w2="$raw_dir/${idx}.w2"
     err_f="$raw_dir/${idx}.err"
-    verify="-k"
-    [ -n "$ca_args" ] && verify="$ca_args"
+    verify="$ca_args"
     if [ "$use_next" -eq 1 ]; then
       $do_to "$bin" -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
         --next -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w1" "${doh}?dns=${q1}" \
         --next -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w2" "${doh}?dns=${q2}" \
         2>"$err_f" >/dev/null
       rc=$?
-      if [ "$rc" = 4 ] && [ -n "$ca_args" ]; then
-        rm -f "$w0" "$w1" "$w2"
-        $do_to "$bin" -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
-          --next -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w1" "${doh}?dns=${q1}" \
-          --next -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w2" "${doh}?dns=${q2}" \
-          2>"$err_f" >/dev/null
-        rc=$?
-      fi
     else
-      $to "$bin" -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
-        2>"$err_f" >/dev/null
-      rc=$?
-      if [ "$rc" = 4 ] && [ -n "$ca_args" ]; then
-        rm -f "$w0"
-        $to "$bin" -sS -k $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' -o "$w0" "${doh}?dns=${q0}" \
-          2>"$err_f" >/dev/null
-        rc=$?
-      fi
+      local k q path
+      rc=0
+      : > "$err_f"
+      for k in 0 1 2; do
+        case "$k" in
+          0) q=$q0; path=$w0 ;;
+          1) q=$q1; path=$w1 ;;
+          2) q=$q2; path=$w2 ;;
+        esac
+        $to "$bin" -sS $verify $h2_arg -m 5 --connect-timeout 3 -H 'accept: application/dns-message' \
+          -o "$path" "${doh}?dns=${q}" 2>>"$err_f" >/dev/null || rc=$?
+      done
     fi
     out=$(cat "$err_f" 2>/dev/null)
     p0=$(_dns_wire_parse "$w0" 2>/dev/null || :)
     p1=$(_dns_wire_parse "$w1" 2>/dev/null || :)
     p2=$(_dns_wire_parse "$w2" 2>/dev/null || :)
     rm -f "$w0" "$w1" "$w2" "$err_f"
-    if [ "$rc" = 60 ]; then
-      doh_state="mitm"
-    elif [ "$rc" = 35 ] && [ -z "$p0" ] && [ -z "$p1" ] && [ -z "$p2" ]; then
-      case "$out" in
-        *"unable to get local issuer"*|*"unable to get issuer"*) doh_state="no_ca" ;;
-        *self-signed*|*"self signed"*) doh_state="mitm" ;;
-        *) doh_state="fail" ;;
-      esac
-    elif [ -n "$p0" ] || [ -n "$p1" ] || [ -n "$p2" ]; then
+    if [ -n "$p0$p1$p2" ]; then
       doh_state="ok"
+      if [ -z "$p0" ] || [ -z "$p1" ] || [ -z "$p2" ]; then doh_state="partial"; fi
       dohips0=$(_dns_parsed_ips "$p0")
       dohips1=$(_dns_parsed_ips "$p1")
       dohips2=$(_dns_parsed_ips "$p2")
     else
-      doh_state="fail"
+      doh_state=$(_dns_transport_failure "$rc" "$out")
     fi
   fi
 
-  # DoT (TLS, port 853). A DoT server speaks length-prefixed DNS, not HTTP, so
-  # the handshake completing and curl then failing with 52/56 is a success:
-  # what the probe measures is whether 853 survives the network, not whether
-  # the server answers HTTP.
+  # A completed TLS handshake on 853 says nothing about a DNS response.
   if [ -n "$dot" ] && [ "$kind" = "curl" ]; then
     local dot_host="$dot" dot_args=""
     if [ "$dot" = "-" ]; then
@@ -1505,23 +1534,14 @@ _dns_probe_row() { # <idx> <name> <ip> <doh> <dot> — reads the caller's locals
     if [ -n "$ip" ] && [ "$ip" != "-" ] && [ "$dot_host" != "$ip" ]; then
       dot_args="--resolve $dot_host:853:$ip"
     fi
-    local verify="-k"
-    [ -n "$ca_args" ] && verify="$ca_args"
-    out=$($to "$bin" -sS $verify -m 3 --connect-timeout 3 $dot_args -o /dev/null "https://$dot_host:853/" 2>&1); rc=$?
-    if [ "$rc" = 4 ] && [ -n "$ca_args" ]; then
-      out=$($to "$bin" -sS -k -m 3 --connect-timeout 3 $dot_args -o /dev/null "https://$dot_host:853/" 2>&1); rc=$?
+    out=$($to "$bin" -sS $ca_args -m 3 --connect-timeout 3 $dot_args -o /dev/null \
+      -w '\nTLS:%{time_appconnect}\n' "https://$dot_host:853/" 2>&1); rc=$?
+    if [ "$rc" != 60 ] && [ "$rc" != 77 ] &&
+        printf '%s\n' "$out" | awk -F: '/^TLS:[0-9]+([.][0-9]+)?$/ && $2+0>0 {ok=1} END{exit !ok}'; then
+      dot_state=tls
+    else
+      dot_state=$(_dns_transport_failure "$rc" "$out")
     fi
-    case "$rc" in
-      0|52|56) dot_state="ok" ;;
-      60) dot_state="mitm" ;;
-      35)
-        case "$out" in
-          *"unable to get local issuer"*|*"unable to get issuer"*) dot_state="no_ca" ;;
-          *self-signed*|*"self signed"*) dot_state="mitm" ;;
-          *) dot_state="fail" ;;
-        esac ;;
-      *) dot_state="fail" ;;
-    esac
   fi
 
   # `-` stands for an empty address list: `read` splits on tab, and tab is IFS
@@ -1549,10 +1569,9 @@ cmd_probe_dns() {
   local h2_arg=""
   local has_next=0
   if [ "$kind" = "curl" ]; then
-    local help_txt
-    help_txt=$("$bin" --help 2>&1 || :)
-    printf '%s' "$help_txt" | grep -q -- '--http2' && h2_arg="--http2"
-    printf '%s' "$help_txt" | grep -q -- '--next' && has_next=1
+    _probe_curl_caps "$bin"
+    h2_arg="$PROBE_H2"
+    has_next="$PROBE_NEXT"
   fi
 
   if command -v nslookup >/dev/null 2>&1; then
@@ -1612,13 +1631,18 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
   t1=$(awk -F'\t' 'NF >= 15 { n = split($13, a, " "); for (i=1;i<=n;i++) if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a[i] !~ /^198\.1[89]\./) print a[i] }' "$raw_dir"/row.* 2>/dev/null | sort -u | tr '\n' ' ')
   t2=$(awk -F'\t' 'NF >= 15 { n = split($14, a, " "); for (i=1;i<=n;i++) if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && a[i] !~ /^198\.1[89]\./) print a[i] }' "$raw_dir"/row.* 2>/dev/null | sort -u | tr '\n' ' ')
   t0="${t0% }"; t1="${t1% }"; t2="${t2% }"
-  [ -n "$t0" ] || { t0=$(doh_truth_ips rutracker.org "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t0="${t0% }"; }
-  [ -n "$t1" ] || { t1=$(doh_truth_ips rutor.info "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t1="${t1% }"; }
-  [ -n "$t2" ] || { t2=$(doh_truth_ips flibusta.is "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t2="${t2% }"; }
+  if [ "$kind" = curl ]; then
+    [ -n "$t0" ] || { t0=$(doh_truth_ips rutracker.org "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t0="${t0% }"; }
+    [ -n "$t1" ] || { t1=$(doh_truth_ips rutor.info "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t1="${t1% }"; }
+    [ -n "$t2" ] || { t2=$(doh_truth_ips flibusta.is "$bin" "$to" "$ca_args" 2>/dev/null | tr '\n' ' '); t2="${t2% }"; }
+  fi
   t_all=$(printf '%s %s %s\n' "$t0" "$t1" "$t2" | tr ' ' '\n' | grep '^[0-9]' | sort -u)
   local truth_n
   truth_n=$(printf '%s\n' "$t_all" | awk '/^[0-9]/ { n++ } END { print n + 0 }')
-  printf 'DNS_TRUTH\t%s\t%s\n' "$([ "$truth_n" -gt 0 ] && echo measured || echo none)" "$truth_n"
+  local coverage=none
+  if [ -n "$t0" ] && [ -n "$t1" ] && [ -n "$t2" ]; then coverage=measured
+  elif [ "$truth_n" -gt 0 ]; then coverage=partial; fi
+  printf 'DNS_TRUTH\t%s\t%s\n' "$coverage" "$truth_n"
 
   # Phase B — judge in list order across the blocked domains.
   local i=0
@@ -1626,11 +1650,11 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
   local subst detail sub_ip has_ok has_unk has_to w_fake w_stub w_nxd w_emp k sk ipk tk s_k
   while [ -f "$raw_dir/row.$i" ]; do
     IFS="$(printf '\t')" read -r r_idx r_name r_ip r_live st0 ips0 st1 ips1 st2 ips2 r_doh d0 d1 d2 r_dot < "$raw_dir/row.$i"
-    if [ "$r_live" = "none" ]; then
-      subst="ok"
+    has_ok=0; has_unk=0; has_to=0
+    if [ "$r_live" != ok ]; then
+      subst="unknown"
       detail="-"
     else
-      has_ok=0; has_unk=0; has_to=0
       w_fake=""; w_stub=""; w_nxd=0; w_emp=0
       for k in 0 1 2; do
         case "$k" in
@@ -1651,9 +1675,9 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
           stub) [ -n "$w_stub" ] || w_stub="$sub_ip" ;;
           nxdomain) w_nxd=1 ;;
           empty) w_emp=1 ;;
-          timeout) has_to=1 ;;
-          unknown) has_unk=1 ;;
-          ok) has_ok=1 ;;
+          timeout) has_to=$((has_to + 1)) ;;
+          unknown) has_unk=$((has_unk + 1)) ;;
+          ok) has_ok=$((has_ok + 1)) ;;
         esac
       done
       if [ -n "$w_fake" ]; then
@@ -1664,10 +1688,10 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
         subst="nxdomain"; detail="NXDOMAIN"
       elif [ "$w_emp" -eq 1 ]; then
         subst="empty"; detail="EMPTY"
-      elif [ "$has_ok" -eq 0 ] && [ "$has_to" -eq 1 ]; then
-        subst="timeout"; detail="TIMEOUT"
-      elif [ "$has_unk" -eq 1 ]; then
-        subst="unknown"; detail="OK"
+      elif [ "$has_to" -gt 0 ]; then
+        subst="timeout"; detail="TIMEOUT ($has_to/3)"
+      elif [ "$has_unk" -gt 0 ] || [ "$has_ok" -lt 3 ]; then
+        subst="unknown"; detail="UNKNOWN"
       else
         subst="ok"; detail="OK"
       fi
@@ -1675,6 +1699,9 @@ Yandex|77.88.8.8|https://common.dot.dns.yandex.net/dns-query|common.dot.dns.yand
         *MSK-IX*|*НСДИ*)
           case "$subst" in stub|nxdomain|empty) subst="filtered" ;; esac ;;
       esac
+    fi
+    if [ "$r_live" = ok ]; then
+      printf 'DNS_COUNTS\t%s\t%s\t%s\t%s\t%s\n' "$r_idx" "$((3 - has_to - has_unk))" "$has_ok" "$has_to" "$has_unk"
     fi
     printf 'DNS\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$r_idx" "$r_name" "$r_ip" "$r_live" "$r_doh" "$r_dot" "$subst" "$detail"
@@ -1703,9 +1730,7 @@ DC4|149.154.167.91|443
 DC5|91.108.56.130|443"
 
   local idx=0
-  local best_media_dc="DC4"
-  local best_media_ip="149.154.167.91"
-  local min_latency=99999
+  local best_media_dc="" best_media_ip="" min_latency=""
   local affinity_tmp="$STATE_DIR/tg_aff.$$.tmp"
   : > "$affinity_tmp"
   trap 'rm -f "$affinity_tmp"' EXIT
@@ -1721,7 +1746,8 @@ DC5|91.108.56.130|443"
     local status="fail"
     if [ "$kind" = "curl" ]; then
       out=$($to "$bin" -s -k -m 5 --connect-timeout 3 -o /dev/null -w "%{time_connect}" "https://$ip:$port/" 2>&1); rc=$?
-      if [ "$rc" = 0 ] || [ "$rc" = 52 ] || [ "$rc" = 56 ] || [ "$rc" = 22 ]; then
+      # The DC test measures TCP. A later TLS failure is not a TCP timeout.
+      if printf '%s\n' "$out" | awk 'NR==1 && /^[0-9]+([.][0-9]+)?$/ && $1+0>0 {ok=1} END{exit !ok}'; then
         t_ms=$(awk -v t="${out:-0}" 'BEGIN { printf "%d", t * 1000 }' 2>/dev/null || echo 0)
         status="ok"
       fi
@@ -1740,7 +1766,7 @@ DC5|91.108.56.130|443"
     if [ "$status" = "ok" ]; then
       printf 'TG\t%s\t%s\t%s\tok\t%sms\n' "$idx" "$name" "$ip" "$t_ms"
     else
-      printf 'TG\t%s\t%s\t%s\tfail\ttimeout\n' "$idx" "$name" "$ip"
+      printf 'TG\t%s\t%s\t%s\tfail\trc=%s\n' "$idx" "$name" "$ip" "$rc"
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$port" "$status" "$t_ms" >> "$affinity_tmp"
     idx=$((idx + 1))
@@ -1751,7 +1777,7 @@ DC5|91.108.56.130|443"
   while IFS="$(printf '\t')" read -r d_name d_ip d_port d_status d_latency; do
     [ -z "$d_name" ] && continue
     if [ "$d_name" = "DC4" ] || [ "$d_name" = "DC2" ]; then
-      if [ "$d_status" = "ok" ] && [ "${d_latency:-99999}" -lt "$min_latency" ]; then
+      if [ "$d_status" = "ok" ] && { [ -z "$min_latency" ] || [ "$d_latency" -lt "$min_latency" ]; }; then
         min_latency="$d_latency"
         best_media_dc="$d_name"
         best_media_ip="$d_ip"
@@ -1783,10 +1809,13 @@ DC5|91.108.56.130|443"
   local media_spd="N/A"
   if [ "$kind" = "curl" ]; then
     local spd=""
-    if spd=$($to "$bin" -s -k -m 8 -o /dev/null -r 0-262144 -w "%{speed_download}" "https://telegram.org/img/Telegram200million.png" 2>/dev/null) && [ -n "$spd" ]; then
-      media_spd=$(awk -v s="${spd:-0}" 'BEGIN { printf "%.2f", s / 1048576 }' 2>/dev/null || echo 0)
+    spd=$($to "$bin" -s -k -m 8 -o /dev/null -r 0-262143 -w '%{http_code} %{size_download} %{speed_download}' "https://telegram.org/img/Telegram200million.png" 2>/dev/null); rc=$?
+    if [ "$rc" = 0 ] && media_spd=$(printf '%s\n' "$spd" | awk '
+      NF==3 && ($1==200 || $1==206) && $2+0>0 && $3+0>0 { speed=$3/1048576 }
+      END { if (!speed) exit 1; printf "%.3g", speed }'); then
       printf 'TG_MEDIA\tok\t%s MB/s\n' "$media_spd"
     else
+      media_spd="N/A"
       printf 'TG_MEDIA\tfail\tN/A\n'
     fi
   else
@@ -1797,7 +1826,11 @@ DC5|91.108.56.130|443"
   mkdir -p "$STATE_DIR" 2>/dev/null
   printf '%s' "$af_json" > "$TG_AFFINITY_FILE" 2>/dev/null
   trap - EXIT INT TERM
-  printf 'TG_AFFINITY\t%s\t%s\tprimary_media\t%sms\n' "$best_media_dc" "$best_media_ip" "$min_latency"
+  if [ -n "$best_media_dc" ]; then
+    printf 'TG_AFFINITY\t%s\t%s\tprimary_media\t%sms\n' "$best_media_dc" "$best_media_ip" "$min_latency"
+  else
+    printf 'TG_AFFINITY\t-\t-\tunknown\t-\n'
+  fi
 }
 
 kill_descendants() { # <pid> — curl runs under subshell probe process
@@ -1975,7 +2008,6 @@ _probe_same_origin_asset() { # <domain> <curl_bin> -> emits ASSET\t<status>\t<pa
   local asset_path=""
   local asset_sz=0
   local acode=""
-  local pq=""
   local sec_dest="script"
   local accept_hdr="*/*"
 
@@ -1983,10 +2015,9 @@ _probe_same_origin_asset() { # <domain> <curl_bin> -> emits ASSET\t<status>\t<pa
   if [ "${PROBE_PQ_CHECKED:-0}" -eq 0 ]; then
     detect_pq_curve "$bin"
   fi
-  [ -n "$PROBE_PQ_CURVE" ] && pq="--curves $PROBE_PQ_CURVE"
   rm -f "$spa_html" "$spa_asset"
 
-  out=$($to "$bin" $pq -sS -k -L --max-redirs 3 -m 5 --connect-timeout 3 -o "$spa_html" -A "$chrome_ua" \
+  out=$(_probe_tls_curl "$bin" -sS -k -L --max-redirs 3 -m 5 --connect-timeout 3 -o "$spa_html" -A "$chrome_ua" \
     -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' \
     -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' \
     -w "\nEFFECTIVE_URL:%{url_effective}\nHTTP_CODE:%{http_code}\n" "https://${domain}/" 2>&1); rc=$?
@@ -2103,7 +2134,7 @@ _probe_same_origin_asset() { # <domain> <curl_bin> -> emits ASSET\t<status>\t<pa
     accept_hdr="text/css,*/*;q=0.1"
   fi
 
-  out=$($to "$bin" $pq -sS -k -r 0-36863 -m 5 --connect-timeout 3 -o "$spa_asset" -A "$chrome_ua" \
+  out=$(_probe_tls_curl "$bin" -sS -k -r 0-36863 -m 5 --connect-timeout 3 -o "$spa_asset" -A "$chrome_ua" \
     -H "Referer: https://${domain}/" \
     -H "Accept: $accept_hdr" \
     -H 'Sec-Fetch-Site: same-origin' -H 'Sec-Fetch-Mode: no-cors' -H "Sec-Fetch-Dest: $sec_dest" \
@@ -2492,7 +2523,8 @@ cmd_probe_dpi() {
   trap 'exit 130' INT TERM
   setup_probe_app_rule
 
-  # Subcommands set their own EXIT traps. Keep the owner cleanup outside.
+  # Preserve probe failures across cleanup so the UI can mark partial output.
+  local probe_rc=0
   ( case "$mode" in
     net) cmd_net_info ;;
     web) cmd_probe_all_inner "$kind" "$bin" "$target_domain" ;;
@@ -2506,17 +2538,19 @@ cmd_probe_dpi() {
       # name or exhausts the pool, not a fixed sweep, and on a clean network it
       # has nothing to do but still pays for the baseline.
       cmd_net_info
-      cmd_probe_all_inner "$kind" "$bin" "$target_domain"
-      cmd_probe_tcp16
-      cmd_probe_dns
-      cmd_probe_tg
+      cmd_probe_all_inner "$kind" "$bin" "$target_domain" || probe_rc=1
+      cmd_probe_tcp16 || probe_rc=1
+      cmd_probe_dns || probe_rc=1
+      cmd_probe_tg || probe_rc=1
+      exit "$probe_rc"
       ;;
-  esac )
+  esac ) || probe_rc=$?
 
   cleanup_probe_app_rule
   probe_release
   trap - EXIT INT TERM
   echo done
+  return "$probe_rc"
 }
 
 cmd_dpi_distance() {
@@ -2668,9 +2702,8 @@ _gv_media_probe() { # <curl_bin> [cdn_host] [gv_ip]
   fi
 
   # SABR / QUIC-primary delivery check: probe HTTP/3 directly against the discovered GGC node
-  if "$bin" --help 2>&1 | grep -q -- '--http3'; then
-    has_h3=1
-  fi
+  _probe_curl_caps "$bin"
+  has_h3="$PROBE_H3"
   if [ "$has_h3" = "1" ] && [ -n "$cdn" ] && [ "$cdn" != "—" ]; then
     code=$($to "$bin" -s -k --http3-only -o /dev/null -m 4 --connect-timeout 3 -w '%{http_code}' "https://${cdn}/generate_204" 2>/dev/null | tr -cd '0-9')
     case "$code" in

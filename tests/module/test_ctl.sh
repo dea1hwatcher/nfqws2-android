@@ -1365,6 +1365,7 @@ section "probe_attempt: a redirect to another site is a stub"
 mkdir -p "$SANDBOX/pa_state" "$SANDBOX/pa_lists"
 awk '/^is_block_notice\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" > "$SANDBOX/pa_helpers.sh"
 awk '/^_redirect_allowed\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/pa_helpers.sh"
+awk '/^_probe_tls_curl\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/pa_helpers.sh"
 awk '/^probe_attempt\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/pa_helpers.sh"
 cat >> "$SANDBOX/pa_helpers.sh" <<'X'
 resolve_probe_target() { printf '%s' "$1"; }
@@ -1555,6 +1556,90 @@ rm -f "$MOCK_DIR/stab.n" "$MOCK_DIR/stab_adapt" "$MOCK_DIR/force_ipdrop"
 cp "$TESTS_DIR/lib/mock/curl" "$MOCKBIN/curl"
 rm -f "$MOCKBIN/ping"
 
+section "diagnostic measurement boundaries"
+probe_fixture=$(
+  . "$MODDIR/lib/ctl/probe.sh"
+  STATE_DIR="$SANDBOX/diag"
+  LISTS_DIR="$STATE_DIR"
+  mkdir -p "$STATE_DIR"
+  TG_AFFINITY_FILE="$STATE_DIR/affinity.json"
+  printf 'DC2|192.0.2.2|443\nDC4|192.0.2.4|443\n' > "$LISTS_DIR/probe_tg.list"
+  printf 'test|192.0.2.3||\n' > "$LISTS_DIR/probe_dns.list"
+  cat > "$STATE_DIR/mocktool" <<'TOOL'
+#!/bin/sh
+case "$*" in
+  '--help all') echo '--next --http1.1 --http2 --http3-only --curves' ;;
+  *--curves*timeout*) echo timeout; exit 28 ;;
+  *--curves*) exit 59 ;;
+  native|timeout) echo native ;;
+  '--help') echo 'Short help' ;;
+  '--version') echo 'Features: HTTP2 SSL' ;;
+  *speed_download*) echo '404 25 500' ;;
+  *time_connect*) echo 0.000; exit 28 ;;
+  *) exit 1 ;;
+esac
+TOOL
+  chmod +x "$STATE_DIR/mocktool"
+  probe_tool() { echo "curl $STATE_DIR/mocktool"; }
+  json_str() { printf '%s' "$1"; }
+  _probe_curl_caps "$STATE_DIR/mocktool"
+  echo "caps=$PROBE_NEXT,$PROBE_H1,$PROBE_H2,$PROBE_H3,$PROBE_CURVES"
+  PROBE_NO_PQ=0
+  detect_pq_curve "$STATE_DIR/mocktool"
+  echo "curve=$(_probe_tls_curl "$STATE_DIR/mocktool" native)"
+  echo "network=$(_probe_tls_curl "$STATE_DIR/mocktool" timeout)"
+  cmd_probe_tg
+  cat "$TG_AFFINITY_FILE"
+  _dns_probe_row() {
+    printf '0\tmock\t192.0.2.3\tok\tanswered\t192.0.2.1\ttimeout\t-\ttimeout\t-\tok\t192.0.2.1\t192.0.2.2\t192.0.2.3\tnone\n' > "$raw_dir/row.0"
+  }
+  cmd_probe_dns
+  detect_pq_curve() { :; }
+  resolve_probe_target() { echo "$1"; }
+  probe_attempt() {
+    case "$4" in
+      1|2) echo "ok 50" ;;
+      3) echo "fail peer_incompat" ;;
+      4) echo "fail timeout" ;;
+    esac
+  }
+  cmd_probe_all_inner curl "$STATE_DIR/mocktool" example.invalid
+  cmd_probe_all_inner wget "$STATE_DIR/mocktool" wget.invalid
+  probe_attempt() {
+    case "$3" in
+      EXAMPLE.INVALID/MixedCase) echo 'ok 31' ;;
+      *) echo 'fail timeout' ;;
+    esac
+  }
+  cmd_probe_all_inner curl "$STATE_DIR/mocktool" example.invalid/MixedCase
+  probe_claim() { :; }
+  probe_release() { :; }
+  setup_probe_app_rule() { :; }
+  cleanup_probe_app_rule() { :; }
+  cmd_net_info() { :; }
+  cmd_probe_all_inner() { return 1; }
+  cmd_probe_tcp16() { :; }
+  cmd_probe_dns() { :; }
+  cmd_probe_tg() { :; }
+  cmd_probe_dpi all
+  echo "partial-exit=$?"
+)
+assert_contains "$probe_fixture" "partial-exit=1" "cleanup and later successes preserve the failed section"
+assert_contains "$probe_fixture" "curve=native" "unsupported group falls back to native TLS defaults"
+assert_contains "$probe_fixture" "network=timeout" "network failures never trigger a curve retry"
+assert_contains "$probe_fixture" "caps=1,--http1.1,--http2,0,1" "full help and protocol features are checked separately"
+assert_contains "$probe_fixture" "$(printf 'TG_AFFINITY\t-\t-\tunknown')" "unavailable DCs leave affinity unknown"
+assert_contains "$probe_fixture" '"primary_media_dc": ""' "affinity JSON does not select a failed DC"
+assert_not_contains "$probe_fixture" '"primary_media": true' "failed DCs are never indexed as primary"
+assert_contains "$probe_fixture" "$(printf 'TG_MEDIA\tfail')" "a fast HTTP error page is not a media transfer"
+assert_contains "$probe_fixture" "$(printf 'DNS_COUNTS\t0\t1\t1\t2\t0')" "keep DNS matches and timeouts separate"
+assert_contains "$probe_fixture" "$(printf '\ttimeout\tTIMEOUT (2/3)')" "one match cannot hide two timeouts"
+assert_contains "$probe_fixture" "$(printf '\ttls13_failed\tTLS 1.3: peer_incompat')" "TLS incompatibility preserves the reason"
+assert_contains "$probe_fixture" "$(printf 'QUIC_STATUS\t0\texample.invalid\tfailed')" "QUIC failure alone does not identify a blocker"
+assert_not_contains "$probe_fixture" "$(printf 'TLS_DIFF\t0\twget.invalid')" "wget cannot distinguish TLS versions"
+assert_contains "$probe_fixture" "$(printf 'example.invalid/MixedCase\tsni_case_bypass')" "control keeps the original URL path"
+assert_not_contains "$probe_fixture" "_blocked" "incompatible TLS is not classified as filtering"
+
 section "DNS test: RFC 8484 Wire DoH, DoT probe, retries and answer substitution"
 
 # The DNS test judges a resolver's answer against the encrypted resolvers' truth
@@ -1563,6 +1648,7 @@ section "DNS test: RFC 8484 Wire DoH, DoT probe, retries and answer substitution
 # that also speak DoH.
 awk '/^doh_truth_ips\(\)/,/^cmd_probe_tg\(\)/' "$MODDIR/lib/ctl/probe.sh" | sed '/^cmd_probe_tg()/d' > "$SANDBOX/dns_helpers.sh"
 awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/dns_helpers.sh"
+awk '/^_probe_curl_caps\(\)/,/^}/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/dns_helpers.sh"
 cp "$MOCKBIN/curl" "$SANDBOX/curl.keep"
 
 cat > "$SANDBOX/dns_kind.sh" <<'X'
@@ -1584,6 +1670,9 @@ Address: 198.18.0.5'
 assert_eq "ok" "$(k "$matched" 0 "104.21.5.7 87.240.132.78")" "an answer that matches the truth is not a substitution"
 assert_eq "stub" "$(k "$stubbed" 0 "104.21.5.7")" "an address the truth does not name is a substitution"
 assert_eq "nxdomain" "$(k "** server can't find rutracker.org: NXDOMAIN" 0 "104.21.5.7")" "a denied name is a substitution"
+assert_eq "nxdomain" "$(k 'server reports NXDOMAIN' 1 "104.21.5.7")" "explicit NXDOMAIN survives nslookup exit 1"
+assert_eq "unknown" "$(k 'server reports NXDOMAIN' 1 '')" "negative answers without truth are unjudged"
+assert_eq "unknown" "$(k 'Server: dns' 0 '')" "empty answers without truth are unjudged"
 assert_eq "empty" "$(k 'Server:		8.8.8.8' 0 "104.21.5.7")" "NOERROR without an address is a substitution"
 assert_eq "timeout" "$(k '' 1 "104.21.5.7")" "silence is a substitution"
 assert_eq "unknown" "$(k "$stubbed" 0 '')" "with no truth nothing is judged"
@@ -1644,6 +1733,7 @@ X
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 if [ "$1" = "--help" ]; then
+  if [ "${MOCK_NO_NEXT:-0}" = 1 ]; then echo "Usage: curl [options]"; exit 0; fi
   printf 'Usage: curl [options]\n  --next  next op\n  --http2  http2\n'
   exit 0
 fi
@@ -1653,6 +1743,7 @@ case "$*" in
     [ -f "$MOCK_DIR/dot_mitm" ] && exit 60
     [ -f "$MOCK_DIR/dot_noca" ] && { printf 'curl: (35) SSL: unable to get local issuer certificate\n' >&2; exit 35; }
     [ -f "$MOCK_DIR/dot_blocked" ] && exit 28
+    [ -f "$MOCK_DIR/dot_unconfirmed" ] || printf '\nTLS:0.039\n'
     exit 56 ;;
 esac
 [ -f "$MOCK_DIR/doh_mitm" ] && exit 60
@@ -1699,7 +1790,7 @@ assert_eq "9" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS" { print NF }
 assert_eq "measured" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $2 }')" "the truth is measured by the run's own RFC 8484 DoH probes"
 assert_eq "3" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$1 == "DNS_TRUTH" { print $3 }')" "the measured truth carries the resolvers' wire A answers"
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "RFC 8484 wire DoH probe succeeds on MockA"
-assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "DoT is probed for a resolver that also speaks DoH"
+assert_eq "tls" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "TLS on 853 is explicitly distinguished from a DoT response"
 assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { print $7 }')" "a resolver without DoT is not probed on 853"
 assert_eq "none" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $5 }')" "DoH-only row with ip=- keeps udp_live=none"
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockDoH" { print $6 }')" "DoH-only row probes RFC 8484 DoH cleanly"
@@ -1709,15 +1800,19 @@ assert_eq "nxdomain" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockB" { p
 assert_eq "ok" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockC" { print $8 }')" "UDP retry + truth match keeps MockC clean"
 assert_contains "$dns_out" "Fake-IP (198.18.0.5)" "the fake-ip stub is named in the detail"
 
+touch "$MOCK_DIR/dot_unconfirmed"
+dns_out=$(dns_run)
+assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "rc 56 without a handshake does not prove TLS on 853"
+rm -f "$MOCK_DIR/dot_unconfirmed"
 touch "$MOCK_DIR/dot_blocked"
 dns_out=$(dns_run)
-assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "a filtered port 853 is reported as DoT blocked"
+assert_eq "fail" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "port 853 timeout is a transport failure"
 
 # Foreign certificates vs missing CA store on both DoT (853) and DoH (443).
 rm -f "$MOCK_DIR/dot_blocked"
 touch "$MOCK_DIR/dot_mitm"
 dns_out=$(dns_run)
-assert_eq "mitm" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "a foreign certificate on 853 is reported as MITM"
+assert_eq "cert" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $7 }')" "rc 60 on 853 only proves a certificate error"
 rm -f "$MOCK_DIR/dot_mitm"
 touch "$MOCK_DIR/dot_noca"
 dns_out=$(dns_run)
@@ -1726,12 +1821,17 @@ rm -f "$MOCK_DIR/dot_noca"
 
 touch "$MOCK_DIR/doh_mitm"
 dns_out=$(dns_run)
-assert_eq "mitm" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "a foreign certificate on DoH is reported as MITM"
+assert_eq "cert" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "rc 60 on DoH only proves a certificate error"
 rm -f "$MOCK_DIR/doh_mitm"
 touch "$MOCK_DIR/doh_noca"
 dns_out=$(dns_run)
 assert_eq "no_ca" "$(printf '%s\n' "$dns_out" | awk -F'\t' '$3 == "MockA" { print $6 }')" "an unverifiable DoH chain is reported as missing CA"
 rm -f "$MOCK_DIR/doh_noca"
+
+# A build without --next still has to send all three DNS queries.
+dns_single=$(MOCK_NO_NEXT=1 dns_run)
+assert_eq "ok" "$(printf '%s\n' "$dns_single" | awk -F'\t' '$3 == "MockDoH" { print $6 }')" "ungrouped DoH covers all three domains"
+assert_eq "measured" "$(printf '%s\n' "$dns_single" | awk -F'\t' '$1 == "DNS_TRUTH" { print $2 }')" "ungrouped queries preserve reference coverage"
 
 # Every encrypted resolver dark: the truth cannot be measured, and a plain stub
 # answer must stay unjudged instead of passing as clean. A fake-IP is still a
@@ -1755,13 +1855,14 @@ mkdir -p "$SANDBOX/t16_lists"
 printf 'Hetzner_HE-01|10.1.2.3|443|\n' > "$SANDBOX/t16_lists/tcp16.list"
 awk '/^cmd_probe_tcp16\(\)/,/^}$/' "$MODDIR/lib/ctl/probe.sh" > "$SANDBOX/t16_helpers.sh"
 awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/t16_helpers.sh"
+awk '/^_probe_curl_caps\(\)/,/^}/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/t16_helpers.sh"
 cat >> "$SANDBOX/t16_helpers.sh" <<'X'
 record_tcp16_detection() { printf '%s|%s|%s\n' "$1" "$2" "$3" >> "$SANDBOX/t16_rec.txt"; }
 X
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 case "$*" in
-  --help) printf 'Usage: curl [options]\n  --next  Use a separate operation\n  --http1.1  Use HTTP 1.1\n'; exit 0 ;;
+  '--help all') printf 'Usage: curl [options]\n  --next  Use a separate operation\n  --http1.1  Use HTTP 1.1\n'; exit 0 ;;
   *--next*)
     # Assert --http1.1, HEAD (-I), and constant 4096-byte X-Pad headers across all 10 steps
     case "$*" in *--http1.1*) : ;; *) echo "MISSING_HTTP11" >&2; exit 90 ;; esac
@@ -1771,7 +1872,15 @@ case "$*" in
     n=$(cat "$MOCK_DIR/t16_segments" 2>/dev/null)
     [ -n "$n" ] || n=10
     i=0
-    while [ "$i" -lt "$n" ]; do printf '200\n'; i=$((i + 1)); done
+    while [ "$i" -lt "$n" ]; do
+      case "${MOCK_TCP_SEQUENCE:-}:$i" in
+        zeros:4) printf '000 0\n000 0\n000 0\n000 0\n000 0\n000 0\n'; exit 56 ;;
+        reconnect:4|*:0) printf '200 1\n' ;;
+        *) printf '200 0\n' ;;
+      esac
+      i=$((i + 1))
+    done
+    [ "${MOCK_TCP_SEQUENCE:-}" = badexit ] && exit 56
     [ "$n" -lt 10 ] && exit 56
     exit 0 ;;
 esac
@@ -1800,6 +1909,10 @@ echo 10 > "$MOCK_DIR/t16_segments"
 t16_out=$(t16_run)
 assert_contains "$t16_out" "$(printf '\tclean\t42ms')" "all 10 steps answered (40 KB) means clean"
 
+for seq in zeros reconnect badexit; do
+  t16_out=$(MOCK_TCP_SEQUENCE="$seq" t16_run)
+  assert_contains "$t16_out" "$(printf '\tinconclusive\t')" "TCP16 refuses a clean result for $seq"
+done
 touch "$MOCK_DIR/t16_dead"
 t16_out=$(t16_run)
 assert_contains "$t16_out" "$(printf '\tunreachable\t0KB')" "a host that refuses the baseline is unreachable"
@@ -1823,6 +1936,7 @@ for wl_fn in wl_as_key _wl_base _wl_try _wl_batch cmd_probe_whitelist; do
     "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/wl_helpers.sh"
 done
 awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/wl_helpers.sh"
+awk '/^_probe_curl_caps\(\)/,/^}/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/wl_helpers.sh"
 
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
@@ -1921,15 +2035,16 @@ awk '/^json_str\(\)/,/^}/' "$MODDIR/lib/ctl/core.sh" >> "$SANDBOX/tg_helpers.sh"
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 case "$*" in
-  *149.154.167.51*) printf '0.015' ;;
+  *149.154.167.51*) printf '0.015'; exit 35 ;;
   *149.154.167.91*) printf '0.090' ;;
-  *telegram.org*) printf '2621440' ;;
+  *telegram.org*) printf '206 262144 2621440' ;;
 esac
 exit 0
 X
 chmod 0755 "$MOCKBIN/curl"
 tg_out=$(LISTS_DIR="$SANDBOX/tg_lists" STATE_DIR="$SANDBOX/tg_state" TG_AFFINITY_FILE="$SANDBOX/tg_state/tg_affinity.json" \
   sh -c '. "$1"; cmd_probe_tg' _ "$SANDBOX/tg_helpers.sh" 2>/dev/null)
+assert_contains "$tg_out" "$(printf 'TG_MEDIA\tok\t2.5 MB/s')" "media response has status, positive size and speed"
 assert_contains "$tg_out" "$(printf 'TG_AFFINITY\tDC2\t149.154.167.51\tprimary_media\t15ms')" "DC2 wins primary_media on lower latency"
 tg_json=$(cat "$SANDBOX/tg_state/tg_affinity.json" 2>/dev/null)
 assert_contains "$tg_json" '"DC2": {"ip": "149.154.167.51", "port": 443, "status": "ok", "latency_ms": 15, "primary_media": true}' "DC2 has primary_media true in affinity JSON"
@@ -2173,8 +2288,11 @@ echo "PING rr1 (142.250.74.14) 56(84) bytes of data."
 X
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
-case "$*" in *--version*) exit 0 ;; esac
-case "$*" in *--help*) echo "  --http3  HTTP/3"; exit 0 ;; esac
+case "$*" in
+  --version) echo "Features: HTTP2 HTTP3 SSL"; exit 0 ;;
+  "--help all") echo "  --http3-only  HTTP/3"; exit 0 ;;
+  --help) echo "Short help"; exit 0 ;;
+esac
 case "$*" in
   *dns.google/resolve*)
     echo '{"Answer":[{"type":1,"data":"142.250.74.14"}]}'
@@ -2213,11 +2331,12 @@ for tf in _tcp16_measure_uplink _tcp16_download_probe cmd_probe_tcp16; do
   awk -v f="$tf" 'index($0, f "()") == 1 { p = 1 } p { print } p && /^}$/ { p = 0 }' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/t16dl_helpers.sh"
 done
 awk '/^probe_tool\(\)/,/^}/' "$MODDIR/lib/probe.sh" >> "$SANDBOX/t16dl_helpers.sh"
+awk '/^_probe_curl_caps\(\)/,/^}/' "$MODDIR/lib/ctl/probe.sh" >> "$SANDBOX/t16dl_helpers.sh"
 printf 'record_tcp16_detection() { :; }\n' >> "$SANDBOX/t16dl_helpers.sh"
 cat > "$MOCKBIN/curl" <<'X'
 #!/bin/sh
 case "$*" in
-  --help) printf '  --next\n  --http1.1\n'; exit 0 ;;
+  '--help all') printf '  --next\n  --http1.1\n'; exit 0 ;;
   *speed.cloudflare.com/__up*)
     printf '16384\t4096.0\n'; exit 0 ;;
   *speed.cloudflare.com/__down*)
@@ -2228,7 +2347,8 @@ case "$*" in
   *--next*)
     # Assert adaptive budget scaled up above default 6s for slow 4 KB/s uplink
     case "$*" in *"-m 25 "*|*"-m 25"*) ;; *) echo "BAD_ADAPTIVE_M:$*" >&2; exit 95 ;; esac
-    i=0; while [ "$i" -lt 10 ]; do printf '200\n'; i=$((i + 1)); done; exit 0 ;;
+    printf '200 1\n'
+    i=1; while [ "$i" -lt 10 ]; do printf '200 0\n'; i=$((i + 1)); done; exit 0 ;;
 esac
 printf '0.025'; exit 0
 X
