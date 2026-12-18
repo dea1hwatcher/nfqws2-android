@@ -892,6 +892,37 @@ const VIEWPORTS = [
     await ePage.waitForTimeout(220);
     truthy(await ePage.evaluate(() => !$('editor-panel').classList.contains('open')), 'second Escape closes slide editor cleanly');
     eq(0, errs.length, 'no page errors across EN locale navigation and Escape overlay dismissal');
+    const saved = await ePage.evaluate(async () => {
+      let release;
+      const bridge = withBusy;
+      withBusy = () => new Promise(resolve => { release = resolve; });
+      await openEditorWith({target:'conf', title:'Draft', text:'A', hint:''});
+      const ta = $('panel-editor-text');
+      const writing = $('panel-save-btn').onclick();
+      ta.value = 'AB';
+      ta.dispatchEvent(new Event('input'));
+      release({code:0});
+      await writing;
+      const retained = editorCtx && editorCtx.original === 'A' && ta.value === 'AB';
+      await closeSlideEditor(true);
+      appsCache = new Set();
+      const writes = [];
+      withBusy = async args => {
+        writes.push(unb64(args[2]));
+        if(writes.length === 1) await new Promise(resolve => { release = resolve; });
+        return {code:0};
+      };
+      const first = togglePkgKey('one','one',true);
+      const second = togglePkgKey('two','two',true);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const serialized = writes.length === 1;
+      release();
+      await Promise.all([first,second]);
+      withBusy = bridge;
+      return {retained,serialized,writes};
+    });
+    truthy(saved.retained, 'edits made during save remain in the open editor');
+    truthy(saved.serialized && saved.writes[1] === 'one\ntwo', 'app changes commit in order');
     await eCtx.close();
   }
 

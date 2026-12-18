@@ -253,7 +253,14 @@ async function drawPk(animate){
     cb.onchange = () => togglePkgKey(cb.getAttribute('data-key'), cb.getAttribute('data-pkg'), cb.checked);
   });
 }
-async function togglePkgKey(key, p, want){
+// Each write replaces apps.list in full. Read the cache after the previous commit.
+let appWrites = Promise.resolve();
+function togglePkgKey(key, p, want){
+  const next = appWrites.then(() => savePkgKey(key, p, want));
+  appWrites = next.catch(() => { appsCache = null; });
+  return next;
+}
+async function savePkgKey(key, p, want){
   const s = await getAppsList();
   if(!s){
     toast(t('Не удалось загрузить apps.list — изменение отменено'));

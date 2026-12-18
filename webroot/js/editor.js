@@ -531,16 +531,22 @@ $('panel-save-btn').onclick = async () => {
   editorSaving = true;
   try {
   const val = $('panel-editor-text').value;
+  const finishSave = () => {
+    if(editorCtx !== o) return;
+    if($('panel-editor-text').value === val) closeSlideEditor(true);
+    else { o.original = val; updateEditorDirty(); }
+  };
   // Custom handler: returned text means an error
   if(o.onSave){
     const err = await o.onSave(val);
+    if(editorCtx !== o) return;
     if(err){
       $('panel-hint').textContent = err;
       $('panel-hint').className = 'helper err';
       toast(err);
       return;
     }
-    closeSlideEditor(true);
+    finishSave();
     return;
   }
   if(o.target === 'import-new'){
@@ -548,13 +554,14 @@ $('panel-save-btn').onclick = async () => {
     const name = await mdPrompt(t('Имя конфига'), t('Можно по-русски. Слэши, кавычки и $ будут убраны.'), 'import', t('Имя'));
     if(!name) return;
     const ri = await withBusy(['import-add-b64', b64(name), b64(val)]);
+    if(editorCtx !== o) return;
     if(ri.code){
       $('panel-hint').textContent = errText(ri, 'Конфиг отклонён');
       $('panel-hint').className = 'helper err';
       toast(t('Конфиг отклонён'));
       return;
     }
-    closeSlideEditor(true);
+    finishSave();
     showImportMsg(importRemoved(ri));
     toast(t('Импортировано'));
     loadImports();
@@ -565,12 +572,13 @@ $('panel-save-btn').onclick = async () => {
   else if(o.target === 'strategy') r = await withBusy(['strategy-save-b64', o.key, b64(val)]);
   else r = await withBusy(['save-list-b64', o.key, b64(val)], 30000);
   if(r.code){
+    if(editorCtx !== o) return;
     $('panel-hint').textContent = errText(r, 'Сохранение отклонено');
     $('panel-hint').className = 'helper err';
     toast(errText(r, 'Сохранение отклонено'));
     return;
   }
-  closeSlideEditor(true);
+  finishSave();
   if(o.target === 'conf'){
     toast(t('Конфиг сохранён'), S.running ? {label: t('Перезапустить'), fn: restartSvc} : null);
     if(currentPage === 'config') checkConfModified();
