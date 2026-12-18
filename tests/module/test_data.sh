@@ -600,10 +600,16 @@ dpi-detector 1f7a2c1c1555c6347fb4535a5425a9a5c463382d
 UPSTREAM_REFS
 section "Android native build patches"
 native_build=$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")
-for patch_name in 001-tls-reasm-fastpath.patch 002-applist-parentheses.patch; do
+for patch_name in 001-tls-reasm-fastpath.patch 002-applist-parentheses.patch 003-android-clang.patch; do
   assert_file "$REPO_DIR/.github/patches/$patch_name" "$patch_name is shipped with the builder"
   assert_contains "$native_build" "$patch_name" "Android build applies $patch_name"
 done
+for warning in logical-op-parentheses bitwise-op-parentheses address-of-packed-member; do
+  assert_contains "$native_build" "-Werror=$warning" "Android build rejects $warning regressions"
+done
+assert_file "$REPO_DIR/.github/patches/libnfnetlink-android.patch" "Android socklen_t patch is present"
+assert_file "$REPO_DIR/tests/native/test_checksum.c" "native IPv6 checksum test is present"
+assert_contains "$native_build" 'tests/native/test_checksum.c' "Android build checks IPv6 checksums"
 applist_fix=$(grep '^+[^+]' "$REPO_DIR/.github/patches/002-applist-parentheses.patch")
 assert_contains "$applist_fix" '(l3proto != IPPROTO_IP && l3proto != IPPROTO_IPV6) ||' "app lookup groups network protocols"
 assert_contains "$applist_fix" '(l4proto != IPPROTO_TCP && l4proto != IPPROTO_UDP)' "app lookup groups transport protocols"

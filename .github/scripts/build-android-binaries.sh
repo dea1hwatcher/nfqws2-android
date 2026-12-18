@@ -125,11 +125,17 @@ git init -q "$WORK_DIR/zapret2"
 git -C "$WORK_DIR/zapret2" fetch -q --depth 1 "$ZAPRET2_REPO" "$ZAPRET2_SHA"
 git -C "$WORK_DIR/zapret2" checkout -q FETCH_HEAD
 
-for patch_name in 001-tls-reasm-fastpath.patch 002-applist-parentheses.patch; do
+for patch_name in 001-tls-reasm-fastpath.patch 002-applist-parentheses.patch 003-android-clang.patch; do
   echo "==> Applying $patch_name..."
   git -C "$WORK_DIR/zapret2" apply "$PATCHES_DIR/$patch_name" || \
     patch --batch --fuzz=0 -p1 -d "$WORK_DIR/zapret2" < "$PATCHES_DIR/$patch_name"
 done
+
+echo "==> Checking IPv6 checksums on the build host..."
+cc -std=gnu99 -O2 -I"$WORK_DIR/zapret2/nfq2" \
+  "$REPO_DIR/tests/native/test_checksum.c" "$WORK_DIR/zapret2/nfq2/checksum.c" \
+  -o "$WORK_DIR/test_checksum"
+"$WORK_DIR/test_checksum"
 
 # ── 4. Architecture build function ───────────────────────────────────────────
 READELF="$TOOLCHAIN/bin/llvm-readelf"
@@ -283,7 +289,8 @@ build_single_abi() {
   (
     cd "$zapret_src/nfq2"
     CC="$CC" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
-    CFLAGS="-std=gnu99 -I$deps_dir/include $cpu $MINSIZE -Wno-implicit-function-declaration" \
+    CFLAGS="-std=gnu99 -I$deps_dir/include $cpu $MINSIZE -Wno-implicit-function-declaration \
+      -Werror=logical-op-parentheses -Werror=bitwise-op-parentheses -Werror=address-of-packed-member" \
     LDFLAGS="-L$deps_dir/lib $LDMINSIZE $pagesize" \
     make LUA_JIT=1 MODULES=0 OPTIMIZE=-Oz \
          LUA_CFLAGS="-I$deps_dir/include/luajit-$LUAJIT_VER" \

@@ -1,0 +1,259 @@
+diff --git a/nfq2/andr/glob.c b/nfq2/andr/glob.c
+--- a/nfq2/andr/glob.c
++++ b/nfq2/andr/glob.c
+@@ -160,7 +160,7 @@
+ 		/* With GLOB_PERIOD, don't allow matching . or .. unless
+ 		 * fnmatch would match them with FNM_PERIOD rules in effect. */
+ 		if (p2 && (flags & GLOB_PERIOD) && de->d_name[0]=='.'
+-		    && (!de->d_name[1] || de->d_name[1]=='.' && !de->d_name[2])
++		    && (!de->d_name[1] || (de->d_name[1]=='.' && !de->d_name[2]))
+ 		    && fnmatch(pat, de->d_name, fnm_flags | FNM_PERIOD))
+ 			continue;
+ 
+diff --git a/nfq2/checksum.c b/nfq2/checksum.c
+--- a/nfq2/checksum.c
++++ b/nfq2/checksum.c
+@@ -114,11 +114,12 @@
+ 	ip->ip_sum = ip4_compute_csum(ip, ip->ip_hl << 2);
+ }
+ 
+-static uint16_t csum_ipv6_magic(const void *saddr, const void *daddr, size_t len, uint8_t proto, uint16_t sum)
++// ip6_hdr is packed on Android. Copy both addresses to aligned objects before reading words.
++static uint16_t csum_ipv6_magic(const struct in6_addr *saddr, const struct in6_addr *daddr, size_t len, uint8_t proto, uint16_t sum)
+ {
+ 	uint64_t a = (uint64_t)sum + htonl(len + proto) +
+-				 *(const uint32_t *)saddr + *((const uint32_t *)saddr + 1) + *((const uint32_t *)saddr + 2) + *((const uint32_t *)saddr + 3) +
+-				 *(const uint32_t *)daddr + *((const uint32_t *)daddr + 1) + *((const uint32_t *)daddr + 2) + *((const uint32_t *)daddr + 3);
++				 saddr->s6_addr32[0] + saddr->s6_addr32[1] + saddr->s6_addr32[2] + saddr->s6_addr32[3] +
++				 daddr->s6_addr32[0] + daddr->s6_addr32[1] + daddr->s6_addr32[2] + daddr->s6_addr32[3];
+ 	return ~from64to16(a);
+ }
+ 
+@@ -137,7 +138,10 @@
+ 	if (ip)
+ 		tcp4_fix_checksum(tcp, len, &ip->ip_src, &ip->ip_dst);
+ 	else if (ip6hdr)
+-		tcp6_fix_checksum(tcp, len, &ip6hdr->ip6_src, &ip6hdr->ip6_dst);
++	{
++		const struct in6_addr src = ip6hdr->ip6_src, dst = ip6hdr->ip6_dst;
++		tcp6_fix_checksum(tcp, len, &src, &dst);
++	}
+ }
+ 
+ void udp4_fix_checksum(struct udphdr *udp, size_t len, const struct in_addr *src_addr, const struct in_addr *dest_addr)
+@@ -157,7 +161,10 @@
+ 	if (ip)
+ 		udp4_fix_checksum(udp, len, &ip->ip_src, &ip->ip_dst);
+ 	else if (ip6hdr)
+-		udp6_fix_checksum(udp, len, &ip6hdr->ip6_src, &ip6hdr->ip6_dst);
++	{
++		const struct in6_addr src = ip6hdr->ip6_src, dst = ip6hdr->ip6_dst;
++		udp6_fix_checksum(udp, len, &src, &dst);
++	}
+ }
+ 
+ void icmp4_fix_checksum(struct icmp46 *icmp, size_t len)
+@@ -167,8 +174,9 @@
+ }
+ void icmp6_fix_checksum(struct icmp46 *icmp, size_t len, const struct ip6_hdr *ip6hdr)
+ {
++	const struct in6_addr src = ip6hdr->ip6_src, dst = ip6hdr->ip6_dst;
+ 	icmp->icmp_cksum = 0;
+-	icmp->icmp_cksum = csum_ipv6_magic(&ip6hdr->ip6_src, &ip6hdr->ip6_dst, len, IPPROTO_ICMPV6, csum_partial(icmp, len));
++	icmp->icmp_cksum = csum_ipv6_magic(&src, &dst, len, IPPROTO_ICMPV6, csum_partial(icmp, len));
+ }
+ void icmp_fix_checksum(struct icmp46 *icmp, size_t len, const struct ip6_hdr *ip6hdr)
+ {
+diff --git a/nfq2/desync.c b/nfq2/desync.c
+--- a/nfq2/desync.c
++++ b/nfq2/desync.c
+@@ -987,7 +987,7 @@
+ 			verdict_action = VERDICT_DROP;
+ 			break;
+ 	}
+-	return v1 & ~VERDICT_MASK | verdict_action | v2 & VERDICT_PRESERVE_NEXT;
++	return (v1 & ~VERDICT_MASK) | verdict_action | (v2 & VERDICT_PRESERVE_NEXT);
+ }
+ static uint8_t desync(
+ 	struct desync_profile *dp,
+@@ -1712,7 +1712,7 @@
+ 				}
+ 			}
+ 		}
+-		if (ps.l7payload==L7P_TLS_CLIENT_HELLO || ps.ctrack_replay && ps.ctrack_replay->reasm_client_payload==L7P_TLS_CLIENT_HELLO && !ReasmIsEmpty(&ps.ctrack_replay->reasm_client))
++		if (ps.l7payload==L7P_TLS_CLIENT_HELLO || (ps.ctrack_replay && ps.ctrack_replay->reasm_client_payload==L7P_TLS_CLIENT_HELLO && !ReasmIsEmpty(&ps.ctrack_replay->reasm_client)))
+ 		{
+ 			ps.l7payload = L7P_TLS_CLIENT_HELLO;
+ 
+diff --git a/nfq2/filter.c b/nfq2/filter.c
+--- a/nfq2/filter.c
++++ b/nfq2/filter.c
+@@ -64,7 +64,7 @@
+ 
+ bool icf_match(uint8_t type, uint8_t code, const icmp_filter *icf)
+ {
+-	return icf->mode==FLTMODE_ANY || icf->mode==FLTMODE_FILTER && icf->type==type && (!icf->code_valid || icf->code==code);
++	return icf->mode==FLTMODE_ANY || (icf->mode==FLTMODE_FILTER && icf->type==type && (!icf->code_valid || icf->code==code));
+ }
+ bool icf_parse(const char *s, icmp_filter *icf)
+ {
+@@ -97,7 +97,7 @@
+ 
+ bool ipp_match(uint8_t proto, const ipp_filter *ipp)
+ {
+-	return ipp->mode==FLTMODE_ANY || ipp->mode==FLTMODE_FILTER && ipp->proto==proto;
++	return ipp->mode==FLTMODE_ANY || (ipp->mode==FLTMODE_FILTER && ipp->proto==proto);
+ }
+ bool ipp_parse(const char *s, ipp_filter *ipp)
+ {
+diff --git a/nfq2/helpers.c b/nfq2/helpers.c
+--- a/nfq2/helpers.c
++++ b/nfq2/helpers.c
+@@ -377,7 +377,7 @@
+ }
+ uint32_t bswap24(uint32_t u)
+ {
+-	return (u >> 16) & 0xFF | u & 0xFF00 | (u << 16) & 0xFF0000;
++	return ((u >> 16) & 0xFF) | (u & 0xFF00) | ((u << 16) & 0xFF0000);
+ }
+ uint64_t bswap48(uint64_t u)
+ {
+@@ -749,7 +749,7 @@
+ 
+ bool parse_int16(const char *p, int16_t *v)
+ {
+-	if (*p == '+' || *p == '-' || *p >= '0' && *p <= '9')
++	if (*p == '+' || *p == '-' || (*p >= '0' && *p <= '9'))
+ 	{
+ 		int i = atoi(p);
+ 		*v = (int16_t)i;
+diff --git a/nfq2/lua.c b/nfq2/lua.c
+--- a/nfq2/lua.c
++++ b/nfq2/lua.c
+@@ -240,7 +240,7 @@
+ 	uint64_t mask = ~((uint64_t)-1 << (to-from+1));
+ 	set = (set & mask) << from;
+ 	mask <<= from;
+-	what = what & ~mask | set;
++	what = (what & ~mask) | set;
+ 
+ 	lua_pushlint(L,what);
+ 	return 1;
+@@ -1811,7 +1811,7 @@
+ 		val = arg->str2 ? arg->str2 : "";
+ 		if (subst_prefix)
+ 		{
+-			if (val[0]=='\\' && (val[1]=='%' || val[1]=='#' || val[1]=='-' && val[2]=='#'))
++			if (val[0]=='\\' && (val[1]=='%' || val[1]=='#' || (val[1]=='-' && val[2]=='#')))
+ 				// escape char
+ 				lua_pushf_str(L, var, val+1);
+ 			else if (val[0]=='%')
+@@ -1822,7 +1822,7 @@
+ 					goto err;
+ 				}
+ 			}
+-			else if (val[0]=='#' || val[0]=='-' && val[1]=='#')
++			else if (val[0]=='#' || (val[0]=='-' && val[1]=='#'))
+ 			{
+ 				if (!lua_push_blob(L, idx_desync, val+1+(val[0]=='-')))
+ 				{
+@@ -3418,7 +3418,7 @@
+ 		luaL_error(L, "resolve_range require 2 markers");
+ 	pos[0] = ResolvePos(data, len, l7payload, markers);
+ 	pos[1] = ResolvePos(data, len, l7payload, markers+1);
+-	if (pos[0]==POS_NOT_FOUND && pos[1]==POS_NOT_FOUND || bStrict && (pos[0]==POS_NOT_FOUND || pos[1]==POS_NOT_FOUND))
++	if ((pos[0]==POS_NOT_FOUND && pos[1]==POS_NOT_FOUND) || (bStrict && (pos[0]==POS_NOT_FOUND || pos[1]==POS_NOT_FOUND)))
+ 	{
+ 		lua_pushnil(L);
+ 		return 1;
+diff --git a/nfq2/nfqws.c b/nfq2/nfqws.c
+--- a/nfq2/nfqws.c
++++ b/nfq2/nfqws.c
+@@ -459,15 +459,15 @@
+ 		return 1;
+ 	}
+ 
+-	if (params.droproot &&
+-		!droproot(params.uid, params.user, params.gid, params.gid_count) ||
+-		!params.no_sandbox && !dropcaps(params.intercept,
++	if ((params.droproot &&
++		!droproot(params.uid, params.user, params.gid, params.gid_count)) ||
++		(!params.no_sandbox && !dropcaps(params.intercept,
+ #if HAS_APPLIST == 1
+ 			params.applist_present
+ #else
+ 			false
+ #endif
+-	))
++	)))
+ 		goto err;
+ 	print_id();
+ 	if (params.droproot && !test_list_files())
+diff --git a/nfq2/protocol.c b/nfq2/protocol.c
+--- a/nfq2/protocol.c
++++ b/nfq2/protocol.c
+@@ -47,7 +47,7 @@
+ }
+ bool l7_proto_match(t_l7proto l7proto, uint64_t filter_l7)
+ {
+-	return (filter_l7==L7_ALL) || (filter_l7 & (1ULL<<l7proto)) || (filter_l7 & (1ULL<<L7_KNOWN)) && (l7proto>L7_KNOWN) && (l7proto<L7_LAST);
++	return (filter_l7==L7_ALL) || (filter_l7 & (1ULL<<l7proto)) || ((filter_l7 & (1ULL<<L7_KNOWN)) && (l7proto>L7_KNOWN) && (l7proto<L7_LAST));
+ }
+ 
+ static const char * const l7payload_name[] = {
+@@ -76,7 +76,7 @@
+ }
+ bool l7_payload_match(t_l7payload l7payload, uint64_t filter_l7p)
+ {
+-	return (filter_l7p==L7P_ALL) || (filter_l7p & (1ULL<<l7payload)) || (filter_l7p & (1ULL<<L7P_KNOWN)) && (l7payload>L7P_KNOWN) && (l7payload<L7P_LAST);
++	return (filter_l7p==L7P_ALL) || (filter_l7p & (1ULL<<l7payload)) || ((filter_l7p & (1ULL<<L7P_KNOWN)) && (l7payload>L7P_KNOWN) && (l7payload<L7P_LAST));
+ }
+ bool l7_payload_str_list(uint64_t l7p, char *buf, size_t size)
+ {
+@@ -271,11 +271,11 @@
+ 	// GET /uri HTTP/1.1
+ 	// skip method
+ 	for(; len && *data!=' ' && *data!='\t' && *data!='\r' && *data!='\n'; data++, len--);
+-	if (!len || *data!=' ' && *data!='\t') return false;
++	if (!len || (*data!=' ' && *data!='\t')) return false;
+ 	for(; len && (*data==' '|| *data=='\t'); data++, len--);
+ 	// skip URI
+ 	for(; len && *data!=' ' && *data!='\t' && *data!='\r' && *data!='\n'; data++, len--);
+-	if (!len || *data!=' ' && *data!='\t') return false;
++	if (!len || (*data!=' ' && *data!='\t')) return false;
+ 	for(; len && (*data==' '|| *data=='\t'); data++, len--);
+ 	if (len<10 || *data=='\r' || *data=='\n')  return false;
+ 	return !memcmp(data,"HTTP/1.",7);
+@@ -500,7 +500,7 @@
+ bool IsTLSHandshakeHello(const uint8_t *data, size_t len, uint8_t type, bool bPartialIsOK)
+ {
+ 	return len >= 6 &&
+-		(type && data[0]==type || !type && (data[0]==0x01 || data[0]==0x02)) &&
++		((type && data[0]==type) || (!type && (data[0]==0x01 || data[0]==0x02))) &&
+ 		data[4]==0x03 && data[5] <= 0x03 &&
+ 		(bPartialIsOK || IsTLSHandshakeFull(data,len));
+ }
+@@ -1407,7 +1407,7 @@
+ 
+ bool IsXMPPStream(const uint8_t *data, size_t len)
+ {
+-	return len>=16 && !memcmp(data,"<stream:stream ",15) || len>=36 && !memcmp(data,"<?xml ",6) && memmem(data+21,len-21,"<stream:stream ",15);
++	return (len>=16 && !memcmp(data,"<stream:stream ",15)) || (len>=36 && !memcmp(data,"<?xml ",6) && memmem(data+21,len-21,"<stream:stream ",15));
+ }
+ bool IsXMPPStartTLS(const uint8_t *data, size_t len)
+ {
+@@ -1459,10 +1459,10 @@
+ bool IsDht(const uint8_t *data, size_t len)
+ {
+ 	return len>=5 && data[0]=='d' && data[2]==':' && data[len-1]=='e' &&
+-		(data[1]=='1' && data[3]=='a' && data[4]=='d' ||
+-		data[1]=='1' && data[3]=='r' && data[4]=='d' ||
+-		data[1]=='2' && data[3]=='i' && data[4]=='p' ||
+-		data[1]=='1' && data[3]=='e' && data[4]=='l');
++		((data[1]=='1' && data[3]=='a' && data[4]=='d') ||
++		(data[1]=='1' && data[3]=='r' && data[4]=='d') ||
++		(data[1]=='2' && data[3]=='i' && data[4]=='p') ||
++		(data[1]=='1' && data[3]=='e' && data[4]=='l'));
+ }
+ bool IsDiscordIpDiscoveryRequest(const uint8_t *data, size_t len)
+ {
