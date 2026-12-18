@@ -569,22 +569,35 @@ section "upstreams metadata"
 
 UPSTREAMS="$REPO_DIR/upstreams.json"
 assert_file "$UPSTREAMS" "upstreams.json exists"
-for proj in zapret2 ext nfqws-menu flowseal zapret2-next zapret-manager tachyon netzapret; do
-  assert_contains "$(cat "$UPSTREAMS")" "\"id\": \"$proj\"" "upstreams.json tracks $proj"
-done
-for sha in \
-  78536d5f7cfa3a01a50dd1ede93b1e50b4546c29 \
-  893d36c00f52454c5081ec28edee83ea2467963d \
-  71c60a9db0858e2f37f1667f08b2bbac9ed7e752 \
-  08d415d4ba1aaa57d139b20f0977a2f452ef706d \
-  18f236eb000e224a7f0da49aeb01d49e475b4b9d1 \
-  9cc73da2df2ae58cd9be3dc0f84fe32e439436e4 \
-  621894f504dd0176eae04a9b7a95dc352db070d3; do
-  assert_contains "$(cat "$UPSTREAMS")" "\"ref\": \"$sha\"" "upstreams.json records synced ref $sha"
-done
-assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
-  "78536d5f7cfa3a01a50dd1ede93b1e50b4546c29" \
-  "build-android-binaries pins updated zapret2 SHA"
+# Match each reviewed revision to its project. A SHA elsewhere in the file
+# must not satisfy this check, and a truncated or overlong hash is invalid.
+while read -r proj ref; do
+  actual=$(awk -F '"' -v id="$proj" '$2=="id" {current=$4} $2=="ref" && current==id {print $4}' "$UPSTREAMS")
+  assert_eq "$ref" "$actual" "upstreams.json records the reviewed revision of $proj"
+  case "$ref" in
+    v*) ;;
+    *) assert_match "$actual" '^[0-9a-f]{40}$' "$proj uses a full commit SHA" ;;
+  esac
+  if [ "$proj" = zapret2 ]; then
+    assert_contains "$(cat "$REPO_DIR/.github/scripts/build-android-binaries.sh")" \
+      'ZAPRET2_SHA="${ZAPRET2_SHA:-'"$actual"'}"' \
+      "Android build pins the reviewed zapret2 commit"
+  fi
+done <<'UPSTREAM_REFS'
+zapret2 15b9209bfd690097fa3f59462c76b10ebea3b243
+ext 4bdf1a7cf2424acf3125984243264697078355bd
+nfqws-menu 079f48df29baac092063b76045b733db5a97df0e
+flowseal 25e5ea9d7ac0938bbfbce8e13537cb15f14d227e
+zapret2-next 0b36eeb564cf99418dd9d3f673e89c91ca225369
+zapret-manager 6dfe9175d7df79c9a71d6b1b3477577e6c4a14d2
+nfqws2-keenetic v1.6.2
+tachyon bfe9e35519de629ccf1f938e557a14809da5b5c2
+bindhosts v2.1.5
+nfqws2-keenetic-selector 2b51786fb0cb0aa1b28f9dc70b02c671e619cf3b
+nfqws-menu-openwrt c3f622cf26b0b5cc178fe9b1f5b3114550f16dd0
+netzapret 420ff2ecbacd8ad5706e207d5aea09e7bfe8b7d1
+dpi-detector 1f7a2c1c1555c6347fb4535a5425a9a5c463382d
+UPSTREAM_REFS
 assert_contains "$(cat "$REPO_DIR/lua/wssize-compensate.lua")" "dis.frag_off" "wssize-compensate checks dis.frag_off for zapret2 v1.0.8"
 assert_contains "$(cat "$REPO_DIR/lua/quic-upgrade.lua")" "header_end >= 1200" "quic-upgrade bounds padding length safely"
 assert_contains "$(cat "$REPO_DIR/lua/zapret-antidpi.lua")" "function wssize_fixer" "zapret-antidpi provides upstream wssize_fixer"
