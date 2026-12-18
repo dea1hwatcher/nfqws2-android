@@ -1,0 +1,12 @@
+diff --git a/src/libnfnetlink.c b/src/libnfnetlink.c
+--- a/src/libnfnetlink.c
++++ b/src/libnfnetlink.c
+@@ -195,7 +195,7 @@
+ struct nfnl_handle *nfnl_open(void)
+ {
+ 	struct nfnl_handle *nfnlh;
+-	unsigned int addr_len;
++	socklen_t addr_len;
+ 
+ 	nfnlh = malloc(sizeof(*nfnlh));
+ 	if (!nfnlh)

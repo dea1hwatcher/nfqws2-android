@@ -13,7 +13,7 @@
 #   2. Static linking of netfilter libs (libmnl, libnfnetlink, libnetfilter_queue).
 #   3. Static linking of LuaJIT (openresty/luajit2).
 #   4. Android bionic compatibility shims (getifaddrs shim, -llog).
-#   5. Netfilter queue bionic header fix (libnetfilter_queue-android.patch).
+#   5. Bionic header and socket API fixes for libnetfilter_queue and libnfnetlink.
 #   6. Hardware fastpath TLS reassembly fix from nfqws2-keenetic (001-tls-reasm-fastpath.patch).
 #   7. 16 KB page size alignment (-Wl,-z,max-page-size=16384) for Android 15+.
 #   8. DT cleaning with termux-elf-cleaner to prevent legacy Android linker warnings.
@@ -259,8 +259,8 @@ build_single_abi() {
     local lib_src="$build_dir/$lib"
     mkdir -p "$lib_src"
     tar -xjf "$SRC_CACHE/$lib.tar.bz2" -C "$lib_src" --strip-components=1
-    if [ "$lib" = "libnetfilter_queue" ] && [ -f "$PATCHES_DIR/libnetfilter_queue-android.patch" ]; then
-      patch -p1 -d "$lib_src" < "$PATCHES_DIR/libnetfilter_queue-android.patch"
+    if [ "$lib" = "libnetfilter_queue" ] || [ "$lib" = "libnfnetlink" ]; then
+      patch --batch --fuzz=0 -p1 -d "$lib_src" < "$PATCHES_DIR/$lib-android.patch"
     fi
     (
       cd "$lib_src"
