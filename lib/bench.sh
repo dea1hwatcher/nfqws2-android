@@ -62,7 +62,7 @@ bench_purge() { # Purge leftover slot instances and iptables chains
     i=$((i + 1))
   done
   bench_chains_down
-  bench_wakelock_release
+  if [ "${1:-}" != keep_awake ]; then bench_wakelock_release; fi
 }
 
 # Return 0 if benchmark left chains or pidfiles behind

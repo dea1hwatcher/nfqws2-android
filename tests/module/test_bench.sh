@@ -340,6 +340,7 @@ MOCK_BENCH_KILL_AT=3
 export MOCK_BENCH_KILL_AT
 ctl bench-strategies
 assert_rc 130 "$ctl_rc" "TERM ends the bench with 130"
+assert_eq "" "$(find "$STATE_DIR" -name 'bench_seq_before.*' -print)" "interrupted round removes sequence snapshots"
 unset MOCK_BENCH_KILL_AT
 rm -f "$MOCK_DIR/curl.n"
 assert_eq "" "$(find "$STATE_DIR" -name 'bench_slot.*' -print 2>/dev/null)" "the instances of the interrupted round are stopped"

@@ -85,3 +85,67 @@ assert_rc 1 $? "fallback requires queue-bypass"
 QUEUE_TEST="300 --queue-bypass"
 _firewall_family_ok mockfw
 assert_rc 0 $? "fallback accepts complete queue endpoints"
+echo original > "$SANDBOX/reserve"
+( cp() { return 1; }; bench_restore "$SANDBOX/reserve" alpha true )
+assert_rc 1 $? "restore errors propagate"
+assert_file "$SANDBOX/reserve" "restore failure preserves backup"
+assert_eq B "$(cat "$CONFFILE")" "restore failure preserves live data"
+echo $$ > "$STATE_DIR/probe.pid"
+probe_claim 2>/dev/null
+assert_rc 1 $? "second probe cannot claim occupied slot"
+probe_release 999999
+assert_file "$STATE_DIR/probe.pid" "foreign cleanup cannot release a probe"
+probe_release
+assert_no_file "$STATE_DIR/probe.pid" "owner can release probe"
+
+section "application aliases and reversible network settings"
+. "$MODDIR/lib/ctl/conf.sh"
+(
+  is_running() { return 0; }
+  app_mode_active() { return 1; }
+  SERVICE="$SANDBOX/service-fails"
+  echo 'exit 1' > "$SERVICE"
+  cmd_apply_apps
+)
+assert_rc 1 $? "disabling the app filter surfaces firewall errors"
+for alias_name in apps apps.list; do
+  ( cmd_apply_apps() { return 17; }; _finalize_list_save "$alias_name" "$CONFDIR/apps.list" )
+  assert_rc 17 $? "$alias_name re-applies the UID filter"
+done
+for alias_name in home home_wifi.list; do
+  ( SERVICE="$SANDBOX/service-fails"; _finalize_list_save "$alias_name" "$HOME_FILE" )
+  assert_rc 1 $? "$alias_name reports a failed home check"
+done
+(
+  NFQWS_SYSNET="$SANDBOX/tether"
+  iface="$NFQWS_SYSNET/rndis0"
+  mkdir -p "$iface"
+  echo 5 > "$iface/ifindex"; echo 200 > "$iface/tx_queue_len"
+  settings() { :; }
+  device_config() { :; }
+  bpf_offload_detach() { :; }
+  ip() { echo "$6" > "$iface/tx_queue_len"; }
+  ENABLE_HOTSPOT=1
+  apply_tether_offload
+  apply_tether_offload
+  restore_tether_offload
+)
+assert_eq 200 "$(cat "$SANDBOX/tether/rndis0/tx_queue_len")" "stop restores the original tether queue length"
+
+section "bench resource ownership"
+(
+  bench_slot_stop() { :; }
+  bench_chains_down() { :; }
+  bench_wakelock_release() { touch "$SANDBOX/released"; }
+  bench_purge keep_awake
+)
+assert_no_file "$SANDBOX/released" "slot cleanup preserves the current benchmark wakelock"
+(
+  kind=curl; bin=curl; target_domain=example.org
+  probe_attempt() { echo 'ok 50'; }
+  bench_check_quic 1
+  probe_attempt() { echo 'fail timeout'; }
+  bench_check_quic 2
+)
+assert_contains "$(cat "$STATE_DIR/bench_quic.$$.1")" "ok" "later candidate cannot change the winner QUIC verdict"
+assert_contains "$(cat "$STATE_DIR/bench_quic.$$.2")" "blocked" "candidate QUIC verdicts stay separate"

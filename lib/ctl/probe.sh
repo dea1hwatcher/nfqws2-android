@@ -1362,11 +1362,6 @@ dns_judge_ips() { # <status> <ips space separated> <truth_ips space separated>
   printf 'stub'
 }
 
-dns_answer_kind() { # <nslookup_output> <rc> <truth_ips space separated>
-  dns_judge_ips "$(dns_udp_status "$1" "$2")" \
-    "$(printf '%s\n' "$1" | nslookup_ips | tr '\n' ' ')" "$3"
-}
-
 _dns_udp_query_once() { # <to> <ns_cmd> <domain> <ip> -> "<status>|<ips>"
   local to="$1"
   local ns_cmd="$2"
@@ -1845,6 +1840,28 @@ _pid_is_ctl_worker() { # <pid>
   return 0
 }
 
+# Reserve the shared probe rules for one live controller at a time.
+probe_claim() (
+  local file="$STATE_DIR/probe.pid" owner
+  _uid0_lock_acquire || exit 1
+  trap '_uid0_lock_release' EXIT
+  if [ -f "$file" ]; then
+    owner=$(cat "$file" 2>/dev/null)
+    if _pid_is_ctl_worker "$owner"; then
+      echo "Уже выполняется проверка" >&2
+      exit 1
+    fi
+  fi
+  echo "$$" > "$file"
+)
+
+probe_release() (
+  local file="$STATE_DIR/probe.pid"
+  _uid0_lock_acquire || exit 1
+  trap '_uid0_lock_release' EXIT
+  if [ "$(cat "$file" 2>/dev/null)" = "${1-$$}" ]; then rm -f "$file"; fi
+)
+
 cmd_probe_cancel() {
   local p=""
   local sb_pid=""
@@ -1853,10 +1870,8 @@ cmd_probe_cancel() {
     if _pid_is_ctl_worker "$p"; then
       pkill -TERM -P "$p" 2>/dev/null || true
       kill_descendants "$p"
-    else
-      p=""
     fi
-    rm -f "$STATE_DIR/probe.pid"
+    probe_release "$p"
   fi
   if [ -f "$STATE_DIR/smart_bench" ]; then
     sb_pid=$(awk '{print $2; exit}' "$STATE_DIR/smart_bench" 2>/dev/null | tr -d '\r')
@@ -2373,11 +2388,11 @@ cmd_probe_stability() { # [domain] [duration_sec] -> live windowed stability pro
   command -v timeout >/dev/null 2>&1 && to="timeout 6"
 
   mkdir -p "$STATE_DIR"
-  echo "$$" > "$STATE_DIR/probe.pid"
+  probe_claim || return 1
   setup_probe_app_rule
   _stab_cleanup() {
-    rm -f "$STATE_DIR/probe.pid"
     cleanup_probe_app_rule
+    probe_release
   }
   trap '_stab_cleanup' EXIT
   trap 'trap - EXIT; _stab_cleanup; exit 130' INT TERM
@@ -2460,6 +2475,11 @@ cmd_probe_stability() { # [domain] [duration_sec] -> live windowed stability pro
 cmd_probe_dpi() {
   local mode="${1:-all}"
   local target_domain="${2:-}"
+  if [ "$mode" = bench ]; then
+    cmd_bench_strategies "$target_domain" "${3:-}" || return 1
+    echo done
+    return 0
+  fi
   local tool
   local kind
   local bin
@@ -2467,12 +2487,13 @@ cmd_probe_dpi() {
   printf 'tool\t%s\n' "$kind"
   [ "$kind" = "none" ] && { echo done; return 0; }
   mkdir -p "$STATE_DIR"
-  echo "$$" > "$STATE_DIR/probe.pid"
+  probe_claim || return 1
+  trap '_probe_reap_workers; rm -f "$STATE_DIR/probe.hosts.$$"; cleanup_probe_app_rule; probe_release' EXIT
+  trap 'exit 130' INT TERM
   setup_probe_app_rule
-  trap '_probe_reap_workers; rm -f "$STATE_DIR/probe.pid" "$STATE_DIR/probe.hosts.$$"; cleanup_probe_app_rule' EXIT
-  trap 'trap - EXIT; _probe_reap_workers; rm -f "$STATE_DIR/probe.pid" "$STATE_DIR/probe.hosts.$$"; cleanup_probe_app_rule; exit 130' INT TERM
 
-  case "$mode" in
+  # Subcommands set their own EXIT traps. Keep the owner cleanup outside.
+  ( case "$mode" in
     net) cmd_net_info ;;
     web) cmd_probe_all_inner "$kind" "$bin" "$target_domain" ;;
     ru) cmd_probe_all_inner "$kind" "$bin" "$target_domain" "$LISTS_DIR/probe_ru.list" ;;
@@ -2480,7 +2501,6 @@ cmd_probe_dpi() {
     whitelist) cmd_probe_whitelist ;;
     dns) cmd_probe_dns ;;
     tg) cmd_probe_tg ;;
-    bench) cmd_bench_strategies "$target_domain" "${3:-}" ;;
     all|*)
       # `whitelist` stays out of `all`: it is a search that runs until it finds a
       # name or exhausts the pool, not a fixed sweep, and on a clean network it
@@ -2491,10 +2511,10 @@ cmd_probe_dpi() {
       cmd_probe_dns
       cmd_probe_tg
       ;;
-  esac
+  esac )
 
-  rm -f "$STATE_DIR/probe.pid"
   cleanup_probe_app_rule
+  probe_release
   trap - EXIT INT TERM
   echo done
 }

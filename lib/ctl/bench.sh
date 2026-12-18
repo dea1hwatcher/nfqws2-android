@@ -934,6 +934,34 @@ bench_precheck() { # <kind> <bin> <force_ipv4> <target_domain>
   return 0
 }
 
+bench_restore() { # <backup> <strategy> <originally-running>
+  local tmp="$CONFFILE.restore.$$"
+  if ! cp -f "$1" "$tmp" || ! mv -f "$tmp" "$CONFFILE"; then
+    rm -f "$tmp"; return 1
+  fi
+  printf '%s\n' "$2" > "$ACTIVE_FILE" || return 1
+  if [ "$3" = true ]; then
+    sh "$SERVICE" restart >/dev/null 2>&1 || return 1
+    is_running || return 1
+  else
+    SVC_KEEP_PAUSE=1 sh "$SERVICE" stop >/dev/null 2>&1 || return 1
+  fi
+  rm -f "$1"
+}
+
+# Record while the measured strategy is active, then emit the winning row.
+bench_check_quic() {
+  local host="${target_domain:-www.youtube.com}" qr result
+  [ "$kind" = curl ] || return 0
+  qr=$(probe_attempt "$kind" "$bin" "$host" 4)
+  case "${qr%% *}" in
+    fail) result="$(printf 'blocked\tescalated')" ;;
+    ok) result=ok ;;
+    *) return 0 ;;
+  esac
+  printf 'BENCH_QUIC\t%s\t%s\n' "$host" "$result" > "$STATE_DIR/bench_quic.$$.$1"
+}
+
 cmd_bench_strategies() {
   local target_domain=""
   local strategies_csv=""
@@ -1004,6 +1032,15 @@ cmd_bench_strategies() {
   printf 'tool\t%s\n' "$kind"
   [ "$kind" = "none" ] && { rm -f "$strat_list" "$strat_list.raw"; echo done; return 0; }
 
+  probe_claim || { rm -f "$strat_list" "$strat_list.raw"; return 1; }
+  local backup="$STATE_DIR/bench_orig.$$.conf"
+  if [ -f "$backup" ]; then
+    probe_release
+    rm -f "$strat_list" "$strat_list.raw"
+    echo "Сохранён предыдущий резерв: $backup" >&2
+    return 1
+  fi
+  local b_idx b_name b_ok b_total b_avg b_yt b_dc
   BENCH_PARALLEL_TRIED=0
   BENCH_STATS="$STATE_DIR/bench_stats.$$.tmp"
   BENCH_ROUND="$STATE_DIR/bench_round.$$.tmp"
@@ -1022,17 +1059,17 @@ cmd_bench_strategies() {
   fi
 
   bench_cleanup() {
-# Double re-check across all target hosts
     local cw
     for cw in $BENCH_WORKERS; do
       kill_descendants "$cw"
     done
     BENCH_WORKERS=""
     rm -rf "$STATE_DIR/bench_pre.$$" 2>/dev/null
-    rm -f "$STATE_DIR/probe.pid" "$STATE_DIR/probe_bench_default.$$.list" "$STATE_DIR/probe_bench_custom.$$.list" \
+    rm -f "$STATE_DIR/probe_bench_default.$$.list" "$STATE_DIR/probe_bench_custom.$$.list" \
           "$STATE_DIR/probe_bench_resolved.$$.list" "$BENCH_SCREEN_FILE" "$BENCH_SCREEN_FILE.tmp."* \
           "$STATE_DIR/bench_res."*".$$.tmp" "$STATE_DIR/bench_screen."*".$$.tmp"* "$STATE_DIR/strat_bench.$$.tmp" \
-          "$STATE_DIR/bench_slot."*".ready.$$" "$STATE_DIR/bench_baseline_res"* \
+          "$STATE_DIR/bench_slot."*".ready.$$" "$STATE_DIR/bench_baseline_res.$$.tmp" \
+          "$STATE_DIR/bench_seq_before.$$.tmp" "$STATE_DIR/bench_quic.$$."* "$backup.tmp" \
           "$BENCH_STATS" "$BENCH_ROUND" "$strat_list" "$strat_list.raw" "$strat_list.csv"
     if [ "$BENCH_PARALLEL_TRIED" = "1" ]; then
       bench_purge
@@ -1040,27 +1077,27 @@ cmd_bench_strategies() {
       bench_wakelock_release
     fi
     cleanup_probe_app_rule
-    if [ -f "$STATE_DIR/bench_orig.$$.conf" ]; then
-      cp -f "$STATE_DIR/bench_orig.$$.conf" "$CONFFILE" 2>/dev/null
-      rm -f "$STATE_DIR/bench_orig.$$.conf"
-      echo "$orig_strat" > "$ACTIVE_FILE" 2>/dev/null
-      if [ "$orig_running" = "true" ]; then
-        sh "$SERVICE" restart >/dev/null 2>&1
-      else
-        SVC_KEEP_PAUSE=1 sh "$SERVICE" stop >/dev/null 2>&1
-      fi
+    local rc=0
+    if [ -f "$backup" ]; then
+      bench_restore "$backup" "$orig_strat" "$orig_running" || rc=1
     fi
+    probe_release
+    return "$rc"
   }
   trap 'trap - EXIT; bench_cleanup; exit 130' INT TERM
   trap 'bench_cleanup' EXIT
 
-  echo "$$" > "$STATE_DIR/probe.pid"
   unfreeze_process "$$"
   bench_wakelock_acquire
 
   orig_strat=$(get_current_strategy)
   if is_running; then orig_running=true; fi
-  cp -f "$CONFFILE" "$STATE_DIR/bench_orig.$$.conf" 2>/dev/null
+  if ! cp -f "$CONFFILE" "$backup.tmp" || ! mv -f "$backup.tmp" "$backup"; then
+    trap - EXIT INT TERM
+    bench_cleanup
+    echo "Не удалось создать резервную копию" >&2
+    return 1
+  fi
 
   local bench_hosts_file="$LISTS_DIR/probe_bench.list"
   if [ -n "$target_domain" ]; then
@@ -1111,7 +1148,7 @@ cmd_bench_strategies() {
 
   if [ "$nslots" -gt 0 ]; then
     BENCH_PARALLEL_TRIED=1
-    bench_purge
+    bench_purge keep_awake
     printf 'BENCH_MODE\tparallel\t%s\n' "$nslots"
     bench_parallel_run "$nslots" "$strat_list" "$bench_hosts_file" "$target_domain" "$kind" "$bin" || nslots=0
   fi
@@ -1126,6 +1163,8 @@ cmd_bench_strategies() {
       res="$STATE_DIR/bench_res.$idx.$$.tmp"
       if bench_measure_serial "$idx" "$st" "$bench_hosts_file" "$target_domain" "$kind" "$bin" "$res"; then
         bench_aggregate "$res" "$idx" "$st"
+        bench_best_read
+        if [ "$b_idx" = "$idx" ]; then bench_check_quic "$idx"; fi
       else
         bench_failed "$idx" "$st" failed_start
       fi
@@ -1133,13 +1172,6 @@ cmd_bench_strategies() {
     done < "$strat_list"
   fi
 
-  local b_idx
-  local b_name
-  local b_ok
-  local b_total
-  local b_avg
-  local b_yt
-  local b_dc
   bench_best_read
 # Verified re-check runs sequentially with full 3-proto depth through main service
   if [ "$nslots" -gt 0 ] && [ "$b_idx" != "-" ]; then
@@ -1155,6 +1187,7 @@ cmd_bench_strategies() {
       vres="$STATE_DIR/bench_res.verify.$$.tmp"
       if bench_measure_serial "$vi" "$vname" "$bench_hosts_file" "$target_domain" "$kind" "$bin" "$vres"; then
         bench_aggregate "$vres" "$vi" "$vname"
+        bench_check_quic "$vi"
       else
         bench_failed "$vi" "$vname" failed_start
       fi
@@ -1165,25 +1198,22 @@ cmd_bench_strategies() {
   fi
   bench_best_read
 
-  if [ "$b_ok" -gt 0 ] && [ "$kind" = "curl" ]; then
-    local quic_test_h="www.youtube.com"
-    if [ -n "$target_domain" ]; then
-      quic_test_h="$target_domain"
-    fi
-    local qr
-    qr=$(probe_attempt "$kind" "$bin" "$quic_test_h" 4)
-    if [ "${qr%% *}" = "fail" ]; then
-      printf 'BENCH_QUIC\t%s\tblocked\tescalated\n' "$quic_test_h"
-    elif [ "${qr%% *}" = "ok" ]; then
-      printf 'BENCH_QUIC\t%s\tok\n' "$quic_test_h"
-    fi
+  if [ "$b_ok" -gt 0 ] && [ -f "$STATE_DIR/bench_quic.$$.$b_idx" ]; then
+    cat "$STATE_DIR/bench_quic.$$.$b_idx"
   fi
 
   if [ "$b_idx" != "-" ] && ! bench_strategy_gw_ok "$b_name"; then
     printf 'BENCH_WARN\tgw_unprimed\t%s\n' "$b_name"
   fi
-  bench_cleanup
-  trap - EXIT INT TERM
-
+  trap - EXIT
+  local interrupted=0 cleanup_rc=0
+  trap 'interrupted=1' INT TERM
+  bench_cleanup || cleanup_rc=$?
+  trap - INT TERM
+  if [ "$cleanup_rc" != 0 ]; then
+    echo "Не удалось восстановить конфигурацию. Резерв: $backup" >&2
+    return 1
+  fi
+  [ "$interrupted" = 0 ] || return 130
   printf 'BENCH_BEST\t%s\t%s\t%s\t%s\t%s\t%s\n' "$b_name" "$b_ok" "$b_total" "$b_avg" "$b_yt" "$b_dc"
 }
