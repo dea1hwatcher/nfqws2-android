@@ -909,6 +909,7 @@ const VIEWPORTS = [
     await eCtx.close();
   }
 
+  await require('./lib/material')(browser, INDEX, STUB);
   await browser.close();
 
   finish();
