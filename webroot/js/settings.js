@@ -881,7 +881,7 @@ async function runBench(){
 
   updateBenchButtons(true);
 
-  let gotBest = false;
+  let gotBest = false, quic = null;
   const onLine = l => {
     if(benchCancelled || runToken !== benchRunToken) return;
     const p = l.split('\t');
@@ -935,7 +935,8 @@ async function runBench(){
       const idx = p[1], strat = p[2], ok = +p[3] || 0, total = +p[4] || 0, avg_ms = +p[5] || 0, top_fail = p[6] || '-';
       const yt_ok = p[7] !== undefined ? +p[7] : undefined;
       const dc_ok = p[8] !== undefined ? +p[8] : undefined;
-      const broken = benchResults[strat] ? (benchResults[strat].broken || 0) : 0;
+      // A new measurement supersedes the earlier regression verdict.
+      const broken = 0;
       benchResults[strat] = { idx, name: strat, ok, total, avg_ms, top_fail, yt_ok, dc_ok, broken };
       const existing = $('benchrow' + idx);
       const rowHtml = renderBenchRow(idx, strat, ok, total, avg_ms, top_fail, false, yt_ok, dc_ok, broken);
@@ -959,12 +960,17 @@ async function runBench(){
         badge.className = 'pill tonal';
         badge.textContent = t('Проверка лидера: {0}', typeof strategyName === 'function' ? strategyName(strat) : strat);
       }
+    } else if(p[0] === 'BENCH_QUIC') {
+      quic = {host:p[1], verdict:p[2]};
+    } else if(p[0] === 'BENCH_GW_WARN') {
+      const row = benchResults[p[2]];
+      if(row) row.gatewayWarning = true;
     } else if(p[0] === 'BENCH_BEST') {
       gotBest = true;
       const strat = p[1], ok = +p[2] || 0, total = +p[3] || 0, avg_ms = +p[4] || 0;
       const best_yt = p[5] && p[5] !== '-' ? p[5] : null;
       const best_dc = p[6] && p[6] !== '-' ? p[6] : null;
-      benchBestStrat = { name: strat, ok, total, avg_ms, best_yt, best_dc };
+      benchBestStrat = { name: strat, ok, total, avg_ms, best_yt, best_dc, quic };
       sortBenchList();
       renderBenchBest(strat, ok, total, avg_ms, best_yt, best_dc);
       const badge = $('bench-badge');
@@ -1035,6 +1041,10 @@ function copyBenchReport(){
   const title = t('Автоподбор стратегий');
   let rep = '### ' + title + ' (nfqws2-android)\n\n';
   if(benchBestStrat){
+    if(benchBestStrat.quic){
+      const {host, verdict} = benchBestStrat.quic;
+      rep += t('QUIC для {0}', host) + ' — ' + (verdict === 'ok' ? 'OK' : t('Недоступно')) + '\n';
+    }
     const bestTitle = typeof strategyName === 'function' ? strategyName(benchBestStrat.name) : benchBestStrat.name;
     rep += `*${t('Победитель')}:* ${bestTitle} (${benchBestStrat.name}) — ${benchBestStrat.ok}/${benchBestStrat.total}, ${benchBestStrat.avg_ms} ${t('мс')}\n\n`;
   }
@@ -1046,8 +1056,9 @@ function copyBenchReport(){
   for(const it of sorted){
     const title = typeof strategyName === 'function' ? strategyName(it.name) : it.name;
     const reasonsDict = typeof PROBE_REASON !== 'undefined' ? PROBE_REASON : {};
+    const gwMsg = it.gatewayWarning ? ' [' + t('Риск разрыва Discord Gateway') + ']' : '';
     const brkMsg = it.broken ? ` [${t('Регрессия -{0}', it.broken)}]` : '';
-    rep += `- ${title} (${it.name}): ${it.ok}/${it.total} (${it.avg_ms} ${t('мс')})` + (it.top_fail && it.top_fail !== '-' ? ` [${t(reasonsDict[it.top_fail] || it.top_fail)}]` : '') + brkMsg + '\n';
+    rep += `- ${title} (${it.name}): ${it.ok}/${it.total} (${it.avg_ms} ${t('мс')})` + (it.top_fail && it.top_fail !== '-' ? ` [${t(reasonsDict[it.top_fail] || it.top_fail)}]` : '') + brkMsg + gwMsg + '\n';
   }
   copyText(rep, t('Отчёт скопирован в буфер обмена'), t('Не удалось скопировать: выделите текст вручную'));
 }

@@ -2,6 +2,8 @@
 
 /* Keys are the Russian UI strings exactly as written in code and markup (data-t / data-ta) */
 EN = {
+ "QUIC для {0}": "QUIC for {0}",
+ "Риск разрыва Discord Gateway": "Discord Gateway connection may drop",
  "Таймаут": "Timeout",
  "Нет моста ksu.exec": "No ksu.exec bridge",
  "Повторить": "Retry",

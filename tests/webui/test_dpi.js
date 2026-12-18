@@ -421,6 +421,12 @@ sandbox.ctlx = async (args, ms, onLine, opts) => {
     onLine('BENCH_WARN\twave');
     onLine('BENCH_WARN\twave');
     onLine('BENCH_RUN\t0\talt\t2');
+    onLine('BENCH_RES\t0\talt\t1\t2\t50\t-');
+    onLine('BENCH_REGRESSION\t0\talt\t1');
+    onLine('BENCH_VERIFY\t0\talt');
+    onLine('BENCH_RES\t0\talt\t2\t2\t50\t-');
+    onLine('BENCH_GW_WARN\t0\talt\tgateway_unprimed');
+    onLine('BENCH_QUIC\texample.org\tok');
     onLine('BENCH_BEST\talt\t2\t2\t50\t-\t-');
   }
   return { code: 0, out: '' };
@@ -440,6 +446,8 @@ eq('Выбрано 2: alt, exp', sandbox.$('bench-select-summary').textContent, 
     'runBench sends --fast and --strategies=<csv> by default');
   truthy(subCall && subCall.opts && subCall.opts.idleMs > 0 && subCall.opts.maxMs >= 1800000,
     'runBench passes idle-activity watchdog timeout rather than a 10-minute cliff');
+  eq(0, vm.runInContext('benchResults.alt.broken', sandbox), 'clean verify clears previous regression');
+  truthy(vm.runInContext('benchResults.alt.gatewayWarning && benchBestStrat.quic.host === "example.org"', sandbox), 'benchmark report retains gateway warning and winner QUIC result');
   const bwEl = sandbox.$('bench-warn');
   const bwHtml = bwEl.innerHTML || '';
   eq(false, bwEl.hidden, 'BENCH_WARN reveals bench-warn banner container');
