@@ -140,7 +140,9 @@ cmd_apply_apps() {
   [ -f "$SERVICE" ] || { echo "Не найден $SERVICE" >&2; return 1; }
   if ! app_mode_active; then
     rm -f "$APP_UIDS_FILE"
-    is_running && sh "$SERVICE" firewall_apply >/dev/null 2>&1
+    if is_running; then
+      sh "$SERVICE" firewall_apply_running >/dev/null 2>&1 || { echo "Не удалось отключить фильтр" >&2; return 1; }
+    fi
     echo "Фильтр по приложениям выключен"
     return 0
   fi
@@ -155,7 +157,7 @@ cmd_apply_apps() {
     return 1
   fi
   if is_running; then
-    sh "$SERVICE" firewall_apply >/dev/null 2>&1 || { echo "Не удалось применить правила iptables" >&2; return 1; }
+    sh "$SERVICE" firewall_apply_running >/dev/null 2>&1 || { echo "Не удалось применить правила iptables" >&2; return 1; }
     echo "Фильтр по приложениям ($APP_MODE): $n UID"
   else
     echo "Фильтр по приложениям ($APP_MODE): $n UID — правила применятся при запуске службы"
@@ -434,8 +436,11 @@ _finalize_list_save() { # <list_name> <file_path>
   rm -f "$LIST_COUNTS_CACHE" 2>/dev/null
   # User adopted new version: clear pending notification
   cmp -s "$2" "$LISTS_PENDING_DIR/${2##*/}" 2>/dev/null && rm -f "$LISTS_PENDING_DIR/${2##*/}"
-  if [ "$1" = "apps" ]; then cmd_apply_apps; return $?; fi
-  if [ "$1" = "home" ]; then sh "$SERVICE" home_check >/dev/null 2>&1; echo OK; return 0; fi
+  case "$1" in apps|apps.list) cmd_apply_apps; return $? ;; esac
+  case "$1" in home|home_wifi.list)
+    sh "$SERVICE" home_check >/dev/null 2>&1 || return 1
+    echo OK; return 0 ;;
+  esac
   reload_after_change; echo OK
 }
 

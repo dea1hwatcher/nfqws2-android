@@ -506,6 +506,9 @@ stop() {
   fi
 
   _stop_internal() {
+    if [ "${SVC_MANUAL_STOP:-0}" = 1 ]; then
+      rm -f "$HOME_PAUSED_FILE" "$HOME_OVERRIDE_FILE"
+    fi
     if [ "${SVC_REPLACING:-0}" = "1" ]; then
       rm -f "$STARTED_FILE" "$STARTED_CS_FILE" "$STATE_DIR/rollback_armed"
     else
@@ -929,6 +932,23 @@ watchdog_fail_set() {
   printf '%s %s\n' "$1" "$(date +%s 2>/dev/null || echo 0)" > "$STATE_DIR/watchdog_fails"
 }
 
+watchdog_recover() {
+  svc_lock_acquire 10 || return 1
+  trap 'svc_lock_release; exit 130' INT TERM
+  if [ -f "$DESIRED_FILE" ] && ! is_running; then
+    if [ -f "$STATE_DIR/rollback_armed" ] && [ -f "$SNAPSHOT_DIR/nfqws2.conf" ]; then
+      log_msg "watchdog: crash detected while rollback_armed — triggering auto-rollback"
+      _snapshot_restore_apply 1
+    else
+      rm -f "$STATE_DIR/rollback_armed"
+      firewall_stop
+      SVC_LOCK_HELD=1 start
+    fi
+  fi
+  trap - INT TERM
+  svc_lock_release
+}
+
 watchdog() {
   echo $$ > "$WD_PIDFILE"
   trap 'rm -f "$WD_PIDFILE" "$IDLE_FILE" "$STATE_DIR/conf_seen.$$"; exit 0' INT TERM EXIT
@@ -993,7 +1013,7 @@ watchdog() {
       if [ "$_w_ssid" = "1" ] || [ "$_w_vpn" = "1" ]; then
         net_tick_begin "$_w_ssid" "$_w_vpn"
       fi
-      if [ "$HOME_WIFI" = "1" ] || [ "$VPN_PAUSE" = "1" ]; then
+      if [ "$HOME_WIFI" = "1" ] || [ "$VPN_PAUSE" = "1" ] || [ "$WL_PAUSE" = "1" ] || [ -f "$HOME_PAUSED_FILE" ]; then
         ( home_check )
       fi
       if [ "$NET_STRATEGY" = "1" ]; then
@@ -1019,9 +1039,7 @@ watchdog() {
         continue
       fi
       if [ -f "$STATE_DIR/rollback_armed" ]; then
-        log_msg "watchdog: crash detected while rollback_armed — triggering auto-rollback"
-        rm -f "$STATE_DIR/rollback_armed" 2>/dev/null
-        rollback
+        ( watchdog_recover )
         continue
       fi
       # the streak lives on disk: a reboot or a restarted watchdog must not turn
@@ -1030,15 +1048,7 @@ watchdog() {
       fails=$((fails + 1))
       watchdog_fail_set "$fails"
       log_msg "watchdog: nfqws2 is inactive, auto-restarting (#$fails)..."
-      (
-        if svc_lock_acquire 10; then
-          trap 'svc_lock_release; exit 130' INT TERM
-          firewall_stop
-          trap - INT TERM
-          svc_lock_release
-        fi
-      )
-      ( start )
+      ( watchdog_recover )
       # first attempts are quick (crashes are usually transient), later ones back
       # off so a broken configuration cannot spin forever (interruptible by stop/disable)
       local _wait_sec=0 _sw=0
@@ -1128,32 +1138,54 @@ home_check() {
     want="$ssid"
   fi
 
-  if [ -n "$want" ]; then
-    if is_running && [ ! -f "$HOME_PAUSED_FILE" ]; then
-      case "$want" in
-        @vpn) log_msg "VPN active — bypass paused" ;;
-        @wl)  log_msg "Carrier whitelist active — bypass paused" ;;
-        *)    log_msg "Home Wi-Fi «$want» — bypass paused" ;;
-      esac
-      printf '%s' "$want" > "$HOME_PAUSED_FILE"
-      ( stop >/dev/null 2>&1 )
-      update_description paused "$want"
-    elif [ -f "$HOME_PAUSED_FILE" ] && [ "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)" != "$want" ]; then
-      printf '%s' "$want" > "$HOME_PAUSED_FILE"
-      update_description paused "$want"
+  local rc=0
+  if [ -z "$want" ] && [ ! -f "$HOME_PAUSED_FILE" ]; then
+    trap - INT TERM
+    dir_lock_release "$STATE_DIR/home.lock"
+    return 0
+  fi
+  if ! svc_lock_acquire 25; then
+    rc=1
+  else
+    trap 'svc_lock_release; dir_lock_release "$STATE_DIR/home.lock"; exit 130' INT TERM
+    if [ -n "$want" ]; then
+      if is_running || [ -f "$DESIRED_FILE" ]; then
+        # A failed stop may already have removed desired. Keep a retry marker.
+        if SVC_LOCK_HELD=1 stop >/dev/null 2>&1; then
+          case "$want" in
+            @vpn) log_msg "VPN active — bypass paused" ;;
+            @wl)  log_msg "Carrier whitelist active — bypass paused" ;;
+            *)    log_msg "Home Wi-Fi «$want» — bypass paused" ;;
+          esac
+          printf '%s' "$want" > "$HOME_PAUSED_FILE" || rc=1
+        else
+          echo 1 > "$DESIRED_FILE"
+          rc=1
+        fi
+      elif [ -f "$HOME_PAUSED_FILE" ]; then
+        printf '%s' "$want" > "$HOME_PAUSED_FILE" || rc=1
+      fi
+      if [ "$rc" = 0 ] && [ -f "$HOME_PAUSED_FILE" ]; then
+        update_description paused "$want"
+      fi
+    elif [ -f "$HOME_PAUSED_FILE" ]; then
+      if ( SVC_LOCK_HELD=1 start >/dev/null 2>&1 ); then
+        case "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)" in
+          @vpn) log_msg "VPN disconnected — bypass resumed" ;;
+          @wl)  log_msg "Carrier whitelist ended — bypass resumed" ;;
+          *)    log_msg "Home Wi-Fi no longer active — bypass resumed" ;;
+        esac
+        rm -f "$HOME_PAUSED_FILE"
+      else
+        log_msg "Failed to resume bypass after pause"
+        rc=1
+      fi
     fi
-  elif [ -f "$HOME_PAUSED_FILE" ]; then
-    case "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)" in
-      @vpn) log_msg "VPN disconnected — bypass resumed" ;;
-      @wl)  log_msg "Carrier whitelist ended — bypass resumed" ;;
-      *)    log_msg "Home Wi-Fi no longer active — bypass resumed" ;;
-    esac
-    rm -f "$HOME_PAUSED_FILE"
-    ( start >/dev/null 2>&1 ) || log_msg "Failed to resume bypass after pause"
+    svc_lock_release
   fi
   trap - INT TERM
   dir_lock_release "$STATE_DIR/home.lock"
-  return 0
+  return "$rc"
 }
 
 # On a network change apply the strategy saved for that network
@@ -1247,16 +1279,17 @@ status_service() {
 }
 
 firewall_apply_locked() {
-  if [ "${SVC_LOCK_HELD:-0}" = "1" ]; then
-    firewall_start
-    return $?
+  local own=0 rc=0
+  if [ "${SVC_LOCK_HELD:-0}" != "1" ]; then
+    svc_lock_acquire 25 || { log_msg "firewall_apply: service lock busy"; return 1; }
+    own=1
+    trap 'svc_lock_release; exit 130' INT TERM
   fi
-  svc_lock_acquire 25 || { log_msg "firewall_apply: service lock busy"; return 1; }
-  trap 'svc_lock_release; exit 130' INT TERM
-  local rc=0
-  firewall_start || rc=$?
-  trap - INT TERM
-  svc_lock_release
+  if [ "${1:-}" = explicit ] || { [ -f "$DESIRED_FILE" ] && is_running; }; then
+    load_conf >/dev/null 2>&1 && firewall_start
+    rc=$?
+  fi
+  if [ "$own" = 1 ]; then trap - INT TERM; svc_lock_release; fi
   return "$rc"
 }
 
@@ -1265,15 +1298,14 @@ case "$1" in
   autostart)          autostart_service ;;
   stop)
     if [ "${SVC_KEEP_PAUSE:-0}" = "1" ]; then
-      stop
+      stop || exit 1
       if [ -f "$HOME_PAUSED_FILE" ]; then
         update_description paused "$(cat "$HOME_PAUSED_FILE" 2>/dev/null)"
       fi
     else
-      rm -f "$HOME_PAUSED_FILE" "$HOME_OVERRIDE_FILE"
-      stop
+      SVC_MANUAL_STOP=1 stop
     fi ;;
-  vpn_check|home_check|net_recheck) home_check; smart_net_update; ensure_watchdog ;;
+  vpn_check|home_check|net_recheck) home_check || exit 1; smart_net_update; ensure_watchdog ;;
   net_check)          network_strategy_check ;;
   restart)
     if is_running; then
@@ -1297,7 +1329,8 @@ case "$1" in
   netwatch)           netwatch ;;
   smartkill)          smartkill ;;
   wlwatch)            wlwatch ;;
-  firewall_apply)     firewall_apply_locked ;;
+  firewall_apply)     firewall_apply_locked explicit ;;
+  firewall_apply_running) firewall_apply_locked ;;
   firewall_stop)      firewall_stop ;;
   *)
     # Soft reboot (system_server crash, LSPosed soft restart): kernel is same,

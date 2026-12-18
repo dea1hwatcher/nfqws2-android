@@ -23,7 +23,7 @@ if [ "$AUTOSTART" = "1" ] || [ -f "$DESIRED_FILE" ]; then
     protect_process "$(cat "$PIDFILE" 2>/dev/null)"
     if ! firewall_ok; then
       log_msg "boot-completed: restoring firewall rules"
-      sh "$MODDIR/service.sh" firewall_apply >/dev/null 2>&1
+      sh "$MODDIR/service.sh" firewall_apply_running >/dev/null 2>&1
     fi
   fi
 fi

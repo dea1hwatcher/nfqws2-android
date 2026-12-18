@@ -350,7 +350,8 @@ case "$1" in
       APP_MODE) case "$3" in off|include|exclude) ;; *) echo "off|include|exclude" >&2; exit 1 ;; esac ;;
       *) echo "Параметр $2 нельзя менять этой командой" >&2; exit 1 ;;
     esac
-    set_conf_param "$2" "$3"; echo OK
+    set_conf_param "$2" "$3" || { echo "Не удалось записать настройку" >&2; exit 1; }
+    echo OK
     case "$2" in
       APP_MODE) load_conf >/dev/null 2>&1; cmd_apply_apps ;;
 # Home network pause, VPN, and netwatch do not require service restart
@@ -361,7 +362,7 @@ case "$1" in
         load_conf >/dev/null 2>&1
         # firewall_apply on a stopped service leaves NFQUEUE jumps (and the
         # Meta QUIC reject) behind with no listener; the next start applies them
-        if is_running; then sh "$SERVICE" firewall_apply >/dev/null 2>&1; fi ;;
+        if is_running; then sh "$SERVICE" firewall_apply_running >/dev/null 2>&1 || exit 1; fi ;;
 # Dedicated sub-chain: updateable without restarting service
       META_QUIC_REJECT) load_conf >/dev/null 2>&1; if is_running; then meta_quic_start; fi ;;
       NET_STRATEGY) load_conf >/dev/null 2>&1; sh "$SERVICE" net_check >/dev/null 2>&1; sh "$SERVICE" ensure_watchdog >/dev/null 2>&1 ;;
@@ -378,7 +379,7 @@ case "$1" in
   set-mode)
     case "$2" in list|auto|all)
       ctl_need net ctl_conf
-      set_conf_param NFQWS_EXTRA_ARGS "\$MODE_$(printf '%s' "$2" | tr a-z A-Z)"
+      set_conf_param NFQWS_EXTRA_ARGS "\$MODE_$(printf '%s' "$2" | tr a-z A-Z)" || exit 1
       echo OK
       is_running && update_description running
       need_restart_note ;;

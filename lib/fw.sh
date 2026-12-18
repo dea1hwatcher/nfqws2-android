@@ -1493,49 +1493,45 @@ firewall_signature() {
 }
 
 _firewall_family_ok() {
-  local CMD="$1" out
+  local CMD="$1" out=""
   if command -v "$CMD-save" >/dev/null 2>&1; then
-    out=$("$CMD-save" -t mangle 2>/dev/null)
-    if [ -n "$out" ]; then
-      printf '%s\n' "$out" | awk -v p="$IPT_GROUP_POST" -v q="$IPT_GROUP_PRE" \
-        -v fwd="$IPT_GROUP_FWD" -v hs="$ENABLE_HOTSPOT" \
-        -v qo="$IPT_GROUP_QOUT" -v qi="$IPT_GROUP_QIN" '
-        /^-A POSTROUTING / && $0 ~ ("-j " p "([[:space:]]|$)") { pj = 1 }
-        /^-A PREROUTING /  && $0 ~ ("-j " q "([[:space:]]|$)") { qj = 1 }
-        hs == "1" && /^-A FORWARD / && $0 ~ ("-j " fwd "([[:space:]]|$)") { fj = 1 }
-        $0 ~ ("^-A " p " ") {
-          if ($0 ~ /NFQUEUE/) pr = 1
-          if ($0 ~ ("-j " qo "([[:space:]]|$)")) { pr = 1; need_qo = 1 }
-        }
-        $0 ~ ("^-A " q " ") {
-          if ($0 ~ /NFQUEUE/) qr = 1
-          if ($0 ~ ("-j " qi "([[:space:]]|$)")) { qr = 1; need_qi = 1 }
-        }
-        $0 ~ ("^-A " qo " ") && $0 ~ /NFQUEUE/ { qo_ok = 1 }
-        $0 ~ ("^-A " qi " ") && $0 ~ /NFQUEUE/ { qi_ok = 1 }
-        END {
-          ok = pj && qj && pr && qr
-          if (hs == "1" && !fj) ok = 0
-          if (need_qo && !qo_ok) ok = 0
-          if (need_qi && !qi_ok) ok = 0
-          exit ok ? 0 : 1
-        }' || return 1
-      if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
-        "$CMD" -w -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null || return 1
-      fi
-      return 0
-    fi
+    out=$("$CMD-save" -t mangle 2>/dev/null) || out=""
   fi
-  "$CMD" -w -t mangle -C POSTROUTING -j "$IPT_GROUP_POST" 2>/dev/null || return 1
-  "$CMD" -w -t mangle -C PREROUTING -j "$IPT_GROUP_PRE" 2>/dev/null || return 1
-  if [ "$ENABLE_HOTSPOT" = "1" ]; then
-    "$CMD" -w -t mangle -C FORWARD -j "$IPT_GROUP_FWD" 2>/dev/null || return 1
+  if [ -z "$out" ]; then
+    out=$("$CMD" -w -t mangle -S 2>/dev/null) || return 1
   fi
-  if [ "$CMD" = "iptables" ] && [ "$NAT_FIX" = "1" ]; then
+  printf '%s\n' "$out" | awk -v p="$IPT_GROUP_POST" -v q="$IPT_GROUP_PRE" \
+    -v fwd="$IPT_GROUP_FWD" -v hs="$ENABLE_HOTSPOT" -v num="$NFQUEUE_NUM" \
+    -v qo="$IPT_GROUP_QOUT" -v qi="$IPT_GROUP_QIN" '
+    $1 == "-A" {
+      chain = $2
+      target = ""; bypass = 0; queue = -1
+      for (i = 3; i <= NF; i++) {
+        if ($i == "-j") target = $(i+1)
+        if ($i == "--queue-bypass") bypass = 1
+        if ($i == "--queue-num") queue = $(i+1)
+      }
+      if (chain == "POSTROUTING" && target == p) post = 1
+      if (chain == "PREROUTING" && target == q) pre = 1
+      if (chain == "FORWARD" && target == fwd) forward = 1
+      if (chain == p && target == qo) out_jump = 1
+      if (chain == q && target == qi) in_jump = 1
+      if (chain != p && chain != q && chain != qo && chain != qi && chain != fwd) next
+      if (target == "NFQUEUE") {
+        if (!bypass || queue != num) bad = 1
+        queued[chain] = 1
+      }
+    }
+    END {
+      if (bad || !post || !pre) exit 1
+      if (hs == "1" && !forward) exit 1
+      if (out_jump ? !queued[qo] : !queued[p]) exit 1
+      if (in_jump ? !queued[qi] : !queued[q]) exit 1
+    }' || return 1
+  if [ "$CMD" = iptables ] && [ "$NAT_FIX" = 1 ]; then
     "$CMD" -w -t nat -C POSTROUTING -j "$IPT_GROUP_NAT" 2>/dev/null || return 1
   fi
-  "$CMD" -w -t mangle -S "$IPT_GROUP_POST" 2>/dev/null | grep -qE -- 'NFQUEUE|nfqws_qout' || return 1
-  "$CMD" -w -t mangle -S "$IPT_GROUP_PRE" 2>/dev/null | grep -qE -- 'NFQUEUE|nfqws_qin'
+  return 0
 }
 
 firewall_stop() {
