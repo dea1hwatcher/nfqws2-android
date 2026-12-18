@@ -1187,5 +1187,42 @@ do
 	check(d_idx.plan ~= nil and #d_idx.plan == 0, "index-based traversal leaves empty non-nil desync.plan table")
 end
 
+section("YouTube WS window handling")
+do
+	local d = {
+		func_instance = "youtube_ws", outgoing = true,
+		arg = { wsize = "1", scale = "1" },
+		track = { lua_state = {}, pos = { direct = { tcp = { scale = 4 } } } },
+		dis = { tcp = { th_win = 128, options = {} }, payload = "first data" }
+	}
+	check(wssize_fixer(nil, d) == VERDICT_MODIFY and d.dis.tcp.th_win == 1,
+		"wssize_fixer applies the profile window through the first payload")
+	d.dis.payload = ""
+	d.dis.tcp.th_win = 128
+	check(wssize_fixer(nil, d) == VERDICT_MODIFY and d.dis.tcp.th_win == 1024,
+		"subsequent ACKs compensate the window scale exactly once")
+	d.dis.tcp.th_win = 0
+	check(wssize_fixer(nil, d) == VERDICT_PASS and d.dis.tcp.th_win == 0,
+		"window compensation preserves a zero window")
+	d.dis.tcp.th_win = 16384
+	check(wssize_fixer(nil, d) == VERDICT_MODIFY and d.dis.tcp.th_win == 65535,
+		"window compensation saturates without wrapping")
+	d.outgoing, d.dis.tcp.th_win = false, 128
+	check(wssize_fixer(nil, d) == VERDICT_PASS and d.dis.tcp.th_win == 128,
+		"the outgoing fixer leaves the incoming window unchanged")
+end
+
+section("zapret-auto condition cache")
+do
+	local d = { func_instance = "test_auto", arg = { cond_code = "return desync.outgoing" }, outgoing = true }
+	local first = cond_lua(d)
+	local cached = _G.test_auto_cond_code
+	d.outgoing = false
+	check(first == true and cond_lua(d) == false, "cond_lua reads the current packet on every call")
+	check(type(cached) == "function" and _G.test_auto_cond_code == cached and _G.test_auto_cond_cond_code == nil,
+		"cond_lua reuses the per-instance _cond_code cache key")
+	_G.test_auto_cond_code = nil
+end
+
 io.write("\n", failed == 0 and "PASS" or "FAIL", "  ", total - failed, " of ", total, " checks passed\n")
 os.exit(failed == 0 and 0 or 1)

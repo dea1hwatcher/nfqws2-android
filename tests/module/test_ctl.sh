@@ -1279,8 +1279,8 @@ assert_eq "0" "$(wc -c < "$LOG_DIR/nfqws2-debug.log" | tr -d ' ')" "nfqws2-debug
 assert_file "$LOG_DIR/auto.log" "auto.log stays present (truncated in place)"
 assert_eq "0" "$(wc -c < "$LOG_DIR/auto.log" | tr -d ' ')" "auto.log truncated to 0 bytes"
 
-section "new Flowseal strategies validate, preserve wssize_compensate order, and lint clean"
-for s in youtube_ws youtube_ws2 universal_v13 alt alt4 alt7 alt9 alt11 alt13 alt14 exp fake_tls_auto_alt fake_tls_auto_alt3 fake-tls-auto-alt4 circular exp1 exp2 exp3 exp4; do
+section "Flowseal strategies validate, preserve wssize_fixer order, and lint clean"
+for s in youtube_ws youtube_ws2 universal_v13 alt alt4 alt7 alt9 alt11 alt13 alt14 exp fake_tls_auto_alt fake_tls_auto_alt3 fake-tls-auto-alt4 circular exp1 exp2 exp3 exp4 general; do
   ctl set-strategy "$s" >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "switch to $s succeeds"
   sh -n "$CONFFILE" 2>/dev/null
@@ -1289,13 +1289,30 @@ for s in youtube_ws youtube_ws2 universal_v13 alt alt4 alt7 alt9 alt11 alt13 alt
   assert_rc 0 "$ctl_rc" "dry-run passes for $s"
   ctl lint >/dev/null 2>&1
   assert_rc 0 "$ctl_rc" "lint passes for $s"
+  if [ "$s" = general ]; then
+    load_common >/dev/null 2>&1
+    load_conf >/dev/null 2>&1
+    general_args=$(_startup_args)
+    assert_contains "$general_args" "--filter-udp=443 --filter-l7=quic" "general limits UDP 443 to QUIC"
+    assert_contains "$general_args" "--filter-udp=19294-19344,50000-50100 --filter-l7=discord,stun --payload=discord_ip_discovery,stun" \
+      "general keeps Discord and STUN separate from QUIC"
+    assert_not_contains "$general_args" "--filter-tcp=80,443,8443" "general keeps 8443 out of the catch-all TCP profile"
+    assert_contains "$general_args" "--filter-tcp=8443 --filter-l7=http,tls --ipset=$LISTS_DIR/ipset.list --ipset-ip=0.0.0.0 --hostlist-exclude=$LISTS_DIR/exclude.list --ipset-exclude=$LISTS_DIR/ipset_exclude.list" \
+      "general keeps both exclusions on the IP-based 8443 profile"
+  fi
 done
-ctl set-strategy youtube_ws >/dev/null 2>&1
-load_common >/dev/null 2>&1
-load_conf >/dev/null 2>&1
-yw_args=$(_startup_args)
-assert_contains "$yw_args" "--in-range=x --out-range=a --payload=all --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate" \
-  "stat_inject resets ranges cleanly before wssize_first_retry and wssize_compensate in youtube_ws"
+for yw in youtube_ws youtube_ws2; do
+  ctl set-strategy "$yw" >/dev/null 2>&1
+  assert_rc 0 "$ctl_rc" "select $yw for startup argument checks"
+  load_common >/dev/null 2>&1
+  load_conf >/dev/null 2>&1
+  yw_args=$(_startup_args)
+  assert_contains "$yw_args" "--in-range=x --out-range=a --payload=all --payload=all --lua-desync=wssize_first_retry --lua-desync=wssize_fixer:wsize=1:scale=1 --payload=tls_client_hello" \
+    "$yw resets stat ranges and runs retry then the built-in fixer before TLS actions"
+  assert_not_contains "$yw_args" "wssize-compensate.lua" "$yw does not load the legacy helper"
+  assert_not_contains "$yw_args" "--lua-desync=wssize_compensate" "$yw avoids double window compensation"
+  assert_not_contains "$yw_args" "--lua-desync=wssize:" "$yw avoids a second window rewrite"
+done
 ctl reset-lists >/dev/null 2>&1
 cp -f "$REPO_DIR/defaults/lists/auto.list" "$LISTS_DIR/auto.list"
 ctl lint-lists >/dev/null 2>&1
