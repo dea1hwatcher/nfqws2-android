@@ -54,7 +54,7 @@ section "line endings"
 # The check covers every shipped text file, not just the scripts: an editor on
 # Windows will happily save index.html or a config as CRLF too, and the repo
 # pins LF.
-TEXT_FILES="$SCRIPTS module.prop LICENSE README.md README_EN.md webroot/index.html webroot/config.json upstreams.json java/pkglist/com/deathwatcher/PkgList.java .github/scripts/build-pkglist.sh"
+TEXT_FILES="$SCRIPTS module.prop LICENSE README.md README_EN.md webroot/index.html webroot/config.json upstreams.json java/pkglist/com/deathwatcher/PkgList.java java/pkglist/com/deathwatcher/DotProbe.java tests/java/com/deathwatcher/DotProbeTest.java .github/scripts/build-pkglist.sh"
 TEXT_FILES="$TEXT_FILES $(cd "$REPO_DIR" && ls lists/*.list defaults/lists/*.list defaults/*.conf \
                                             strategies/*.conf lua/*.lua strategy-catalogs/*.list 2>/dev/null)"
 
@@ -483,10 +483,17 @@ assert_contains "$(cat "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR"/lib/ctl/*.sh)" "bi
 assert_eq "0" "$(cat "$REPO_DIR/bin/nfqws2-ctl" "$REPO_DIR"/lib/ctl/*.sh | grep -c 'pkglist\.dex')" "nfqws2-ctl does not reference legacy pkglist.dex"
 assert_eq "0" "$(grep -c 'pkglist\.dex' "$REPO_DIR/.github/scripts/build-pkglist.sh")" "build-pkglist.sh builds pkglist.jar only without pkglist.dex"
 assert_eq "0" "$(grep -c 'pkglist\.dex' "$REPO_DIR/.github/workflows/build-pkglist.yml")" "build-pkglist.yml uploads pkglist.jar only"
+assert_contains "$(cat "$REPO_DIR/.github/scripts/build-pkglist.sh")" '--lib "$ANDROID_JAR"' "D8 receives the platform library for Java 8 desugaring"
 if command -v javac >/dev/null 2>&1; then
   pkg_tmp=$(mktemp -d "${NFQWS_TEST_TMP:-/tmp}/nfqws2-pkglist.XXXXXX")
-  javac --release 8 -Xlint:-options -d "$pkg_tmp" "$REPO_DIR/java/pkglist/com/deathwatcher/PkgList.java" >/dev/null 2>&1
-  assert_rc 0 $? "PkgList.java compiles cleanly with javac --release 8"
+  javac --release 8 -Xlint:-options -d "$pkg_tmp" "$REPO_DIR"/java/pkglist/com/deathwatcher/*.java \
+    "$REPO_DIR/tests/java/com/deathwatcher/DotProbeTest.java"
+  assert_rc 0 $? "PkgList and DotProbe compile with javac --release 8"
+  keytool -genkeypair -alias server -keyalg EC -storetype PKCS12 -storepass test-only -keypass test-only \
+    -keystore "$pkg_tmp/test.p12" -dname CN=resolver.test -ext SAN=dns:resolver.test -validity 1 >/dev/null 2>&1
+  assert_rc 0 $? "create ephemeral certificate for the loopback DoT server"
+  java -cp "$pkg_tmp" com.deathwatcher.DotProbeTest "$pkg_tmp/test.p12"
+  assert_rc 0 $? "DNS framing, certificate verification and loopback DoT replies"
   rm -rf "$pkg_tmp"
 else
   _ok "javac not available on host, skipping local PkgList.java compile check (runs in CI)"

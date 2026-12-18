@@ -78,9 +78,11 @@ PY
   assert_eq "" "$zips" "no nested archive is archived"
   assert_ge "$files" 140 "the archive carries the whole module ($files files)"
 
-  "$PY" - "$OUT" "$REPO_DIR" <<'PY' > "$SANDBOX/required.txt"
-import os, sys, zipfile
-names = set(zipfile.ZipFile(sys.argv[1]).namelist())
+  "$PY" - "$OUT" "$REPO_DIR" "$SANDBOX/build.log" <<'PY' > "$SANDBOX/required.txt"
+import io, os, sys, zipfile
+from pathlib import Path
+archive = zipfile.ZipFile(sys.argv[1])
+names = set(archive.namelist())
 for n in ('module.prop', 'icon.png', 'customize.sh', 'post-fs-data.sh', 'service.sh', 'action.sh', 'boot-completed.sh', 'uninstall.sh',
           'META-INF/com/google/android/update-binary', 'META-INF/com/google/android/updater-script',
           'bin/nfqws2-ctl', 'system/bin/nfqws2-ctl', 'lib/common.sh',
@@ -91,9 +93,16 @@ for n in ('module.prop', 'icon.png', 'customize.sh', 'post-fs-data.sh', 'service
           'defaults/nfqws2.conf',
           'webroot/index.html', 'webroot/config.json'):
     print(('OK  ' if n in names else 'MISSING ') + n)
-if os.path.isfile(os.path.join(sys.argv[2], 'bin', 'pkglist.jar')):
-    n = 'bin/pkglist.jar'
-    print(('OK  ' if n in names else 'MISSING ') + n)
+# A development build can skip Java when no SDK is available. The archive
+# must never depend on a pre-existing bin/pkglist.jar in the checkout.
+if 'bin/pkglist.jar' in names:
+    assert archive.namelist().count('bin/pkglist.jar') == 1
+    with zipfile.ZipFile(io.BytesIO(archive.read('bin/pkglist.jar'))) as jar:
+        dex = jar.read('classes.dex')
+    for cls in ('PkgList', 'DotProbe'):
+        assert ('Lcom/deathwatcher/' + cls + ';').encode() in dex, cls
+elif 'skipping pkglist' not in Path(sys.argv[3]).read_text(errors='replace'):
+    print('MISSING bin/pkglist.jar')
 if 'bin/pkglist.dex' in names:
     print('MISSING unexpected-bin/pkglist.dex')
 if os.path.isdir(os.path.join(sys.argv[2], 'binaries')):
@@ -101,6 +110,7 @@ if os.path.isdir(os.path.join(sys.argv[2], 'binaries')):
         n = 'binaries/%s/nfqws2' % abi
         print(('OK  ' if n in names else 'MISSING ') + n)
 PY
+  assert_rc 0 $? "generated pkglist.jar contains both Java helpers when built"
   missing=$(grep '^MISSING ' "$SANDBOX/required.txt" | sed 's/^MISSING //' | tr '\n' ' ')
   assert_eq "" "$missing" "every file the installer needs is present"
 fi
