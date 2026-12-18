@@ -80,7 +80,7 @@ let wlSum = null;
    reporting a clean DNS. */
 let dnsTruth = null;
 /* Which probe binary the last run found: curl, wget or none. Without curl the
-   module can still measure HTTP and TLS, but DoH, DoT, substitution, TCP16 and
+   module can still measure HTTP, TLS and DoT, but DoH, TCP16 and
    QUIC all need it — the empty sections have to be explained, not just empty. */
 let probeTool = '';
 let quicStatusResult = null;
@@ -249,6 +249,7 @@ function selectBenchTab(tab){
 }
 
 function testInit(){
+  selectTestTab(currentTestTab);
   stat(true).then(renderTestWarn);
   renderTestWarn();
   refreshNetInfo();
@@ -330,8 +331,8 @@ function renderTestWarn(){
             ? t('Служба на паузе из-за белых списков оператора: проверяется прямое соединение, без обхода.')
             : t('Служба на паузе в домашней Wi‑Fi: проверяется прямое соединение, без обхода.')))
     : t('Служба остановлена: проверяется прямое соединение, без обхода.'));
-  if(probeTool === 'wget') w += banner('', 'warn',
-    t('curl не найден: DoH, DoT, подмена по чужому IP, TCP16 и QUIC не измеряются — проверяются только HTTP и TLS.'));
+  if(probeTool === 'wget' || probeTool === 'none') w += banner('', 'warn',
+    t('curl не найден. DoH, TCP16 и QUIC не измеряются. Для DoT используется системный TLS-клиент.'));
   setHTML('test-warn', w, false);
 }
 
@@ -495,6 +496,41 @@ function renderTgMediaRow(status, speed){
 
 const DNS_SUBSTITUTED = ['stub', 'nxdomain', 'empty'];
 
+// An older controller reported "ok" for a completed connection without a
+// DNS message. Only "answered" denotes three verified A responses.
+function dotFailed(state){
+  return !!state && !['none','answered','ok','tls','skip','no_ca','cert','mitm'].includes(state);
+}
+
+function dotText(state){
+  switch(state){
+    case 'answered': return t('Получены три ответа с IPv4-адресами');
+    case 'partial': return t('Частично');
+    case 'nxdomain': case 'refused': case 'servfail': return state.toUpperCase();
+    case 'nodata': return t('Нет записей A');
+    case 'invalid': return t('Некорректный ответ DNS');
+    case 'timeout': return t('Нет ответа (Timeout)');
+    case 'connect': return t('Соединение не подтверждено');
+    case 'tls_failed': return t('Ошибка TLS');
+    case 'no_reply': return t('TLS установлен, полный ответ DNS не получен');
+    case 'cert': return t('Ошибка сертификата');
+    case 'no_ca': return t('Нет CA');
+    case 'skip': return t('Пропущено');
+    case 'mitm': return t('MITM');
+    default:
+      if(/^rcode\d+$/.test(state)) return 'RCODE ' + state.slice(5);
+      if(/^[\d.,]+$/.test(state)) return state.replace(/,/g, ', ');
+      return t('Сбой');
+  }
+}
+
+function dotDetails(replies){
+  return (replies || []).map(field => {
+    const [host, value] = field.split('=');
+    return host + ' — ' + dotText(value || 'invalid');
+  });
+}
+
 function dnsStats(rows){
   const count = test => rows.filter(test).length;
   return {
@@ -502,14 +538,17 @@ function dnsStats(rows){
     compared: count(r => r.udp === 'ok' && ['ok','filtered',...DNS_SUBSTITUTED].includes(r.subst)),
     filtered: count(r => r.subst === 'filtered'),
     udp: count(r => r.udp === 'fail'),
-    dot: count(r => r.dot === 'fail'),
+    dot: count(r => dotFailed(r.dot)),
+    dotAnswered: count(r => r.dot === 'answered'),
+    dotMeasured: count(r => r.dot && !['none','skip','ok','tls'].includes(r.dot)),
+    dotSkipped: count(r => r.dot === 'skip'),
     doh: count(r => r.doh === 'fail' || r.doh === 'partial'),
     cert: count(r => r.doh === 'cert' || r.dot === 'cert'),
     mitm: count(r => r.doh === 'mitm' || r.dot === 'mitm'),
     dohMitm: count(r => r.doh === 'mitm'),
     noCa: count(r => r.dot === 'no_ca' || r.doh === 'no_ca'),
     missing: count(r => r.udp !== 'none' && (r.udp === 'skip' || ['unknown','timeout'].includes(r.subst))),
-    tlsOnly: count(r => r.dot === 'tls')
+    tlsOnly: count(r => r.dot === 'tls' || r.dot === 'ok')
   };
 }
 
@@ -531,15 +570,16 @@ function dnsTransportText(udp, doh, dot){
   const proto = (v, label) => (v && v !== 'none') ? [label + ': ' + protoText(v)] : [];
   return ['UDP: ' + (udp === 'ok' ? 'OK' : (udp === 'fail' ? t('Сбой') : '—'))]
     .concat(proto(doh, 'DoH'), dot === 'tls' ? [t('Только TLS на порту 853')] :
-      dot === 'ok' ? [t('Ответ DNS на порту 853 не проверен')] : proto(dot, dot === 'mitm' ? 'DoT' : 'TLS/853')).join(' · ');
+      dot === 'ok' ? [t('Ответ DNS на порту 853 не проверен')] :
+      dot && dot !== 'none' ? ['DoT: ' + dotText(dot)] : []).join(' · ');
 }
 
-function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail, dnsCounts){
+function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail, dnsCounts, replies){
   const isSubst = DNS_SUBSTITUTED.includes(subst);
   const isWarn = !isSubst && (udp === 'fail' || udp === 'skip' ||
     (udp === 'ok' && ['timeout','filtered','unknown'].includes(subst)) ||
-    [doh,dot].some(v => ['fail','partial','cert','mitm'].includes(v)));
-  const unavailable = [doh,dot].includes('no_ca') || udp === 'skip' ||
+    dotFailed(dot) || [doh,dot].some(v => ['fail','partial','cert','mitm'].includes(v)));
+  const unavailable = dot === 'skip' || [doh,dot].includes('no_ca') || udp === 'skip' ||
     (udp === 'ok' && subst === 'unknown') || (udp === 'none' && doh === 'none' && dot === 'none');
   const stClass = isSubst ? 'bad' : isWarn ? 'warn' : unavailable ? 'info' : 'ok';
   const icName = isSubst ? 'warn' : isWarn ? 'close' : unavailable ? 'info' : 'check';
@@ -549,12 +589,15 @@ function renderDnsRow(i, name, ip, udp, doh, dot, subst, detail, dnsCounts){
   const trail = isSubst ? t('ПОДМЕНА') : subst === 'filtered' ? t('ФИЛЬТР') :
     unavailable ? '—' : isWarn ? t('СБОЙ') : 'OK';
   const ipTag = (ip && ip !== '-') ? ' <span class="muted li-mono">(' + esc(ip) + ')</span>' : '';
+  const answers = dotDetails(replies);
+  const expanded = answers.length ? '<details class="dot-answers li-secondary"><summary>' +
+    esc(t('Ответы DoT')) + '</summary>' + answers.map(s => '<div>' + esc(s) + '</div>').join('') + '</details>' : '';
   return '<div class="list-item two-line" id="dnsrow' + i + '">' +
     '<span class="status ' + stClass + '">' + icon(icName, 's16') + '</span>' +
-    '<span class="li-text">' +
+    '<div class="li-text">' +
       '<span class="li-primary truncate">' + esc(name.replace(/_/g, ' ')) + ipTag + '</span>' +
-      '<span class="li-secondary">' + esc(sub) + '</span>' +
-    '</span>' +
+      '<span class="li-secondary">' + esc(sub) + '</span>' + expanded +
+    '</div>' +
     '<span class="li-trail ' + (isSubst ? 't-label-medium bad' : 'li-value') + '">' + esc(trail) + '</span>' +
   '</div>';
 }
@@ -691,7 +734,7 @@ async function runTest(){
   resetTestResults();
   testResultTab = currentTestTab;
   testIncomplete = true;
-  const dnsCountsByIndex = {};
+  const dnsCountsByIndex = {}, dotByIndex = {};
   const hosts = [];
   let tool = '';
 
@@ -765,13 +808,15 @@ async function runTest(){
       if($('test-tg-list')) $('test-tg-list').insertAdjacentHTML('beforeend', renderTgMediaRow(p[1], p[2]));
     } else if(p[0] === 'DNS_TRUTH') {
       dnsTruth = { measured: p[1] === 'measured', partial: p[1] === 'partial', n: +p[2] || 0 };
+    } else if(p[0] === 'DNS_DOT' && p.length === 5) {
+      dotByIndex[p[1]] = p.slice(2);
     } else if(p[0] === 'DNS_COUNTS') {
       dnsCountsByIndex[p[1]] = {compared:+p[2], matched:+p[3], timeouts:+p[4], unknown:+p[5]};
     } else if(p[0] === 'DNS') {
       const idx = p[1], name = p[2], ip = p[3], udp = p[4], doh = p[5], dot = p[6], subst = p[7], detail = p[8];
-      dnsResults[idx] = {name, ip, udp, doh, dot, subst, detail, counts:dnsCountsByIndex[idx]};
+      dnsResults[idx] = {name, ip, udp, doh, dot, subst, detail, counts:dnsCountsByIndex[idx], replies:dotByIndex[idx]};
       const existing = $('dnsrow' + idx);
-      const rowHtml = renderDnsRow(idx, name, ip, udp, doh, dot, subst, detail, dnsCountsByIndex[idx]);
+      const rowHtml = renderDnsRow(idx, name, ip, udp, doh, dot, subst, detail, dnsCountsByIndex[idx], dotByIndex[idx]);
       if(existing) existing.outerHTML = rowHtml;
       else if($('test-dns-list')) $('test-dns-list').insertAdjacentHTML('beforeend', rowHtml);
     } else if(p[0] === 'QUIC_STATUS') {
@@ -813,7 +858,7 @@ async function runTest(){
         await runTestWebView(targetDomain, runToken);
         if(runToken === testRunToken) testIncomplete = testResultTab === 'all';
       } else {
-        testIncomplete = !!r.code || tool === 'none';
+        testIncomplete = !!r.code || (tool === 'none' && testResultTab !== 'dns');
         Object.keys(webResults).forEach(i => {
           if(webResults[i].list.length < 4) {
             finishTestRow(i, webResults[i].list);
@@ -969,7 +1014,7 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
   const failWeb = totalWeb - okWeb;
   const incompleteTcp = tcpKeys.some(k => !['clean','detected'].includes(tcp16Res[k].status));
   const incompleteDns = dnsKeys.length && (dns.subst || dns.missing || dns.udp || dns.doh || dns.dot ||
-    dns.cert || dns.mitm || dns.noCa || dns.filtered || !dns.compared);
+    dns.cert || dns.mitm || dns.noCa || dns.filtered || dns.dotSkipped || dns.tlsOnly || !dns.compared);
   const inconclusive = !!(incompleteWeb || (!tcp16Detected && !rstCount && !alertCount && !dropCount &&
     (!totalWeb && !tcp16Clean || partialWeb || otherFailWeb || incompleteTcp || incompleteDns)));
   const isClean = !inconclusive && failWeb === 0 && tcp16Detected === 0;
@@ -1045,7 +1090,7 @@ function analyzeProbeResults(webRes, tcp16Res, dnsRes, tlsDiffRes){
    strategy autoselection at all. */
 function renderDnsVerdict(el){
   const rows = Object.values(dnsResults);
-  const {subst, compared, udp, dot, filtered, doh, mitm, dohMitm, cert, noCa, missing, tlsOnly} = dnsStats(rows);
+  const {subst, compared, udp, dot, filtered, doh, mitm, dohMitm, cert, noCa, missing, tlsOnly, dotMeasured, dotAnswered, dotSkipped} = dnsStats(rows);
   let title, reason, cls = 'warn';
   if(subst > 0){
     cls = 'err';
@@ -1061,7 +1106,11 @@ function renderDnsVerdict(el){
   } else if(udp || doh || dot){
     title = t('DNS отвечает с ограничениями');
     reason = t('Ошибки или неполные ответы. UDP — {0}, DoH — {1}, порт 853 — {2}.', udp, doh, dot);
-  } else if(!compared || missing || noCa || filtered || !dnsTruth?.measured || testIncomplete){
+  } else if(!compared && dotAnswered && !testIncomplete && !dotSkipped && !noCa && rows.every(r => r.udp === 'none')){
+    cls = 'ok';
+    title = t('Ответы DoT получены');
+    reason = t('Получены три ответа с IPv4-адресами');
+  } else if(!compared || missing || noCa || filtered || !dnsTruth?.measured || testIncomplete || dotSkipped || tlsOnly){
     title = t('Проверка DNS неполная');
     reason = t('Сравнено UDP-резолверов: {0}. Неполные результаты: {1}.', compared, missing);
   } else {
@@ -1086,8 +1135,12 @@ function renderDnsVerdict(el){
     html += '<div class="helper mt-sm">' + icon('info', 's16') + ' ' +
       esc(t('Серверы без проверки CA ({0}): системное хранилище не содержит нужный корень, из статистики сбоев исключены.', noCa)) + '</div>';
   }
-  /* Without a measured truth only the shape of an answer can be judged, never
-     the address in it, so a clean result here is weaker than it looks. */
+  if(dotMeasured){
+    html += '<div class="helper mt-sm">' + esc(t('Все три имени разрешены по DoT у {0} из {1} серверов.', dotAnswered, dotMeasured)) + '</div>';
+  }
+  if(dotSkipped){
+    html += '<div class="helper warn mt-sm">' + esc(t('Нет результата DoT для {0} серверов. Проверьте доступность Java-помощника модуля.', dotSkipped)) + '</div>';
+  }
   if(tlsOnly){
     html += '<div class="helper mt-sm">' + esc(t('На порту 853 проверено только TLS-соединение. Ответ DNS не измерялся.')) + '</div>';
   }
@@ -1450,6 +1503,7 @@ function copyTestReport(){
       else if(it.udp !== 'none') fields.push(it.subst === 'ok' && it.udp === 'ok' ?
         t('Подмена') + ' — ' + t('НЕТ') : t('Недостаточно данных'));
       rep += `- ${it.name}${it.ip && it.ip !== '-' ? ' (' + it.ip + ')' : ''}: ${fields.join(', ')}\n`;
+      for(const line of dotDetails(it.replies)) rep += '  - DoT ' + line + '\n';
     }
     rep += '\n';
   }

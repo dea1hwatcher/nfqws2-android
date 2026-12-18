@@ -626,11 +626,14 @@ const VIEWPORTS = [
       ['tool\tcurl', 'H\t0\ta.example', 'H\t1\tb.example', 'H\t2\tc.example',
        'R\t0\t1\tok 10', 'R\t1\t1\tfail drop', 'R\t2\t1\tok 30',
        'T16\t0\tHetzner\t1.1.1.1\t443\tclean\t20ms', 'T16\t1\tOVH\t2.2.2.2\t443\tdetected\t16KB',
-       'DNS\t0\tGoogle\t8.8.8.8\tok\tok\tno\tOK', 'done'],
+       'DNS_DOT\t0\told.test=192.0.2.10\tb.test=192.0.2.11\tc.test=192.0.2.12',
+       'DNS\t0\tGoogle\t8.8.8.8\tok\tok\tanswered\tok\tOK', 'done'],
       ['tool\tcurl', 'H\t0\tz.example', 'H\t1\ty.example',
        'R\t1\t1\tok 5', 'R\t0\t1\tok 7',
        'T16\t0\tCloudflare\t3.3.3.3\t443\tclean\t9ms',
-       'DNS\t0\tQuad9\t9.9.9.9\tfail\tnone\tno\tOK', 'DNS\t1\tYandex\t77.88.8.8\tok\tnone\tno\tOK', 'done'],
+       'DNS_DOT\t1\tone.test=192.0.2.1\ttwo.test=nxdomain\tthree.test=timeout',
+       'DNS\t0\tQuad9\t9.9.9.9\tfail\tnone\tskip\tunknown\t-',
+       'DNS\t1\tYandex\t77.88.8.8\tok\tnone\tpartial\tok\tOK', 'done'],
     ];
     const ctx = await browser.newContext({ viewport: { width: 400, height: 900 } });
     await ctx.addInitScript(STUB);
@@ -679,6 +682,13 @@ const VIEWPORTS = [
     eq('Quad9 (9.9.9.9),Yandex (77.88.8.8)', second.dns.join(','), 'DNS rows are replaced');
     truthy(second.rec && second.rec.length > 0, 'strategy recommendation badge is displayed on completion');
     eq('2/2', second.report, 'the report holds only the second run');
+    const summary = page.locator('#dnsrow1 .dot-answers summary');
+    await summary.click({timeout:5000});
+    truthy((await summary.boundingBox()).height >= 48, 'DoT disclosure retains a full touch target');
+    const details = await page.locator('#dnsrow1 .dot-answers').innerText();
+    truthy(details.includes('one.test — 192.0.2.1') && details.includes('two.test — NXDOMAIN') && details.includes('Timeout'), 'DoT details follow the right resolver');
+    eq(0, await page.locator('#dnsrow0 .dot-answers').count(), 'no stale DoT answers survive a new sweep');
+    truthy(await page.evaluate(() => $('dnsrow1').scrollWidth <= $('dnsrow1').clientWidth), 'expanded DoT addresses fit the mobile row');
     const card = await page.evaluate(() => [document.getElementById('net-ip').textContent, document.getElementById('net-isp').textContent]);
     eq('5.18.158.84 (RU)', card[0], 'the network card shows the IP');
     eq('Z-Telecom · AS41733 · DNS: 8.8.8.8', card[1], 'the network card shows provider, AS and DNS');

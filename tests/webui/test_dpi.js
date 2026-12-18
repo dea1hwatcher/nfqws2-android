@@ -87,7 +87,7 @@ const dnsHijacked = sandbox.renderDnsRow(1, 'ISP DNS', '192.168.1.1', 'ok', 'non
 truthy(dnsHijacked.includes('status bad') && dnsHijacked.includes('ПОДМЕНА'), 'DNS substituted row renders with status bad');
 
 const dnsDotBlocked = sandbox.renderDnsRow(2, 'Quad9', '9.9.9.9', 'ok', 'ok', 'fail', 'ok', 'OK');
-truthy(dnsDotBlocked.includes('status warn') && dnsDotBlocked.includes('TLS/853: Сбой'), 'a failed TLS probe does not attribute port filtering');
+truthy(dnsDotBlocked.includes('status warn') && dnsDotBlocked.includes('DoT: Сбой'), 'a failed TLS probe does not attribute port filtering');
 
 const dnsFiltered = sandbox.renderDnsRow(3, 'НСДИ', '195.208.4.1', 'ok', 'none', 'none', 'filtered', 'STUB (1.2.3.4)');
 truthy(dnsFiltered.includes('ФИЛЬТР') && !dnsFiltered.includes('ПОДМЕНА'), 'lawful filtering is shown but is not called a substitution');
@@ -102,7 +102,18 @@ const dnsMitm = sandbox.renderDnsRow(4, 'Quad9', '9.9.9.9', 'ok', 'ok', 'mitm', 
 truthy(dnsMitm.includes('status warn') && dnsMitm.includes('DoT: MITM'), 'a foreign certificate on 853 is named MITM, not blocked');
 
 const dnsNoCa = sandbox.renderDnsRow(5, 'Quad9', '9.9.9.9', 'ok', 'ok', 'no_ca', 'ok', 'OK');
-truthy(dnsNoCa.includes('status info') && dnsNoCa.includes('TLS/853: Нет CA'), 'a missing local CA store is not a finding about the network');
+truthy(dnsNoCa.includes('status info') && dnsNoCa.includes('DoT: Нет CA'), 'a missing local CA store is not a finding about the network');
+
+const dotAnswers = ['rutracker.org=192.0.2.1', 'rutor.info=192.0.2.2,192.0.2.3', 'flibusta.is=192.0.2.4'];
+const dotRow = sandbox.renderDnsRow(6, 'Example', '-', 'none', 'none', 'answered', 'unknown', '-', undefined, dotAnswers);
+truthy(dotRow.includes('DoT: Получены три ответа') && dotRow.includes('rutor.info — 192.0.2.2, 192.0.2.3'), 'verified DoT row exposes answers for each query');
+for(const [state, label] of [['no_reply','полный ответ DNS не получен'],['refused','REFUSED'],['invalid','Некорректный ответ DNS'],['nodata','Нет записей A'],['partial','Частично'],['timeout','Timeout']]){
+  const row = sandbox.renderDnsRow(7, 'Example', '-', 'none', 'none', state, 'unknown', '-');
+  truthy(row.includes('status warn') && row.includes(label), 'DoT verdict is explicit for ' + state);
+}
+const dotStats = sandbox.dnsStats([{dot:'answered'}, {dot:'partial'}, {dot:'none'}, {dot:'skip'}, {dot:'tls'}, {dot:'ok'}]);
+eq(1, dotStats.dotAnswered, 'legacy handshakes do not count as DoT responses');
+eq(2, dotStats.dotMeasured, 'only measured DoT checks enter the denominator');
 
 /* Test 4 rows: the four endings of a search must stay distinguishable — a name
    that passed, a filter that cuts by volume, an exhausted pool and a ban. */
@@ -254,7 +265,8 @@ sandbox.setHTML = (id, html) => { if(id === 'test-warn') sandbox.__warn = html; 
 sandbox.__warn = '';
 vm.runInContext("probeTool = 'wget'; renderTestWarn()", sandbox);
 truthy(sandbox.__warn.indexOf('curl не найден') >= 0,
-  'a wget-only run explains that DoH, DoT, TCP16 and QUIC are not measured');
+  'a wget-only run explains which probes need curl');
+truthy(sandbox.__warn.includes('Для DoT используется системный TLS-клиент'), 'DoT remains available without curl');
 vm.runInContext("probeTool = 'curl'; renderTestWarn()", sandbox);
 truthy(sandbox.__warn.indexOf('curl не найден') < 0, 'a curl run carries no such caveat');
 
@@ -374,6 +386,17 @@ vm.runInContext(`
 truthy(diagEl.innerHTML.includes('Проверка DNS неполная') && diagEl.innerHTML.includes('части имён'), 'partial reference and timeouts cannot yield a clean verdict');
 sandbox.copyTestReport();
 truthy(copiedText.includes('Только TLS на порту 853') && copiedText.includes('Совпадения 1/1, тайм-ауты 2') && !copiedText.includes('DoT=ok') && !copiedText.includes('Подмена=TIMEOUT'), 'report separates the TLS handshake from DNS and retains counts');
+sandbox.dotAnswers = dotAnswers;
+vm.runInContext(`
+  dnsTruth = null;
+  dnsResults = {0:{name:'Example',ip:'-',udp:'none',doh:'none',dot:'answered',subst:'unknown',replies:dotAnswers}};
+  renderRecommendation();
+`, sandbox);
+truthy(diagEl.innerHTML.includes('Ответы DoT получены') && diagEl.innerHTML.includes('1 из 1'), 'a DoT-only check reports its own results');
+sandbox.copyTestReport();
+truthy(copiedText.includes('DoT rutor.info — 192.0.2.2, 192.0.2.3') && !copiedText.includes('не проверен'), 'report exports verified DNS answers');
+vm.runInContext("dnsResults[0].dot = 'skip'; renderRecommendation()", sandbox);
+truthy(diagEl.innerHTML.includes('Нет результата DoT') && !diagEl.innerHTML.includes('Ответы DNS совпадают'), 'missing DoT helper is visible');
 eq(1, sandbox.dnsStats([{doh:'cert',dot:'cert'}]).cert, 'certificate failures on two transports count one server');
 eq(0, sandbox.dnsStats([{udp:'skip',subst:'unknown'},{udp:'none',subst:'ok'}]).compared, 'only UDP comparisons enter the denominator');
 vm.runInContext("testIncomplete = true; selectTestTab('web')", sandbox);

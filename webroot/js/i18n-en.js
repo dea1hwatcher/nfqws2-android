@@ -2,6 +2,15 @@
 
 /* Keys are the Russian UI strings exactly as written in code and markup (data-t / data-ta) */
 EN = {
+ "curl не найден. DoH, TCP16 и QUIC не измеряются. Для DoT используется системный TLS-клиент.": "curl not found. DoH, TCP16 and QUIC are unavailable. DoT uses the system TLS client.",
+ "Получены три ответа с IPv4-адресами": "Three responses with IPv4 addresses received",
+ "Нет записей A": "No A records",
+ "Некорректный ответ DNS": "Invalid DNS response",
+ "TLS установлен, полный ответ DNS не получен": "TLS connected, no complete DNS response",
+ "Ответы DoT": "DoT responses",
+ "Ответы DoT получены": "DoT responses received",
+ "Все три имени разрешены по DoT у {0} из {1} серверов.": "{0} of {1} servers resolved all three domains over DoT.",
+ "Нет результата DoT для {0} серверов. Проверьте доступность Java-помощника модуля.": "No DoT results for {0} servers. Check the module’s Java helper.",
  "Ответ DNS на порту 853 не проверен": "DNS response on port 853 unverified",
  "Дата-центр отвечает по TCP": "TCP connection established",
  "Сбой": "Failed",
@@ -412,7 +421,6 @@ EN = {
  "Все проверенные резолверы отвечают, ответы совпадают с эталоном шифрованных резолверов.": "Every tested resolver answers, and the answers match the encrypted resolvers' reference.",
  "{0} серверов фильтруют по закону (НСДИ, MSK-IX) — это не перехват провайдера.": "{0} resolvers filter by law (НСДИ, MSK-IX) — that is not an ISP interception.",
  "Эталон не измерен: шифрованные резолверы не ответили, поэтому подмена по чужому IP не проверялась. Запустите проверку при выключенном обходе.": "No reference was measured: the encrypted resolvers did not answer, so substitution by a foreign IP was not checked. Run the test with bypass turned off.",
- "curl не найден: DoH, DoT, подмена по чужому IP, TCP16 и QUIC не измеряются — проверяются только HTTP и TLS.": "curl not found: DoH, DoT, substitution by a foreign IP, TCP16 and QUIC are not measured — only HTTP and TLS are tested.",
  "Внимание: ответы DNS подменяются ({0} серверов). Рекомендуется включить «Частный DNS» (DoH) в настройках системы.": "Warning: DNS answers are substituted ({0} resolvers). Enable Private DNS (DoH) in the system settings.",
  "Внимание: DNS по UDP не отвечает ({0} серверов) — провайдер блокирует запросы. Рекомендуется включить «Частный DNS» (DoH) в настройках системы.": "Warning: DNS over UDP does not answer ({0} resolvers) — the ISP blocks queries. Enable Private DNS (DoH) in the system settings.",
  "Внимание: DoT (порт 853) блокируется ({0} серверов) — шифрованный DNS по TLS недоступен.": "Warning: DoT (port 853) is blocked ({0} resolvers) — encrypted DNS over TLS is unavailable.",

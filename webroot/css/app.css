@@ -80,6 +80,15 @@ pre.appear > * { animation: none; }
 .chip.filter:not(.selected) { padding-left: 16px; }
 .chip.filter.selected .chip-check { width: 18px; }
 
+.dot-answers { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dot-answers > summary {
+  cursor: pointer;
+  color: var(--md-sys-color-primary);
+  font-weight: var(--w-medium);
+  min-height: 48px;
+  line-height: 48px;
+}
+
 /* Connected Button Group styling for #bench-subtabs (M3 Expressive) */
 #bench-subtabs {
   flex-wrap: nowrap; gap: 3px; overflow-x: auto; overscroll-behavior-x: contain;
